@@ -82,9 +82,13 @@ type tableKey struct {
 
 // ListenForChanges runs a continuous (unbounded) CDC drain for a node, applying
 // changes to its Merkle tree until ctx is cancelled. It is the long-running
-// counterpart to UpdateFromCDC.
-func ListenForChanges(ctx context.Context, nodeInfo map[string]any) {
-	processReplicationStream(ctx, nodeInfo, true)
+// counterpart to UpdateFromCDC. It returns the error that stops the drain of
+// the node. A cancel of ctx is the normal stop and gives no error.
+func ListenForChanges(ctx context.Context, nodeInfo map[string]any) error {
+	if err := processReplicationStream(ctx, nodeInfo, true); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
 }
 
 // UpdateFromCDC runs one bounded CDC drain for a node: it catches the node's
@@ -490,6 +494,12 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 		txChanges[currentXID] = c[:0]
 	}
 
+	// The metadata flusher and its write in progress stop when the receive
+	// loop ends, not only when ctx is cancelled: on an error the loop ends
+	// while ctx is still alive, and the wait for the flusher must not block
+	// the return of the error.
+	metaCtx, stopMeta := context.WithCancel(ctx)
+	defer stopMeta()
 	var metaWg sync.WaitGroup
 	if continuous {
 		metaWg.Add(1)
@@ -499,12 +509,12 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 			defer ticker.Stop()
 			for {
 				select {
-				case <-ctx.Done():
+				case <-metaCtx.Done():
 					return
 				case <-ticker.C:
 					current := pglogrepl.LSN(lastLSNVal.Load())
 					if current > lastFlushedLSN {
-						if err := flushMetadata(ctx, pool, publication, slotName, current, tables); err != nil {
+						if err := flushMetadata(metaCtx, pool, publication, slotName, current, tables); err != nil {
 							logger.Warn("failed to periodically flush CDC metadata: %v", err)
 						} else {
 							lastFlushedLSN = current
@@ -815,6 +825,7 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 	}
 
 	wg.Wait()
+	stopMeta()
 	metaWg.Wait()
 
 	if processingErr == nil {

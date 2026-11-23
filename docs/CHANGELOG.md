@@ -414,6 +414,13 @@ All notable changes to ACE will be captured in this document. This project follo
   a key column. A change of the primary key columns needs a new
   `mtree build`. The changes of a table that was dropped or renamed while
   they waited in the replication slot are skipped with a warning.
+- **`mtree listen` hung without a message after an error.** When a change
+  stopped the listener of a node with an error, the listener waited until
+  the user stopped ACE, and the error was not reported. The listeners of
+  the other nodes went on, and `mtree listen` exited with code 0 even when
+  all listeners had stopped with errors. Now the listener of the node stops
+  at once, `mtree listen` stops the listeners of all nodes and exits with
+  the error and a non-zero exit code.
 - **`table-diff` and `mtree` converted the bounds of the blocks to Go
   values.** A key type that the driver did not know, or could not decode,
   stopped the run with an error, and a value that the Go type could not
