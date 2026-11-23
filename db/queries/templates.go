@@ -35,6 +35,7 @@ type Templates struct {
 	SpockRepSetInfo      *template.Template
 	GetSpockNodeNames    *template.Template
 	CheckSchemaExists    *template.Template
+	CheckTableExists     *template.Template
 	GetRelationsInSchema *template.Template
 	GetFunctionsInSchema *template.Template
 	GetIndicesInSchema   *template.Template
@@ -305,13 +306,14 @@ var SQLTemplates = Templates{
 	// FirstBlockPosition. A key below its range_start belongs to it.
 	// range_end is exclusive, as in BlockHashSQL: it is the range_start of the
 	// next leaf, so a key equal to it belongs to the next leaf only.
+	//
+	// Arrays are the text[] parameters of the operations and of each key
+	// column; KeyColumns names the key columns, and KeyValue builds the key
+	// of the tree from them.
 	UpdateMtreeCounters: template.Must(template.New("updateMtreeCounters").Parse(`
 		WITH pkeys_to_update AS (
-			SELECT unnest(@inserts::text[]) AS pkey, 'insert' AS op
-			UNION ALL
-			SELECT unnest(@deletes::text[]) AS pkey, 'delete' AS op
-			UNION ALL
-			SELECT unnest(@updates::text[]) AS pkey, 'update' AS op
+			SELECT k.op, {{.KeyValue}} AS pkey
+			FROM unnest({{.Arrays}}) AS k(op, {{.KeyColumns}})
 		),
 		blocks_to_update AS (
 			SELECT
@@ -322,13 +324,8 @@ var SQLTemplates = Templates{
 				{{.MtreeTable}} mt
 			JOIN
 				pkeys_to_update p ON
-					{{if .IsComposite}}
-						(mt.node_position = 0 OR p.pkey::{{.CompositeTypeName}} >= mt.range_start)
-						AND (mt.range_end IS NULL OR p.pkey::{{.CompositeTypeName}} < mt.range_end)
-					{{else}}
-						(mt.node_position = 0 OR p.pkey::{{.PkeyType}} >= mt.range_start)
-						AND (mt.range_end IS NULL OR p.pkey::{{.PkeyType}} < mt.range_end)
-					{{end}}
+					(mt.node_position = 0 OR p.pkey >= mt.range_start)
+					AND (mt.range_end IS NULL OR p.pkey < mt.range_end)
 			WHERE
 				mt.node_level = 0
 			GROUP BY
@@ -707,6 +704,14 @@ var SQLTemplates = Templates{
 	CheckSchemaExists: template.Must(template.New("checkSchemaExists").Parse(
 		`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1);`,
 	)),
+	CheckTableExists: template.Must(template.New("checkTableExists").Parse(`
+		SELECT EXISTS (
+			SELECT 1
+			FROM pg_catalog.pg_class c
+				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2
+		);
+	`)),
 	// GetRelationTree walks pg_inherits from one table down to every
 	// descendant in a single query. Depth 0 is the table itself. relkind
 	// tells heap (r), partitioned (p), and foreign (f) relations apart.
