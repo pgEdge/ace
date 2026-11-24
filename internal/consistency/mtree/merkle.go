@@ -1287,6 +1287,12 @@ func (m *MerkleTreeTask) addNodeColTypes(node string, colTypes, castTypes, colla
 		m.castTypes = make(map[string]map[string]string)
 	}
 	m.castTypes[node] = castTypes
+	return m.keyMatchesRef(node, colTypes, collations, key)
+}
+
+// keyMatchesRef returns an error if a key column has another type or another
+// collation in colTypes and collations of node than on the reference node.
+func (m *MerkleTreeTask) keyMatchesRef(node string, colTypes, collations map[string]string, key []string) error {
 	if err := keyTypesMatch(key, m.refColTypes, colTypes, m.refNode, node); err != nil {
 		return err
 	}
@@ -1570,8 +1576,15 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		nodeNames = append(nodeNames, nodeInfo["Name"].(string))
 	}
 
+	// The shape of the table on every node at the start, checked before the
+	// table goes into the publication.
+	startShapes, err := m.buildShapes(pools, nodeNames)
+	if err != nil {
+		return err
+	}
+
 	if m.RangesFile != "" {
-		if err := m.checkRangesFile(pools[refName], refName, maxRows, blockRanges); err != nil {
+		if err := m.checkRangesFile(pools[refName], refName, maxRows, blockRanges, startShapes[refName]); err != nil {
 			return err
 		}
 	}
@@ -1579,8 +1592,10 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	// Add the table to the publication on every node before any leaf is
 	// hashed. A later change is then in the leaf hash, in the CDC stream
 	// that mtree update reads, or in both; an earlier one could be in
-	// neither.
+	// neither. CDC changes at or after the WAL position read here apply to
+	// the tree.
 	publicationName := cfg.PublicationName
+	validFrom := make(map[string]string, len(nodeNames))
 	for _, name := range nodeNames {
 		err := queries.AlterPublicationAddTable(m.Ctx, pools[name], publicationName, m.QualifiedTableName)
 		if err != nil {
@@ -1593,6 +1608,11 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		} else {
 			logger.Info("Added table %s to publication %s on node %s", m.QualifiedTableName, publicationName, name)
 		}
+		lsn, err := queries.CurrentWalInsertLSN(m.Ctx, pools[name])
+		if err != nil {
+			return fmt.Errorf("failed to read the WAL position on node %s: %w", name, err)
+		}
+		validFrom[name] = lsn
 	}
 
 	// Leaf hashes of every node, keyed by node name and then by the index of
@@ -1748,6 +1768,26 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 			}
 			defer pool.Close()
 
+			// The leaves were hashed for the table as it was at the start. A
+			// change of the table since then would be recorded as a shape
+			// that the leaves do not have. The shape is read in its own
+			// REPEATABLE READ transaction: under READ COMMITTED its
+			// statements could see two states of the catalog. A change after
+			// this read is seen by the next run, which compares the recorded
+			// shape with the table.
+			var shape queries.TableShape
+			err := m.readShape(pool, func(tx pgx.Tx) error {
+				var err error
+				shape, err = queries.GetTableShape(m.Ctx, tx, m.Schema, m.Table)
+				return err
+			})
+			if err != nil {
+				return fmt.Errorf("failed to read the table on node %s: %w", name, err)
+			}
+			if change := shapeChange(startShapes[name], shape); change != "" {
+				return fmt.Errorf("%s changed on node %s during mtree build: %s; run mtree build again", m.QualifiedTableName, name, change)
+			}
+
 			tx, err := pool.Begin(m.Ctx)
 			if err != nil {
 				return fmt.Errorf("failed to begin transaction on node %s: %w", name, err)
@@ -1770,7 +1810,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 			logger.Info("Updated CDC metadata for table %s on node %s", m.QualifiedTableName, name)
 
 			logger.Info("Creating Merkle Tree objects on %s...", name)
-			err = m.createMtreeObjects(tx, maxRows, numBlocks)
+			err = m.createMtreeObjects(tx, maxRows, numBlocks, shape, validFrom[name])
 			if err != nil {
 				return fmt.Errorf("failed to create mtree objects on node %s: %w", name, err)
 			}
@@ -1912,6 +1952,12 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	// full replication-stream drain.
 	var blockSize int
 	var foundBlockSize bool
+	// The shape of the table now, for the nodes where the non-key columns
+	// changed or the table was rewritten since the shape was recorded. It
+	// is recorded when all leaves are hashed again; if the table changes
+	// once more meanwhile, the next run sees it, also when the change is
+	// undone: the table is then stored in another file.
+	columnsChangedOn := make(map[string]queries.TableShape)
 	for _, nodeInfo := range m.ClusterNodes {
 		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
 		if err != nil {
@@ -1948,6 +1994,26 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if err := m.checkHashVersion(pool, nodeInfo["Name"], true /* allowOtherBasis */); err != nil {
 			pool.Close()
 			return err
+		}
+		// Refuse a tree that no longer fits the table before any CDC work.
+		// A change of the key marks the tree as not valid, so it goes before
+		// the check of the bound columns, which a new key order fails too. A
+		// change of the non-key columns or a rewrite of the table only makes
+		// the leaf hashes stale; they are all computed again below.
+		//
+		// The check sees the table as it was when its own transaction
+		// started, before the drain. It does not guard the rest of this
+		// run: after a change of the key at a later moment, this run can
+		// count changes for wrong leaves and compare stale trees. Only the
+		// next run sees the change and marks the tree as not valid.
+		nodeName := fmt.Sprint(nodeInfo["Name"])
+		cur, columnsChanged, err := m.checkTreeShape(pool, nodeName)
+		if err != nil {
+			pool.Close()
+			return err
+		}
+		if columnsChanged {
+			columnsChangedOn[nodeName] = cur
 		}
 		if err := m.checkBoundTypes(pool, nodeInfo["Name"]); err != nil {
 			pool.Close()
@@ -2077,14 +2143,22 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			return fmt.Errorf("error getting hash encoding on node %s: %w", nodeInfo["Name"], err)
 		}
 		basisChanged := false
+		newShape, columnsChanged := columnsChangedOn[fmt.Sprint(nodeInfo["Name"])]
 		// commitNode commits the work on this node. After a change of the
 		// basis encoding it first writes the new basis: every leaf was
 		// marked dirty, and a leaf stops being dirty only when its hash is
 		// computed again, so no leaf of another basis encoding is left.
+		// After a change of the columns or a rewrite it writes the new shape
+		// for the same reason.
 		commitNode := func() error {
 			if basisChanged {
 				if err := queries.UpdateHashVersion(m.Ctx, tx, m.Schema, m.Table, queries.CurrentHashVersion, m.hashBasis); err != nil {
 					return fmt.Errorf("error updating hash version on node %s: %w", nodeInfo["Name"], err)
+				}
+			}
+			if columnsChanged {
+				if err := queries.UpdateTreeShape(m.Ctx, tx, m.Schema, m.Table, newShape); err != nil {
+					return fmt.Errorf("error writing the table shape on node %s: %w", nodeInfo["Name"], err)
 				}
 			}
 			if err := tx.Commit(m.Ctx); err != nil {
@@ -2100,6 +2174,14 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			fmt.Printf("Basis encoding of the hashes changed (%q -> %q): marked %d blocks for recomputation on %s\n",
 				hashEncoding, m.hashBasis, marked, nodeInfo["Name"])
 			basisChanged = true
+		}
+		if columnsChanged {
+			marked, err := queries.MarkAllLeavesDirty(m.Ctx, tx, mtreeTableName)
+			if err != nil {
+				return fmt.Errorf("error marking all leaves dirty after a change or a rewrite of the table on node %s: %w", nodeInfo["Name"], err)
+			}
+			fmt.Printf("The columns of %s changed or the table was rewritten on %s: marked %d blocks for recomputation\n",
+				m.QualifiedTableName, nodeInfo["Name"], marked)
 		}
 
 		blocksToUpdate, err := queries.GetDirtyAndNewBlocks(m.Ctx, tx, mtreeTableName, m.SimplePrimaryKey, m.Key)
@@ -2442,7 +2524,7 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	if err = m.UpdateMtree(true); err != nil {
 		// A missing tree already carries a complete, actionable message;
 		// prefixing it with update-failure context only buries the fix.
-		if errors.Is(err, ErrMtreeNotFound) {
+		if errors.Is(err, ErrMtreeNotFound) || errors.Is(err, ErrMtreeInvalid) {
 			return err
 		}
 		return fmt.Errorf("failed to update merkle tree before diff: %w", err)
@@ -3168,15 +3250,16 @@ func (m *MerkleTreeTask) insertBlockRanges(conn queries.DBQuerier, castTypes map
 // checkRangesFile checks, on the node nodeName, that the leaves from the
 // ranges file follow each other, before the table joins the publication. It
 // builds the leaves in a transaction that it rolls back, so a bad file
-// leaves the cluster as it was. All nodes have the same collation of the
-// key, so one node is enough.
-func (m *MerkleTreeTask) checkRangesFile(pool *pgxpool.Pool, nodeName string, totalRows int64, ranges []types.BlockRange) error {
+// leaves the cluster as it was, and the metadata row that it writes with
+// shape is not kept. All nodes have the same collation of the key, so one
+// node is enough.
+func (m *MerkleTreeTask) checkRangesFile(pool *pgxpool.Pool, nodeName string, totalRows int64, ranges []types.BlockRange, shape queries.TableShape) error {
 	tx, err := pool.Begin(m.Ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction on node %s: %w", nodeName, err)
 	}
 	defer tx.Rollback(m.Ctx)
-	if err := m.createMtreeObjects(tx, totalRows, len(ranges)); err != nil {
+	if err := m.createMtreeObjects(tx, totalRows, len(ranges), shape, "0/0"); err != nil {
 		return fmt.Errorf("failed to create mtree objects on node %s: %w", nodeName, err)
 	}
 	if err := m.insertBlockRanges(tx, m.nodeCastTypes(nodeName), ranges); err != nil {
@@ -3188,8 +3271,9 @@ func (m *MerkleTreeTask) checkRangesFile(pool *pgxpool.Pool, nodeName string, to
 // createMtreeObjects writes the metadata row of the tree in tx, with the
 // current hash version and the basis encoding of the run, and creates the
 // tree table and its parent nodes. A tree table and a key type of the table
-// that already exist are dropped first.
-func (m *MerkleTreeTask) createMtreeObjects(tx pgx.Tx, totalRows int64, numBlocks int) error {
+// that already exist are dropped first. shape is the table shape the leaves
+// were hashed for, and the tree is valid for changes from validFromLSN on.
+func (m *MerkleTreeTask) createMtreeObjects(tx pgx.Tx, totalRows int64, numBlocks int, shape queries.TableShape, validFromLSN string) error {
 
 	// Schema and the bytea_xor function are created by MtreeInit's Phase A
 	// and are required for BuildMtree to make sense (build needs the CDC
@@ -3212,7 +3296,7 @@ func (m *MerkleTreeTask) createMtreeObjects(tx pgx.Tx, totalRows int64, numBlock
 		return fmt.Errorf("failed to check metadata table: %w", err)
 	}
 
-	err = queries.UpdateMetadata(m.Ctx, tx, m.Schema, m.Table, totalRows, m.BlockSize, numBlocks, !m.SimplePrimaryKey, queries.CurrentHashVersion, m.hashBasis)
+	err = queries.UpdateMetadata(m.Ctx, tx, m.Schema, m.Table, totalRows, m.BlockSize, numBlocks, !m.SimplePrimaryKey, queries.CurrentHashVersion, m.hashBasis, shape, validFromLSN)
 	if err != nil {
 		return fmt.Errorf("failed to update metadata: %w", err)
 	}

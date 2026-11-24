@@ -329,8 +329,9 @@ func TestMtreeKeyCollationOtherThanDatabase(t *testing.T) {
 				return
 			}
 			// A key with the same columns in another order cuts its leaves
-			// in another order, so the tree is refused, and used again when
-			// the key gets its order back.
+			// in another order, so the tree is marked as not valid. It stays
+			// so when the key gets its order back: only a build makes it
+			// valid again.
 			setKey := func(cols string) {
 				for _, pool := range env.pools() {
 					_, err := pool.Exec(ctx, "ALTER TABLE "+safe+" DROP CONSTRAINT "+ // nosemgrep
@@ -342,12 +343,14 @@ func TestMtreeKeyCollationOtherThanDatabase(t *testing.T) {
 			old := env.newMerkleTreeTask(t, qualified, []string{env.ServiceN1, env.ServiceN2})
 			require.NoError(t, old.RunChecks(false))
 			err := old.DiffMtree()
-			require.Error(t, err, "a tree of the key (n, id) must be refused for the key (id, n)")
-			require.Contains(t, err.Error(), "run 'mtree teardown-table' and then 'mtree build'")
+			require.ErrorIs(t, err, mtree.ErrMtreeInvalid, "a tree of the key (n, id) must be refused for the key (id, n)")
+			require.Contains(t, err.Error(), "the primary key was (n, id), now (id, n)")
 			setKey("n, id")
 			again := env.newMerkleTreeTask(t, qualified, []string{env.ServiceN1, env.ServiceN2})
 			require.NoError(t, again.RunChecks(false))
-			require.NoError(t, again.DiffMtree(), "a tree of the key in its own order again must be used")
+			require.ErrorIs(t, again.DiffMtree(), mtree.ErrMtreeInvalid, "a tree marked as not valid must stay so")
+			require.NoError(t, again.BuildMtree())
+			require.NoError(t, again.DiffMtree(), "a built tree of the key in its own order must be used")
 		})
 	}
 }

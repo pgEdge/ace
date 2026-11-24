@@ -14,6 +14,7 @@ package queries
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -1734,16 +1735,22 @@ func QuoteIdentifiers(ctx context.Context, db DBQuerier, names []string) (map[st
 	return result, nil
 }
 
-// UpdateMetadata writes the metadata row of the tree of schema.table. The
-// hash version and the basis encoding name the way its leaves are hashed;
-// a tree whose row names others is computed again.
-func UpdateMetadata(ctx context.Context, db DBQuerier, schema, table string, totalRows int64, blockSize, numBlocks int, isComposite bool, hashVersion int, hashEncoding string) error {
+// UpdateMetadata writes the metadata row of a tree that was just built and
+// marks it as valid. The hash version and the basis encoding name the way
+// its leaves are hashed; a tree whose row names others is computed again.
+// shape is the table shape the leaves were hashed for, and validFromLSN is
+// the WAL position from which CDC changes apply to the tree.
+func UpdateMetadata(ctx context.Context, db DBQuerier, schema, table string, totalRows int64, blockSize, numBlocks int, isComposite bool, hashVersion int, hashEncoding string, shape TableShape, validFromLSN string) error {
 	sql, err := RenderSQL(SQLTemplates.UpdateMetadata, nil)
 	if err != nil {
 		return fmt.Errorf("failed to render UpdateMetadata SQL: %w", err)
 	}
+	shapeJSON, err := json.Marshal(shape)
+	if err != nil {
+		return fmt.Errorf("failed to encode the table shape of '%s.%s': %w", schema, table, err)
+	}
 
-	_, err = db.Exec(ctx, sql, schema, table, totalRows, blockSize, numBlocks, isComposite, hashVersion, hashEncoding)
+	_, err = db.Exec(ctx, sql, schema, table, totalRows, blockSize, numBlocks, isComposite, hashVersion, hashEncoding, string(shapeJSON), validFromLSN)
 	if err != nil {
 		return fmt.Errorf("query to update metadata for '%s.%s' failed: %w", schema, table, err)
 	}

@@ -2,19 +2,19 @@
 
 Manually applies changes to a table’s Merkle tree (also supports rebalancing).
 
-**Usage**
+## Usage
 ```
 ./ace mtree update [flags] [cluster_name] <schema.table_name>
 ```
 
-**Arguments**
+## Arguments
 
 - `[cluster_name]` — Optional; overrides `default_cluster`.
 - `schema` is the name of the schema in which a table resides.
 - `table_name` is the name of the table.
 
 
-**Flags**
+## Flags
 
 | Flag | Alias | Description | Default |
 |------|-------|-------------|---------|
@@ -28,7 +28,7 @@ Manually applies changes to a table’s Merkle tree (also supports rebalancing).
 | `--quiet` | `-q` | Suppress output | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
-**Hash version**
+## Hash version
 
 The metadata of every tree stores the version of the hash algorithm that
 computed its leaves and the basis encoding of the hashes. ACE uses only a
@@ -60,7 +60,7 @@ such change, `mtree update` and `mtree table-diff` compute all leaf hashes
 of the tree again. Run the mtree commands of a table with the same set of
 nodes.
 
-**Leaf bound types**
+## Leaf bound types
 
 The tree stores the bounds of its leaves with the type and the collation of
 each primary key column, so that every comparison of a key with a bound
@@ -69,14 +69,61 @@ follows the order of the primary key index. `mtree update` and
 columns on every node, and stop with an error when they differ, before they
 apply CDC changes or change the tree. The bound columns differ on a tree
 built by an earlier ACE for a key column with a collation other than the
-default one, a domain key, a `char(n)` or a `bit(n)` key, after a change of
-the cast type or the collation of a key column, and after a change of the
-order of the columns of a composite key. The cast type is the type without a
-type modifier, and for a domain its base type, so a change from one domain
-to another domain over the same type and collation keeps the tree. Run
-`mtree teardown-table` and `mtree build` for such a table.
+default one, a domain key, a `char(n)` or a `bit(n)` key. Run
+`mtree teardown-table` and `mtree build` for such a table. A change of the
+key itself, such as another type, collation or order of the key columns,
+makes the tree not valid before this check (see
+[Changes of the table](#changes-of-the-table)).
 
-**Example**
+## Changes of the table
+
+`mtree update` and `mtree table-diff` first run the same checks of the table
+as `mtree build`: the table exists, has a primary key, and has the same
+columns and key on all nodes. If one of these checks fails, for example
+because the primary key was dropped or changed on only one node, the command
+stops with that error and does not change the tree state. When these checks
+and the checks of the metadata pass, and before any CDC work, the command
+compares the table on each node with what the tree recorded at
+`mtree build`:
+
+- A change of the primary key or of the replica identity makes the tree not
+  valid: other key columns, the same columns in another order, another type,
+  typmod or collation of a key column, a key column dropped and added again
+  (it gets a new attribute number), another replica identity, or a primary
+  key that became `DEFERRABLE` under `REPLICA IDENTITY DEFAULT`. The leaves
+  were cut in the order of the old key, so the tree cannot be used. The
+  command marks the tree as not valid on that node and stops with an error
+  that says what changed. Every later `mtree update` and `mtree table-diff`
+  stops with the same error until you run `mtree build`. `mtree build`
+  accepts the table only if it meets the rules in
+  [Replica identity](mtree-build.md#replica-identity) on every node; it
+  checks them and says what is wrong.
+- A change of the other columns (a new, dropped or renamed column, another
+  type or typmod) keeps the tree valid, but its leaf hashes are stale: for
+  example, a type change can round the stored values without any row change
+  in the CDC stream. `mtree update`
+  then computes all leaf hashes of that node again and records the new
+  columns.
+- A rewrite of the table has the same effect, also when the definition is
+  the same as at the last run: for example, a type change that rounds the
+  values and a second type change that brings back the old type. The
+  command finds a rewrite by the file that stores the table, so a rewrite
+  that keeps the values, such as `VACUUM FULL` or `CLUSTER`, also makes
+  `mtree update` compute all leaf hashes of that node again.
+- A metadata table of an earlier release has no place for this record and
+  is refused, as [Hash version](#hash-version) says.
+
+If the table has no usable replica identity any more, `UPDATE` and `DELETE`
+on the table fail while it is in the CDC publication. This is the case when
+the replica identity is `NOTHING`, when it is `DEFAULT` and the primary key
+was dropped, or when it is `USING INDEX` and that index was dropped. This
+failure comes from PostgreSQL and is separate from the tree state. ACE does
+not change the publication on its own. If the primary key was dropped, add
+it again first. Then set a replica identity that `mtree build` accepts, with
+the same mode on all nodes, and run `mtree build`. Or run
+`mtree teardown-table` to remove the table from the publication.
+
+## Example
 
 ```sh
 ./ace mtree update --rebalance --dbname=mydatabase my-cluster public.my_table

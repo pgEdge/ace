@@ -142,6 +142,10 @@ type Templates struct {
 	MetadataTableCurrent             *template.Template
 	GetHashVersion                   *template.Template
 	GetHashEncoding                  *template.Template
+	GetTableShapeColumns             *template.Template
+	GetTreeState                     *template.Template
+	SetTreeInvalid                   *template.Template
+	UpdateTreeShape                  *template.Template
 	MarkAllLeavesDirty               *template.Template
 	UpdateHashVersion                *template.Template
 	GetReplicationOriginByName       *template.Template
@@ -171,6 +175,10 @@ var SQLTemplates = Templates{
 			hash_version int NOT NULL,
 			hash_encoding text,
 			last_updated timestamptz,
+			table_shape jsonb NOT NULL,
+			valid_from_lsn pg_lsn,
+			state text NOT NULL DEFAULT 'valid',
+			invalid_reason text,
 			PRIMARY KEY (schema_name, table_name)
 		)`),
 	),
@@ -1436,7 +1444,11 @@ var SQLTemplates = Templates{
 				is_composite,
 				hash_version,
 				hash_encoding,
-				last_updated
+				last_updated,
+				table_shape,
+				valid_from_lsn,
+				state,
+				invalid_reason
 			)
 		VALUES
 			(
@@ -1448,7 +1460,11 @@ var SQLTemplates = Templates{
 				$6,
 				$7,
 				$8,
-				current_timestamp
+				current_timestamp,
+				$9::jsonb,
+				$10::pg_lsn,
+				'valid',
+				NULL
 			)
 		ON CONFLICT (schema_name, table_name) DO
 		UPDATE
@@ -1459,7 +1475,11 @@ var SQLTemplates = Templates{
 			is_composite = EXCLUDED.is_composite,
 			hash_version = EXCLUDED.hash_version,
 			hash_encoding = EXCLUDED.hash_encoding,
-			last_updated = EXCLUDED.last_updated
+			last_updated = EXCLUDED.last_updated,
+			table_shape = EXCLUDED.table_shape,
+			valid_from_lsn = EXCLUDED.valid_from_lsn,
+			state = EXCLUDED.state,
+			invalid_reason = EXCLUDED.invalid_reason
 	`)),
 	DeleteMetadata: template.Must(template.New("deleteMetadata").Funcs(aceTemplateFuncs).Parse(`
 		DELETE FROM {{aceSchema}}.ace_mtree_metadata WHERE schema_name = $1 AND table_name = $2
@@ -1932,18 +1952,20 @@ var SQLTemplates = Templates{
 		LIMIT 1
 	`)),
 	// True when the metadata table has the columns of this ACE:
-	// hash_version without a default, and hash_encoding. A table of an
-	// earlier release lacks one of them or has a default on hash_version.
+	// hash_version without a default, hash_encoding, and the columns of
+	// the tree state. A table of an earlier release lacks one of them or
+	// has a default on hash_version.
 	// $1 is the qualified name of the table; the cast to regclass fails
 	// with 42P01 or 3F000 when the table or its schema does not exist.
 	MetadataTableCurrent: template.Must(template.New("metadataTableCurrent").Parse(`
-		SELECT count(*) = 2
+		SELECT count(*) = 6
 		FROM pg_catalog.pg_attribute a
 		WHERE
 			a.attrelid = $1::pg_catalog.regclass
 			AND NOT a.attisdropped
 			AND ((a.attname = 'hash_version' AND NOT a.atthasdef)
-				OR a.attname = 'hash_encoding')
+				OR a.attname IN ('hash_encoding', 'table_shape',
+					'valid_from_lsn', 'state', 'invalid_reason'))
 	`)),
 	GetHashVersion: template.Must(template.New("getHashVersion").Funcs(aceTemplateFuncs).Parse(`
 		SELECT hash_version FROM {{aceSchema}}.ace_mtree_metadata
@@ -1955,6 +1977,54 @@ var SQLTemplates = Templates{
 			 WHERE schema_name = $1 AND table_name = $2),
 			''
 		)
+	`)),
+	// One row per live column in attnum order. key_position is the place of
+	// the column in the primary key, from 1, or NULL. key_deferrable is the
+	// same in every row: whether the primary key is DEFERRABLE, or NULL
+	// without a primary key.
+	GetTableShapeColumns: template.Must(template.New("getTableShapeColumns").Parse(`
+		SELECT
+			a.attname,
+			a.attnum,
+			a.atttypid,
+			a.atttypmod,
+			pg_catalog.format_type(a.atttypid, a.atttypmod),
+			a.attcollation,
+			a.attgenerated::text,
+			k.ord AS key_position,
+			c.relfilenode,
+			con.condeferrable AS key_deferrable
+		FROM pg_catalog.pg_attribute a
+		JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		LEFT JOIN pg_catalog.pg_constraint con
+			ON con.conrelid = c.oid AND con.contype = 'p'
+		LEFT JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+			ON k.attnum = a.attnum
+		WHERE n.nspname = $1
+			AND c.relname = $2
+			AND a.attnum > 0
+			AND NOT a.attisdropped
+		ORDER BY a.attnum
+	`)),
+	GetTreeState: template.Must(template.New("getTreeState").Funcs(aceTemplateFuncs).Parse(`
+		SELECT
+			table_shape::text,
+			valid_from_lsn::text,
+			state,
+			invalid_reason
+		FROM {{aceSchema}}.ace_mtree_metadata
+		WHERE schema_name = $1 AND table_name = $2
+	`)),
+	SetTreeInvalid: template.Must(template.New("setTreeInvalid").Funcs(aceTemplateFuncs).Parse(`
+		UPDATE {{aceSchema}}.ace_mtree_metadata
+		SET state = $1, invalid_reason = $2
+		WHERE schema_name = $3 AND table_name = $4
+	`)),
+	UpdateTreeShape: template.Must(template.New("updateTreeShape").Funcs(aceTemplateFuncs).Parse(`
+		UPDATE {{aceSchema}}.ace_mtree_metadata
+		SET table_shape = $1::jsonb
+		WHERE schema_name = $2 AND table_name = $3
 	`)),
 	MarkAllLeavesDirty: template.Must(template.New("markAllLeavesDirty").Parse(`
 		UPDATE {{.MtreeTable}}

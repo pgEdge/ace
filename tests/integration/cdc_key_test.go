@@ -313,10 +313,13 @@ func TestCDCReplicaIdentityFull(t *testing.T) {
 			for _, pool := range env.pools() {
 				keydiffExec(t, ctx, env, pool,
 					fmt.Sprintf("CREATE TABLE %s (%s)", ident, tc.columns),
-					fmt.Sprintf("ALTER TABLE %s REPLICA IDENTITY FULL", ident),
 					fmt.Sprintf("INSERT INTO %s (id) SELECT g FROM generate_series(1, 10) g", ident))
 			}
 			cdcKeyTree(t, qualified)
+			// mtree build refuses FULL, so the identity changes after it.
+			for _, pool := range env.pools() {
+				keydiffExec(t, ctx, env, pool, fmt.Sprintf("ALTER TABLE %s REPLICA IDENTITY FULL", ident))
+			}
 
 			_, err := pgCluster.Node1Pool.Exec(ctx, fmt.Sprintf(tc.change, ident)) // nosemgrep
 			require.NoError(t, err)
@@ -341,10 +344,13 @@ func TestCDCListenStopsOnError(t *testing.T) {
 	for _, pool := range env.pools() {
 		keydiffExec(t, ctx, env, pool,
 			fmt.Sprintf("CREATE TABLE %s (id int PRIMARY KEY, v text)", ident),
-			fmt.Sprintf("ALTER TABLE %s REPLICA IDENTITY FULL", ident),
 			fmt.Sprintf("INSERT INTO %s SELECT g, 'old' FROM generate_series(1, 10) g", ident))
 	}
 	cdcKeyTree(t, qualified)
+	// mtree build refuses FULL, so the identity changes after it.
+	for _, pool := range env.pools() {
+		keydiffExec(t, ctx, env, pool, fmt.Sprintf("ALTER TABLE %s REPLICA IDENTITY FULL", ident))
+	}
 
 	_, err := pgCluster.Node1Pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s VALUES (11, 'new')", ident)) // nosemgrep
 	require.NoError(t, err)
