@@ -486,9 +486,11 @@ func TestPartitionedWithoutStatistics(t *testing.T) {
 	t.Logf("%d parts, sample %.3g%%, %d blocks", len(plan.Parts), plan.SamplePercent, len(blocks))
 }
 
-// TestCutPlanUsesIndex checks that with the plan guard a cutting query with
-// a selective filter reads the primary-key index. Without the guard the
-// planner may prefer a sequential scan and a sort for every jump.
+// TestCutPlanUsesIndex checks that with the plan guard the chunk query and
+// the tail count with a selective filter read the primary-key index.
+// Without the guard the planner may prefer a sequential scan, with a sort
+// for every jump of a chunk. The session allows a sequential scan, as with
+// keep_server_seqscan: true in ace.yaml.
 func TestCutPlanUsesIndex(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -509,25 +511,36 @@ func TestCutPlanUsesIndex(t *testing.T) {
 			t.Errorf("rollback: %v", err)
 		}
 	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = on"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(ctx, chunkPlanGuard); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := tx.Query(ctx, "EXPLAIN (COSTS OFF) "+chunkSQL(cfg, false), "1", int64(100), int64(10_000))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
+	explain := func(sql string, args ...any) string {
+		rows, err := tx.Query(ctx, "EXPLAIN (COSTS OFF) "+sql, args...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		plan = append(plan, line)
+		defer rows.Close()
+		var plan []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(plan, "\n")
 	}
-	rows.Close()
-	text := strings.Join(plan, "\n")
-	if !strings.Contains(text, "Index Scan using pl_pkey") || strings.Contains(text, "Seq Scan") {
+	if text := explain(chunkSQL(cfg, false), "1", int64(100), int64(10_000)); !strings.Contains(text, "Index Scan using pl_pkey") || strings.Contains(text, "Seq Scan") {
 		t.Fatalf("cutting query does not read the primary key in order:\n%s", text)
+	}
+	if text := explain(tailSQL(cfg, false), "1", int64(101)); strings.Contains(text, "Seq Scan") {
+		t.Fatalf("tail count reads the table with a sequential scan:\n%s", text)
 	}
 }
 
