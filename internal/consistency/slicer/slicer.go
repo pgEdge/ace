@@ -712,9 +712,12 @@ func (c *cutter) send(ctx context.Context, b Block) error {
 	return nil
 }
 
-// chunkPlanGuard makes the planner read the primary-key index in order.
-// Without it, a selective filter can make it choose a sequential scan and a
-// sort, and then every jump of a chunk reads the whole table.
+// chunkPlanGuard discourages the planner from a sequential scan and a sort
+// in the cutting transaction, so that it reads the primary-key index in
+// order. Without it, a selective filter can make the planner choose a
+// sequential scan and a sort, and then every jump of a chunk reads the
+// whole table. The tail count has no ORDER BY, so only enable_seqscan acts
+// on it. The guard is set whatever the settings of the session.
 const chunkPlanGuard = "SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off"
 
 // beginCut starts the transaction of one cutting worker on q: read-only,
