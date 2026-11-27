@@ -625,6 +625,18 @@ func renumberBlockRanges(ranges []types.BlockRange) bool {
 	return changed
 }
 
+// leafOutOfOrderError reports the first leaf of a new tree that breaks the
+// order of the leaves.
+func (m *MerkleTreeTask) leafOutOfOrderError(pos int64) error {
+	src := ""
+	if m.RangesFile != "" {
+		src = fmt.Sprintf(" (the ranges come from %s)", m.RangesFile)
+	}
+	return fmt.Errorf("leaf %d of the new tree is out of order%s: "+
+		"each leaf must start where the leaf before it ends and not after its own end, "+
+		"and the last leaf, and only the last leaf, must have no end", pos, src)
+}
+
 func (m *MerkleTreeTask) MtreeInit() (err error) {
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeInit, nil)
 	defer func() {
@@ -1446,6 +1458,12 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	nodeNames := make([]string, 0, len(m.ClusterNodes))
 	for _, nodeInfo := range m.ClusterNodes {
 		nodeNames = append(nodeNames, nodeInfo["Name"].(string))
+	}
+
+	if m.RangesFile != "" {
+		if err := m.checkRangesFile(pools[refName], refName, maxRows, blockRanges); err != nil {
+			return err
+		}
 	}
 
 	// Add the table to the publication on every node before any leaf is
@@ -3017,10 +3035,43 @@ func (m *MerkleTreeTask) hashBlocksOnNodes(ctx context.Context, pools map[string
 }
 
 // insertBlockRanges adds the ranges of the leaves on a node with the cast
-// types castTypes.
+// types castTypes, and checks that the leaves follow each other. CDC takes
+// the leaf of a key as the leaf with the largest start that is not greater
+// than the key, which is the leaf that holds the key only when the leaves
+// follow each other. Ranges from a file are not checked anywhere else.
 func (m *MerkleTreeTask) insertBlockRanges(conn queries.DBQuerier, castTypes map[string]string, ranges []types.BlockRange) error {
 	mtreeTable := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}.Sanitize()
-	return queries.InsertBlockRanges(m.Ctx, conn, mtreeTable, m.Key, castTypes, ranges)
+	if err := queries.InsertBlockRanges(m.Ctx, conn, mtreeTable, m.Key, castTypes, ranges); err != nil {
+		return err
+	}
+	pos, found, err := queries.FindLeafOutOfOrder(m.Ctx, conn, mtreeTable)
+	if err != nil {
+		return err
+	}
+	if found {
+		return m.leafOutOfOrderError(pos)
+	}
+	return nil
+}
+
+// checkRangesFile checks, on the node nodeName, that the leaves from the
+// ranges file follow each other, before the table joins the publication. It
+// builds the leaves in a transaction that it rolls back, so a bad file
+// leaves the cluster as it was. All nodes have the same collation of the
+// key, so one node is enough.
+func (m *MerkleTreeTask) checkRangesFile(pool *pgxpool.Pool, nodeName string, totalRows int64, ranges []types.BlockRange) error {
+	tx, err := pool.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction on node %s: %w", nodeName, err)
+	}
+	defer tx.Rollback(m.Ctx)
+	if err := m.createMtreeObjects(tx, totalRows, len(ranges)); err != nil {
+		return fmt.Errorf("failed to create mtree objects on node %s: %w", nodeName, err)
+	}
+	if err := m.insertBlockRanges(tx, m.nodeCastTypes(nodeName), ranges); err != nil {
+		return fmt.Errorf("failed to check the ranges of %s on node %s: %w", m.RangesFile, nodeName, err)
+	}
+	return nil
 }
 
 // dropLegacyXOROperators drops the # operator earlier ACE versions built on

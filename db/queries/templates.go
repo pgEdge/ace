@@ -66,6 +66,7 @@ type Templates struct {
 	CreateMtreeLeafIndex      *template.Template
 	ListMtreeLeafIndexes      *template.Template
 	DropMtreeLeafIndex        *template.Template
+	FindLeafOutOfOrder        *template.Template
 	CreateCompositeType       *template.Template
 	DropCompositeType         *template.Template
 	CreateCompositeMtreeTable *template.Template
@@ -1335,6 +1336,32 @@ var SQLTemplates = Templates{
 	`)),
 	DropMtreeLeafIndex: template.Must(template.New("dropMtreeLeafIndex").Parse(`
 		DROP INDEX {{.Index}}
+	`)),
+	// Returns the position of the first leaf that breaks the order of the
+	// leaves, in the order of node_position: each leaf must start where the
+	// leaf before it ends and not after its own end, and the last leaf, and
+	// only the last leaf, must have no end. The bound columns have the type
+	// and the collation of the key columns, so the comparisons follow the
+	// order in which the leaves were cut: 1.0 and 1.00 of a numeric key are
+	// the same bound, and with a nondeterministic collation two bounds that
+	// differ only in bytes are the same bound.
+	FindLeafOutOfOrder: template.Must(template.New("findLeafOutOfOrder").Parse(`
+		SELECT node_position
+		FROM (
+			SELECT node_position, range_start, range_end,
+				lag(range_end) OVER w AS prev_end,
+				lag(node_position) OVER w IS NULL AS is_first,
+				lead(node_position) OVER w IS NULL AS is_last
+			FROM {{.MtreeTable}}
+			WHERE node_level = 0
+			WINDOW w AS (ORDER BY node_position)
+		) s
+		WHERE (NOT is_first AND
+				(prev_end IS NULL OR range_start IS DISTINCT FROM prev_end))
+			OR (is_last AND range_end IS NOT NULL)
+			OR range_start > range_end
+		ORDER BY node_position
+		LIMIT 1
 	`)),
 	CreateCompositeType: template.Must(template.New("createCompositeType").Parse(`
 		CREATE TYPE {{.CompositeTypeName}} AS (
