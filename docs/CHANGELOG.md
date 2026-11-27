@@ -327,6 +327,10 @@ All notable changes to ACE will be captured in this document. This project follo
   the slot. Build the trees of an earlier ACE again to get the index. A
   tree whose bound is too large for an index entry has no index; when
   `mtree update` splits a leaf at such a bound, the tree loses the index.
+- **`mtree listen` applies the transactions one by one, in the order of
+  the stream.** Before, it applied them in parallel workers. Now it
+  applies a large transaction in batches of `cdc_flush_batch_size`
+  changes, as `mtree update` does.
 - `mtree build` checks that the leaves of the new tree follow each other:
   each leaf must start where the leaf before it ends and not after its own
   end, and the last leaf, and only the last leaf, must have no end. The
@@ -486,6 +490,27 @@ All notable changes to ACE will be captured in this document. This project follo
   all listeners had stopped with errors. Now the listener of the node stops
   at once, `mtree listen` stops the listeners of all nodes and exits with
   the error and a non-zero exit code.
+- **A bounded CDC drain made no progress when one apply was slow.**
+  `mtree update` and `mtree table-diff` did not answer the server while
+  they applied a batch of changes. When the apply took longer than
+  `wal_sender_timeout`, the server ended the replication connection, and
+  the drain got the same transaction again from its start, without
+  progress, until `cdc_processing_timeout`. Each round added the counters
+  of the batches that were already applied again. Now ACE sends a status
+  update to the server every `min(wal_sender_timeout / 2, 10 s)`, also
+  while an apply waits. When `wal_sender_timeout` is 0 or ACE cannot read
+  it, the interval is 10 s.
+- **CDC confirmed positions that it had not applied.** `mtree listen`
+  confirmed to the server, and wrote to its metadata, the position of the
+  changes that it had received, not of the changes that it had applied.
+  The bounded drain could confirm a position a little after the end of a
+  transaction, where the next transaction can start. After a crash, the
+  server could then skip changes that the tree did not get. Now the
+  confirmed position is always the end of the last transaction that ACE
+  has fully applied. The only other position is the target of a bounded
+  drain: when the server shows that it has no more transactions up to the
+  target, ACE confirms and stores the target after it has applied all
+  transactions before it.
 - **`table-diff` and `mtree` converted the bounds of the blocks to Go
   values.** A key type that the driver did not know, or could not decode,
   stopped the run with an error, and a value that the Go type could not
