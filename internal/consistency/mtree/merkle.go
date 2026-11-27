@@ -1667,6 +1667,10 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 				return fmt.Errorf("failed to build parent nodes on node %s: %w", name, err)
 			}
 
+			if err := m.createLeafIndex(tx, mtreeTableName); err != nil {
+				return fmt.Errorf("failed to create the leaf index on node %s: %w", name, err)
+			}
+
 			logger.Info("Merkle tree built successfully on %s", name)
 			if err := tx.Commit(m.Ctx); err != nil {
 				return fmt.Errorf("failed to commit transaction on node %s: %w", name, err)
@@ -1997,8 +2001,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 
 		if len(blocksToSplit) > 0 {
 			fmt.Printf("Found %d blocks that may need splitting\n", len(blocksToSplit))
-			_, err := m.splitBlocks(tx, m.nodeCastTypes(fmt.Sprint(nodeInfo["Name"])), blocksToSplit)
-			if err != nil {
+			if err := m.splitLeaves(tx, mtreeTableName, m.nodeCastTypes(fmt.Sprint(nodeInfo["Name"])), blocksToSplit); err != nil {
 				return err
 			}
 		}
@@ -2068,6 +2071,37 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	resultCtx["nodes_processed"] = len(m.ClusterNodes)
 
 	return nil
+}
+
+// splitLeaves cuts the leaves of blocksToSplit in the tree table mtreeTable.
+// A new bound can be too large for an entry of the leaf index, as at build.
+// The split then runs again without the index: the tree keeps the bound and
+// loses the index, and CDC finds the leaf of a key by a scan of the leaves.
+func (m *MerkleTreeTask) splitLeaves(tx pgx.Tx, mtreeTable string, castTypes map[string]string, blocksToSplit []types.BlockRange) error {
+	sp, err := tx.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin a savepoint: %w", err)
+	}
+	_, err = m.splitBlocks(sp, castTypes, blocksToSplit)
+	if err == nil {
+		return sp.Commit(m.Ctx)
+	}
+	if rbErr := sp.Rollback(m.Ctx); rbErr != nil {
+		return errors.Join(err, rbErr)
+	}
+	if !queries.IsIndexEntryTooLarge(err) {
+		return err
+	}
+	dropped, dropErr := queries.DropMtreeLeafIndex(m.Ctx, tx, mtreeTable)
+	if dropErr != nil {
+		return errors.Join(err, dropErr)
+	}
+	if !dropped {
+		return err
+	}
+	logger.Info("Merkle tree %s loses its leaf index because a new bound is too large for it, so CDC on this tree reads all leaves to find the leaf of a key: %v", mtreeTable, err)
+	_, err = m.splitBlocks(tx, castTypes, blocksToSplit)
+	return err
 }
 
 // splitBlocks cuts each leaf of blocksToSplit that holds more than the block
@@ -3238,4 +3272,26 @@ func (m *MerkleTreeTask) wantBoundColumns(db queries.DBQuerier) ([]boundColumn, 
 		cols = append(cols, boundColumn{treeTable, col, keyColumn, rangeType})
 	}
 	return cols, nil
+}
+
+// createLeafIndex gives the new tree table mtreeTable, in tx, the leaf index
+// that lets CDC find the leaf of a key with one probe. A tree with a bound
+// too large for an index entry gets no index; CDC then finds the same leaf
+// by a scan of the leaves, only slower. The index is created after the
+// leaves, so a large bound cannot stop the build.
+func (m *MerkleTreeTask) createLeafIndex(tx pgx.Tx, mtreeTable string) error {
+	sp, err := tx.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin a savepoint: %w", err)
+	}
+	defer sp.Rollback(m.Ctx)
+	err = queries.CreateMtreeLeafIndex(m.Ctx, sp, mtreeTable)
+	if errors.Is(err, queries.ErrNoLeafIndex) {
+		logger.Info("Merkle tree %s gets no leaf index, so CDC on this tree reads all leaves to find the leaf of a key: %v", mtreeTable, err)
+		return sp.Rollback(m.Ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return sp.Commit(m.Ctx)
 }

@@ -219,6 +219,7 @@ flowchart TB
 
 - **Block bounds**  
   - The `range_end` of a leaf is the `range_start` of the next leaf, so `range_end` is exclusive: a key equal to it belongs to the next leaf only. Leaf hashes, CDC counters and leaf row counts all use this rule, so each row is in one leaf and is counted once.
+  - CDC finds the leaf of a changed key with one probe of the leaf index on `(range_start, node_position) WHERE node_level = 0`: the leaf with the largest `range_start` that is not greater than the key, without empty leaves, or the first leaf if there is none. The bound columns have the collation of the key columns (see [Primary Key Types and the Postgres Type Boundary](#primary-key-types-and-the-postgres-type-boundary)), so this comparison has the order in which the leaves were cut. `mtree build` creates the index. A tree with a bound too large for an index entry has no index; CDC finds the same leaf on it by a scan of the leaves, only slower. A tree built by an older version must be built again.
 
 - **Open-ended last block handling**  
   - The trailing block often has `range_end = NULL` so new inserts beyond the current max PK land there. When splitting an unbounded block, ACE temporarily discovers a max PK to create a split point, then ensures the final leaf is unbounded again so future inserts keep hitting a single tail block. This prevents new rows from “falling off” the tree after a split.

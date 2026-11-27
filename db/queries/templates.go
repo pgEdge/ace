@@ -63,7 +63,9 @@ type Templates struct {
 
 	CreateMetadataTable       *template.Template
 	CreateSimpleMtreeTable    *template.Template
-	CreateIndex               *template.Template
+	CreateMtreeLeafIndex      *template.Template
+	ListMtreeLeafIndexes      *template.Template
+	DropMtreeLeafIndex        *template.Template
 	CreateCompositeType       *template.Template
 	DropCompositeType         *template.Template
 	CreateCompositeMtreeTable *template.Template
@@ -303,10 +305,18 @@ var SQLTemplates = Templates{
 			m.publication_name = $1
 	`)),
 
-	// The first leaf (node_position = 0) has no lower bound, see
-	// FirstBlockPosition. A key below its range_start belongs to it.
-	// range_end is exclusive, as in BlockHashSQL: it is the range_start of the
-	// next leaf, so a key equal to it belongs to the next leaf only.
+	// The leaf of a key is the leaf with the largest range_start that is not
+	// greater than the key. The leaves cover the key space without gaps, and
+	// range_end is the range_start of the next leaf, so a key equal to the
+	// range_end of a leaf belongs to the next leaf only. The first leaf
+	// (node_position = 0) has no lower bound: a key below every range_start
+	// belongs to it. An empty leaf, whose range_end equals its range_start,
+	// owns no key and is skipped: it can have the same range_start as the
+	// leaf that owns the keys. The bound columns have the collation of the key
+	// columns, so the comparison has the order the leaves were cut in, and the
+	// leaf index on (range_start, node_position) gives each key with one
+	// probe. No COLLATE in the lookup: it would keep the planner from that
+	// index.
 	//
 	// Arrays are the text[] parameters of the operations and of each key
 	// column; KeyColumns names the key columns, and KeyValue builds the key
@@ -318,19 +328,23 @@ var SQLTemplates = Templates{
 		),
 		blocks_to_update AS (
 			SELECT
-				mt.node_position,
+				l.node_position,
 				SUM(CASE WHEN p.op = 'insert' THEN 1 ELSE 0 END) AS insert_count,
 				SUM(CASE WHEN p.op = 'delete' THEN 1 ELSE 0 END) AS delete_count
 			FROM
-				{{.MtreeTable}} mt
-			JOIN
-				pkeys_to_update p ON
-					(mt.node_position = 0 OR p.pkey >= mt.range_start)
-					AND (mt.range_end IS NULL OR p.pkey < mt.range_end)
-			WHERE
-				mt.node_level = 0
+				pkeys_to_update p
+				CROSS JOIN LATERAL (
+					SELECT coalesce((
+						SELECT mt.node_position
+						FROM {{.MtreeTable}} mt
+						WHERE mt.node_level = 0
+							AND mt.range_start <= p.pkey
+							AND (mt.range_end IS NULL OR mt.range_end > mt.range_start)
+						ORDER BY mt.range_start DESC, mt.node_position DESC
+						LIMIT 1), 0) AS node_position
+				) l
 			GROUP BY
-				mt.node_position
+				l.node_position
 		)
 		UPDATE
 			{{.MtreeTable}} mt
@@ -1303,11 +1317,24 @@ var SQLTemplates = Templates{
 			PRIMARY KEY (node_level, node_position)
 		)`),
 	),
-	CreateIndex: template.Must(template.New("createIndex").Parse(`
-		CREATE INDEX IF NOT EXISTS {{.IndexName}}
-		ON {{.MtreeTable}} (range_start, range_end)
-		WHERE
-			node_level = 0;
+	// The leaf index lets CDC find the leaf of a key with one probe. It has
+	// no name of its own: the server picks a free one, so a long tree table
+	// name cannot make it too long or collide with another object.
+	CreateMtreeLeafIndex: template.Must(template.New("createMtreeLeafIndex").Parse(`
+		CREATE INDEX ON {{.MtreeTable}} (range_start, node_position) WHERE node_level = 0
+	`)),
+	// Returns the schema and the name of each index of the tree table $1
+	// besides its primary key.
+	ListMtreeLeafIndexes: template.Must(template.New("listMtreeLeafIndexes").Parse(`
+		SELECT n.nspname, c.relname
+		FROM pg_catalog.pg_index i
+			JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE i.indrelid = $1::regclass AND NOT i.indisprimary
+		ORDER BY c.relname
+	`)),
+	DropMtreeLeafIndex: template.Must(template.New("dropMtreeLeafIndex").Parse(`
+		DROP INDEX {{.Index}}
 	`)),
 	CreateCompositeType: template.Must(template.New("createCompositeType").Parse(`
 		CREATE TYPE {{.CompositeTypeName}} AS (
