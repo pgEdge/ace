@@ -14,6 +14,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"sort"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -115,14 +116,49 @@ func TestSlicerBoundTypesCutterAndSample(t *testing.T) {
 				require.NoError(t, err)
 				require.EqualValues(t, 9, tag.RowsAffected(), "the divergence must be the nine interior rows")
 
-				diffs, summary := slicingDiffWith(t, qualified, method)
-				t.Logf("%s/%s: method actually run = %s (%s), rows differing = %d",
-					tc.name, method, summary.Slicer.Method, summary.Slicer.Reason, diffs)
-				require.Equal(t, method, summary.Slicer.Method,
+				ranMethod, gotNs := slicerBoundDiffNs(t, qualified, method)
+				t.Logf("%s/%s: method actually run = %s, differing n = %v", tc.name, method, ranMethod, gotNs)
+				require.Equal(t, method, ranMethod,
 					"the forced method must be the one that ran, so the key really is cut this way")
-				require.Equal(t, 9, diffs,
+				// Check the identity of the changed rows, not only the count:
+				// a diff that missed one changed row and reported an unchanged
+				// one instead would still count nine.
+				require.Equal(t, []int{2000, 4000, 6000, 8000, 10000, 12000, 14000, 16000, 18000}, gotNs,
 					"forced %s on a %s key must find exactly the nine changed rows", method, tc.name)
 			})
 		}
 	}
+}
+
+// slicerBoundDiffNs runs a table-diff on qualified with the forced slicer
+// method, and returns the method that ran and the sorted, de-duplicated n
+// values of the differing rows. n is the plain integer column each row
+// carries, so the changed rows are identified without depending on the key
+// type.
+func slicerBoundDiffNs(t *testing.T, qualified, method string) (string, []int) {
+	t.Helper()
+	task := newTestTableDiffTask(t, qualified, []string{serviceN1, serviceN2})
+	task.BlockSize = slicingBlockSize
+	task.Slicer = method
+	task.DiffResult.Summary.BlockSize = slicingBlockSize
+	require.NoError(t, task.RunChecks(false))
+	require.NoError(t, task.ExecuteTask())
+	if task.DiffFilePath != "" {
+		t.Cleanup(func() { removeFile(t, task.DiffFilePath) })
+	}
+
+	seen := map[int]struct{}{}
+	for _, pair := range diffPairs(t, task) {
+		for _, rows := range pair.Rows {
+			for _, n := range extractDiffIDsByColumn(rows, "n") {
+				seen[n] = struct{}{}
+			}
+		}
+	}
+	ns := make([]int, 0, len(seen))
+	for n := range seen {
+		ns = append(ns, n)
+	}
+	sort.Ints(ns)
+	return task.DiffResult.Summary.Slicer.Method, ns
 }
