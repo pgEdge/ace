@@ -39,7 +39,11 @@ it.
    across nodes, NULLs, numeric scale, arrays, bytea, timestamps and time
    zones, collation, and the row hash and block hash algorithms. The hash
    version stored with a Merkle tree must name the algorithm of every leaf
-   in it; a path that mixes versions is critical.
+   in it; a path that mixes versions is critical. A type that a user or an
+   extension created is expected to follow the rules in
+   `docs/design/index.md` (output read back by input, casts to and from
+   `text` equal to output and input): do not ask for code for a type that
+   breaks them.
 2. **Repair safety.** A repair must change exactly the rows it reported, on
    exactly the nodes it reported, inside Spock repair mode, in a transaction
    that either applies fully or not at all. Check the source-of-truth choice,
@@ -69,8 +73,18 @@ it.
    the scheduler does not retry a repair that half applied.
 7. **Configuration and compatibility.** Changes to `ace.sample.yaml`, the
    default config, flags or the API change user-facing behaviour: check
-   defaults, validation, the docs, and whether an existing config or
-   stored Merkle tree still works.
+   defaults, validation, the docs, and whether an existing config still
+   works. Stored Merkle trees and diff results are not upgraded between
+   major versions after v3.0.0 (see `docs/design/index.md`): do not ask for
+   code that reads, converts or repairs them. A path that uses a tree with
+   another hash version, or a diff result with another format version,
+   without an error is a defect. A change to what a stored tree holds must
+   come with a new `CurrentHashVersion` if main still has the version of the
+   last release. Every object that ACE creates on a node goes into the
+   schema of ACE, except the publication and the replication slot (see
+   "Objects that ACE creates" in `docs/design/index.md`): an object outside
+   it is a defect, and so is code that checks for objects of other roles in
+   it.
 8. **Tests.** A fix without a test that fails before it and passes after it
    is incomplete unless the commit says why none is possible. Pure logic
    gets a unit test next to the code; behaviour against a cluster gets an
