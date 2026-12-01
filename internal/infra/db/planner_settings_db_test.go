@@ -120,7 +120,7 @@ func TestOpenBlockPlanWithoutStatistics(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				sql, err := queries.BlockHashSQL("ace_planner_test", "t", mode, where, cols)
+				sql, err := queries.BlockHashSQL("ace_planner_test", "t", mode, where, cols, queries.HashFormBytes)
 				if err != nil {
 					t.Fatal(err)
 				}
