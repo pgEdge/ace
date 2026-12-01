@@ -34,7 +34,6 @@ const slicerBoundRows = 20000
 type slicerBoundCase struct {
 	name    string
 	setup   []string
-	drop    []string
 	columns string
 	keyExpr string // SQL for the key, over generate_series value g
 }
@@ -50,7 +49,9 @@ func slicerBoundCases() []slicerBoundCase {
 			name:    "citext",
 			setup:   []string{"CREATE EXTENSION IF NOT EXISTS citext"},
 			columns: "id citext PRIMARY KEY, n int, v text",
-			keyExpr: "md5(g::text)::citext",
+			// Mixed case, so the bounds are compared case-insensitively: md5
+			// is all lower case and would sort like plain text.
+			keyExpr: "(CASE WHEN g % 2 = 0 THEN upper(md5(g::text)) ELSE md5(g::text) END)::citext",
 		},
 		{
 			name:    "numeric_scale",
@@ -95,9 +96,6 @@ func TestSlicerBoundTypesCutterAndSample(t *testing.T) {
 				t.Cleanup(func() {
 					for _, p := range pools {
 						slicingExec(t, ctx, p, "DROP TABLE IF EXISTS "+ident+" CASCADE")
-						for _, d := range tc.drop {
-							slicingExec(t, ctx, p, d)
-						}
 					}
 				})
 
@@ -118,7 +116,7 @@ func TestSlicerBoundTypesCutterAndSample(t *testing.T) {
 				require.EqualValues(t, 9, tag.RowsAffected(), "the divergence must be the nine interior rows")
 
 				diffs, summary := slicingDiffWith(t, qualified, method)
-				t.Logf("%s/%s: method actually run = %s (%s), blocks diffed = %d",
+				t.Logf("%s/%s: method actually run = %s (%s), rows differing = %d",
 					tc.name, method, summary.Slicer.Method, summary.Slicer.Reason, diffs)
 				require.Equal(t, method, summary.Slicer.Method,
 					"the forced method must be the one that ran, so the key really is cut this way")
