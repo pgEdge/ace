@@ -146,11 +146,13 @@ func TestMtreeTeardownDropsEverything(t *testing.T) {
 	}
 	require.NoError(t, task.MtreeTeardown(), "a second teardown must succeed")
 
-	// A schema that mtree init did not create. Teardown refuses it before it
-	// changes that node, and init refuses it too.
+	// A schema that mtree init did not create. Build and teardown refuse it
+	// before they change that node, and init refuses it too.
 	task = buildBoth()
 	execOK(t, ctx, env.N2Pool, "COMMENT ON SCHEMA "+schemaName+" IS NULL") // nosemgrep
-	err := task.MtreeTeardown()
+	err := task.BuildMtree()
+	require.ErrorIs(t, err, mtree.ErrForeignSchema, "build must refuse a schema that init did not create")
+	err = task.MtreeTeardown()
 	require.ErrorIs(t, err, mtree.ErrForeignSchema, "teardown must refuse a schema that init did not create")
 	require.Contains(t, err.Error(), "mtree init page", "the error must point to the steps to remove the objects")
 	require.NotContains(t, err.Error(), "DROP SCHEMA", "the error must not tell to drop a schema that can be shared")

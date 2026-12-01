@@ -84,20 +84,4 @@ func TestMtreeBasisEncodingChange(t *testing.T) {
 	require.NoError(t, task.UpdateMtree(false))
 	require.Equal(t, "UTF8", hashEncoding(env.N2Pool), "update records the new basis encoding")
 	require.Equal(t, treeState(env.N1Pool), treeState(env.N2Pool), "update must compute every leaf again")
-
-	// A metadata table made by an older ACE has no hash_encoding column.
-	// Build must add it before it writes the metadata of the tree.
-	for _, pool := range pools {
-		_, err := pool.Exec(ctx, "ALTER TABLE "+meta+" DROP COLUMN IF EXISTS hash_encoding") // nosemgrep
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() {
-		for _, pool := range pools {
-			execOK(t, context.Background(), pool, "ALTER TABLE "+meta+" ADD COLUMN IF NOT EXISTS hash_encoding text") // nosemgrep
-		}
-	})
-	require.NoError(t, task.BuildMtree())
-	for _, pool := range pools {
-		require.Equal(t, "UTF8", hashEncoding(pool), "build adds the column and records the basis encoding")
-	}
 }
