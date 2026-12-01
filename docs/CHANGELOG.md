@@ -5,6 +5,19 @@ All notable changes to ACE will be captured in this document. This project follo
 ## [Unreleased]
 
 ### ⚠️ Breaking Change
+- **The schema of ACE belongs to ACE.** `mtree init` creates the schema
+  `mtree.schema`, marks it with a comment and gives no privileges on it to
+  other roles. It refuses a schema that exists without this comment, for
+  example `public`, a schema of the user or the schema of an earlier ACE
+  release (see the `mtree init` page).
+  `mtree teardown` drops the schema with `CASCADE`, so do not keep other
+  objects in it and do not create objects that depend on its objects.
+  Connect ACE with a role of its own that applications do not use. A
+  configuration reload no longer changes `mtree.schema`,
+  `mtree.cdc.publication_name` or `mtree.cdc.slot_name`: such a reload is
+  refused as a whole, and a new name needs a restart. `mtree init` no longer looks
+  for the `#` operator that some earlier releases left in `public`: it is
+  built on `bytea_xor` of the old schema and goes with that schema.
 - **Values are compared by their `value::text`.** Two values are
   identical when `value::text` is identical. For most types this is the
   output of the type, as before; for a type with its own cast to `text`
@@ -385,6 +398,14 @@ All notable changes to ACE will be captured in this document. This project follo
 - **`mtree build` failed on a `char(n)` or `bit(n)` key longer than one
   character.** The bound columns were `character(1)` and `bit(1)`. Now
   they are `bpchar` and `"bit"` without a length.
+- **`mtree teardown` left the Merkle trees, their metadata and the schema
+  on the nodes.** It dropped only the publication, the replication slot
+  and the CDC metadata, although the documentation said that it removes
+  everything that `mtree init` created. Now it drops the publication and
+  the replication slot named in `ace.yaml` and recorded in the schema of
+  ACE, then the schema with `CASCADE`, on every node of the command. It
+  refuses a schema that `mtree init` did not create and changes nothing
+  on that node.
 - **`schema-diff --compare=structure` reported a difference in the
   options of every column on current PostgreSQL releases.** The server
   stores a version of each column in `attoptions` under the key

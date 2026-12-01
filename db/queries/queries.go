@@ -266,50 +266,6 @@ func CreateXORFunction(ctx context.Context, db DBQuerier) error {
 	return nil
 }
 
-// GetXOROperators lists the #(bytea,bytea) operators built on aceSchema's
-// bytea_xor, as schema-qualified signatures.
-func GetXOROperators(ctx context.Context, db DBQuerier, aceSchema string) ([]string, error) {
-	sql, err := RenderSQL(SQLTemplates.GetXOROperators, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to render GetXOROperators SQL: %w", err)
-	}
-
-	xorFunc := pgx.Identifier{aceSchema, "bytea_xor"}.Sanitize() + "(bytea,bytea)"
-	rows, err := db.Query(ctx, sql, xorFunc)
-	if err != nil {
-		return nil, fmt.Errorf("query to get xor operators failed: %w", err)
-	}
-	defer rows.Close()
-
-	var operators []string
-	for rows.Next() {
-		var op string
-		if err := rows.Scan(&op); err != nil {
-			return nil, fmt.Errorf("failed to scan operator name: %w", err)
-		}
-		operators = append(operators, op)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating over xor operators: %w", err)
-	}
-
-	return operators, nil
-}
-
-// DropOperator drops operator, a schema-qualified signature such as
-// GetXOROperators returns. It returns the database error unwrapped so
-// callers can check its SQLSTATE.
-func DropOperator(ctx context.Context, db DBQuerier, operator string) error {
-	sql, err := RenderSQL(SQLTemplates.DropOperator, map[string]string{"Operator": operator})
-	if err != nil {
-		return fmt.Errorf("failed to render DropOperator SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	return err
-}
-
 func CreateMetadataTable(ctx context.Context, db DBQuerier) error {
 	sql, err := RenderSQL(SQLTemplates.CreateMetadataTable, nil)
 	if err != nil {
@@ -2165,17 +2121,128 @@ func GetMaxNodeLevel(ctx context.Context, db DBQuerier, mtreeTable string) (int,
 	return maxLevel, nil
 }
 
-func DropXORFunction(ctx context.Context, db DBQuerier) error {
-	sql, err := RenderSQL(SQLTemplates.DropXORFunction, nil)
-	if err != nil {
-		return fmt.Errorf("failed to render DropXORFunction SQL: %w", err)
-	}
+// AceSchemaComment is the comment that mtree init puts on the schema of
+// ACE when it creates it. ACE uses, and drops, only a schema with this
+// comment. It must not hold a quote character.
+const AceSchemaComment = "Schema of pgEdge ACE, created by mtree init. mtree teardown drops it with CASCADE."
 
-	_, err = db.Exec(ctx, sql)
+// GetAceSchemaComment returns whether the schema of ACE named schema exists
+// and its comment, "" if it has none.
+func GetAceSchemaComment(ctx context.Context, db DBQuerier, schema string) (exists bool, comment string, err error) {
+	sql, err := RenderSQL(SQLTemplates.GetAceSchemaComment, nil)
 	if err != nil {
-		return fmt.Errorf("query to drop xor function failed: %w", err)
+		return false, "", fmt.Errorf("failed to render GetAceSchemaComment SQL: %w", err)
 	}
+	var c *string
+	err = db.QueryRow(ctx, sql, schema).Scan(&c)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("query to read the schema of ACE failed: %w", err)
+	}
+	if c != nil {
+		comment = *c
+	}
+	return true, comment, nil
+}
 
+// CreateAceSchema creates the schema of ACE named schema with
+// AceSchemaComment and takes all privileges on it from PUBLIC and from every
+// role other than the owner. Default privileges of the owner can give such a
+// role privileges on a new schema. Run it in a transaction.
+func CreateAceSchema(ctx context.Context, db DBQuerier, schema string) error {
+	ident := pgx.Identifier{schema}.Sanitize()
+	sql, err := RenderSQL(SQLTemplates.CreateAceSchema, map[string]any{"Schema": ident})
+	if err != nil {
+		return fmt.Errorf("failed to render CreateAceSchema SQL: %w", err)
+	}
+	if _, err := db.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("query to create the schema of ACE failed: %w", err)
+	}
+	roles, err := listAceSchemaGrantees(ctx, db, schema)
+	if err != nil {
+		return err
+	}
+	for _, role := range roles {
+		sql, err := RenderSQL(SQLTemplates.RevokeAceSchema, map[string]any{"Schema": ident, "Role": pgx.Identifier{role}.Sanitize()})
+		if err != nil {
+			return fmt.Errorf("failed to render RevokeAceSchema SQL: %w", err)
+		}
+		if _, err := db.Exec(ctx, sql); err != nil {
+			return fmt.Errorf("query to revoke privileges of role %s on the schema of ACE failed: %w", role, err)
+		}
+	}
+	return nil
+}
+
+// listAceSchemaGrantees returns the roles other than the owner that have a
+// privilege on the schema of ACE named schema.
+func listAceSchemaGrantees(ctx context.Context, db DBQuerier, schema string) ([]string, error) {
+	sql, err := RenderSQL(SQLTemplates.ListAceSchemaGrantees, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to render ListAceSchemaGrantees SQL: %w", err)
+	}
+	rows, err := db.Query(ctx, sql, schema)
+	if err != nil {
+		return nil, fmt.Errorf("query to list the roles with privileges on the schema of ACE failed: %w", err)
+	}
+	roles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the roles with privileges on the schema of ACE: %w", err)
+	}
+	return roles, nil
+}
+
+// CDCNames are a publication and a replication slot that mtree init
+// created.
+type CDCNames struct {
+	Publication, Slot string
+}
+
+// ListCDCNames returns the publications and slots recorded in the CDC
+// metadata table of the schema of ACE named schema, or nil if there is no
+// such table.
+func ListCDCNames(ctx context.Context, db DBQuerier, schema string) ([]CDCNames, error) {
+	var exists bool
+	table := pgx.Identifier{schema, "ace_cdc_metadata"}.Sanitize()
+	if err := db.QueryRow(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", table).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("query to find the CDC metadata table failed: %w", err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	sql, err := RenderSQL(SQLTemplates.ListCDCNames, map[string]any{"Schema": pgx.Identifier{schema}.Sanitize()})
+	if err != nil {
+		return nil, fmt.Errorf("failed to render ListCDCNames SQL: %w", err)
+	}
+	rows, err := db.Query(ctx, sql)
+	if err != nil {
+		return nil, fmt.Errorf("query to list the publications and slots of ACE failed: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CDCNames, error) {
+		var n CDCNames
+		err := row.Scan(&n.Publication, &n.Slot)
+		return n, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the publications and slots of ACE: %w", err)
+	}
+	return names, nil
+}
+
+// DropAceSchema drops the schema of ACE named schema with CASCADE: every
+// object in it, and every object that depends on one of them. The caller
+// passes the name that it checked for the comment of ACE, not a name read
+// from the configuration again.
+func DropAceSchema(ctx context.Context, db DBQuerier, schema string) error {
+	sql, err := RenderSQL(SQLTemplates.DropAceSchema, map[string]any{"Schema": pgx.Identifier{schema}.Sanitize()})
+	if err != nil {
+		return fmt.Errorf("failed to render DropAceSchema SQL: %w", err)
+	}
+	if _, err := db.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("query to drop the schema of the Merkle trees failed: %w", err)
+	}
 	return nil
 }
 
@@ -2405,16 +2472,12 @@ func DropReplicationSlot(ctx context.Context, db DBQuerier, slotName string) err
 		}
 	}
 
-	data := map[string]interface{}{
-		"SlotName": slotName,
-	}
-
-	sql, err := RenderSQL(SQLTemplates.DropReplicationSlot, data)
+	sql, err := RenderSQL(SQLTemplates.DropReplicationSlot, nil)
 	if err != nil {
 		return fmt.Errorf("failed to render DropReplicationSlot SQL: %w", err)
 	}
 
-	_, err = db.Exec(ctx, sql)
+	_, err = db.Exec(ctx, sql, slotName)
 	if err != nil {
 		return fmt.Errorf("query to drop replication slot failed: %w", err)
 	}
@@ -2604,23 +2667,6 @@ func counterArgs(changes []MtreeKeyChange, n int) ([]any, error) {
 		args = append(args, k)
 	}
 	return args, nil
-}
-
-func CreateSchema(ctx context.Context, db DBQuerier, schemaName string) error {
-	data := map[string]interface{}{
-		"SchemaName": schemaName,
-	}
-	sql, err := RenderSQL(SQLTemplates.CreateSchema, data)
-	if err != nil {
-		return fmt.Errorf("failed to render CreateSchema SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("query to create schema failed: %w", err)
-	}
-
-	return nil
 }
 
 func ResetPositionsByStartFromTemp(ctx context.Context, db DBQuerier, mtreeTable string, offset int64) error {

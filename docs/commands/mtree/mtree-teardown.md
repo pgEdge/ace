@@ -1,6 +1,6 @@
 # mtree teardown
 
-Drops all database objects created by `mtree init` across the cluster (schema, Merkle data) and stops CDC.
+Stops CDC and, on every node of the command (`--nodes`), drops the publication and the replication slot that `mtree init` created, then the schema of ACE (`mtree.schema`) with `CASCADE`. Every Merkle tree with its key type, the metadata tables and the `bytea_xor` function go with the schema, and so does any other object in the schema or any object that depends on one of them. Teardown drops the publication and the slot named in `ace.yaml` and the ones recorded in the schema, if they differ. These names must belong to ACE only. If a process still uses such a slot, teardown stops that process when the role of ACE may signal it, and fails otherwise (see [The database role of ACE](../../configuration.md#the-database-role-of-ace)). A schema that `mtree init` did not create is refused: teardown stops with an error and changes nothing on that node.
 
 **Usage**
 

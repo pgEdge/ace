@@ -295,12 +295,41 @@ func Init(path string) error {
 }
 
 // Reload re-reads the configuration file and returns the parsed result
-// without replacing the active config.
+// without replacing the active config. A new config that renames the
+// schema, the publication or the replication slot of ACE is an error.
 func Reload() (*Config, error) {
 	cfgMu.RLock()
 	path := CfgPath
 	cfgMu.RUnlock()
-	return Load(path)
+	c, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkStoredNames(Get(), c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// checkStoredNames returns an error if next names another schema,
+// publication or replication slot of ACE than cur. These objects stay in
+// the database under the old names, and a task that runs during a reload
+// must not use one name for some statements and another name for the
+// rest. ACE uses new names only after a restart.
+func checkStoredNames(cur, next *Config) error {
+	if cur == nil || next == nil {
+		return nil
+	}
+	for _, n := range []struct{ key, old, new string }{
+		{"mtree.schema", cur.MTree.Schema, next.MTree.Schema},
+		{"mtree.cdc.publication_name", cur.MTree.CDC.PublicationName, next.MTree.CDC.PublicationName},
+		{"mtree.cdc.slot_name", cur.MTree.CDC.SlotName, next.MTree.CDC.SlotName},
+	} {
+		if n.old != n.new {
+			return fmt.Errorf("%s cannot change while ACE runs (%q to %q); restart ACE to use the new name", n.key, n.old, n.new)
+		}
+	}
+	return nil
 }
 
 // Set atomically replaces the active configuration.

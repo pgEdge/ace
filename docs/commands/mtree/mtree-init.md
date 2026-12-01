@@ -2,6 +2,14 @@
 
 Initializes database objects needed for Merkle tree operations on all nodes (schema, metadata tables, publications, logical slots).
 
+`mtree init` creates the schema `mtree.schema` (default `pgedge_ace`), marks it with a comment and gives no privileges on it to other roles. Every Merkle tree object except the publication and the replication slot is in this schema. If the schema already exists without this comment, for example `public`, a schema of your own or the schema of an earlier ACE release, `mtree init` stops with an error and changes nothing on that node. `mtree teardown` drops this schema with `CASCADE`, so do not keep other objects in it and do not create objects that depend on its objects. Connect ACE with a role of its own that applications do not use; see [The database role of ACE](../../configuration.md#the-database-role-of-ace).
+
+**Schema of an earlier release.** An earlier release of ACE created its schema without this comment, so `mtree init` refuses it. Clean up on every node before you use the new release:
+
+1. Drop the publication and the replication slot of the earlier release. A slot that stays keeps WAL on the node. `mtree teardown` of the earlier release drops only `ace_mtree_pub` and `ace_mtree_slot`. If `ace.yaml` had other names, or the earlier release is no longer installed, drop them by hand with `DROP PUBLICATION` and `pg_drop_replication_slot()`.
+2. Remove the other objects of the earlier release, or drop its schema if only ACE used it. Most of their names start with `ace_`; key types end with `_key_type`, and some releases also created the function `bytea_xor` and an operator `#` on it.
+3. If the schema stays, set `mtree.schema` in `ace.yaml` to a new name: `mtree init` uses only a schema that it creates.
+
 **Usage**
 ```
 ./ace mtree init [flags] [cluster_name]

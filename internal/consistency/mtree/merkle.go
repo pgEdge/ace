@@ -60,10 +60,8 @@ func (m *MerkleTreeTask) aceSchema() string {
 }
 
 const (
-	tableAlreadyInPublicationError  = "42710"
-	insufficientPrivilegeError      = "42501"
-	dependentObjectsStillExistError = "2BP01"
-	TempOffset                      = 1000000
+	tableAlreadyInPublicationError = "42710"
+	TempOffset                     = 1000000
 )
 
 type MerkleTreeTask struct {
@@ -647,7 +645,7 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 
 // initOneNode runs MtreeInit on a single node in three phases:
 //
-//  1. Phase A (tx 1): create schema, helpers, the CDC metadata table,
+//  1. Phase A (tx 1): create helpers, the CDC metadata table,
 //     create the publication, and capture the publication's commit LSN.
 //     Commit.
 //  2. Phase B (no tx): create the logical replication slot via a fresh
@@ -656,6 +654,9 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 //     "publication does not exist" replay error.
 //  3. Phase C (tx 2): persist slot/start_lsn/pub_commit_lsn into
 //     ace_cdc_metadata.
+//
+// Before phase A, the schema of ACE is created if it does not exist. A
+// schema that exists but that mtree init did not create is an error.
 //
 // Each iteration runs inside this function so deferred Close/Rollback
 // calls fire per-node rather than at MtreeInit return.
@@ -668,8 +669,19 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 	}
 	defer pool.Close()
 
-	if err := queries.CreateSchema(m.Ctx, pool, m.aceSchema()); err != nil {
-		return fmt.Errorf("failed to create schema '%s' on node %s: %w", m.aceSchema(), nodeInfo["Name"], err)
+	exists, err := m.checkAceSchema(pool, nodeInfo["Name"])
+	if err != nil {
+		return err
+	}
+	if !exists {
+		// One transaction: no one sees the schema before it has the mark
+		// and before other roles lose their privileges on it.
+		err := pgx.BeginFunc(m.Ctx, pool, func(tx pgx.Tx) error {
+			return queries.CreateAceSchema(m.Ctx, tx, m.aceSchema())
+		})
+		if err != nil {
+			return fmt.Errorf("failed to create schema %s on node %s: %w", m.aceSchema(), nodeInfo["Name"], err)
+		}
 	}
 
 	var pubCommitLSN string
@@ -682,9 +694,6 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 
 		if err := queries.CreateXORFunction(m.Ctx, tx); err != nil {
 			return fmt.Errorf("create xor function: %w", err)
-		}
-		if err := m.dropLegacyXOROperators(tx, nodeInfo["Name"]); err != nil {
-			return err
 		}
 		if err := queries.CreateCDCMetadataTable(m.Ctx, tx); err != nil {
 			return fmt.Errorf("create cdc metadata table: %w", err)
@@ -749,27 +758,117 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 	}
 
 	for _, nodeInfo := range m.ClusterNodes {
-		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
-		if err != nil {
-			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+		if err = m.teardownOneNode(nodeInfo); err != nil {
+			return err
 		}
-		defer pool.Close()
-
-		if err = queries.DropPublication(m.Ctx, pool, "ace_mtree_pub"); err != nil {
-			return fmt.Errorf("failed to drop publication: %w", err)
-		}
-		logger.Info("Publication dropped on node: %s", nodeInfo["Name"])
-
-		if err = queries.DropReplicationSlot(m.Ctx, pool, "ace_mtree_slot"); err != nil {
-			return fmt.Errorf("failed to drop replication slot: %w", err)
-		}
-		logger.Info("Replication slot dropped on node: %s", nodeInfo["Name"])
-		if err = queries.DropCDCMetadataTable(m.Ctx, pool); err != nil {
-			return fmt.Errorf("failed to drop cdc metadata table: %w", err)
-		}
-		logger.Info("CDC metadata table dropped on node: %s", nodeInfo["Name"])
 	}
 	return nil
+}
+
+// teardownOneNode drops on one node the publication and the replication
+// slot named in the configuration and the ones recorded in the schema of
+// ACE, then the schema with CASCADE. The schema holds every other object of
+// ACE. A schema that mtree init did not create is an error, and nothing on
+// the node is changed. The check and the drop use the schema name that the
+// task read once: a reload of the configuration between them must not make
+// the drop hit a schema that was not checked.
+func (m *MerkleTreeTask) teardownOneNode(nodeInfo map[string]any) error {
+	nodeName := nodeInfo["Name"]
+	pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+	if err != nil {
+		return fmt.Errorf("failed to get connection pool for node %s: %w", nodeName, err)
+	}
+	defer pool.Close()
+
+	exists, err := m.checkAceSchema(pool, nodeName)
+	if err != nil {
+		return err
+	}
+	publications, slots, err := m.cdcNames(pool, nodeName, exists)
+	if err != nil {
+		return err
+	}
+	if err := m.dropCDC(pool, nodeName, publications, slots); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if err := queries.DropAceSchema(m.Ctx, pool, m.aceSchema()); err != nil {
+		return fmt.Errorf("failed to drop schema %s on node %s: %w", m.aceSchema(), nodeName, err)
+	}
+	logger.Info("Schema %s dropped on node: %s", m.aceSchema(), nodeName)
+	return nil
+}
+
+// cdcNames returns the publications and the replication slots of ACE on a
+// node: the ones named in the configuration and, if the schema of ACE
+// exists, the ones recorded in it. Each name comes once.
+func (m *MerkleTreeTask) cdcNames(pool *pgxpool.Pool, nodeName any, schemaExists bool) (publications, slots []string, err error) {
+	cfg := config.Get().MTree.CDC
+	publications = []string{cfg.PublicationName}
+	slots = []string{cfg.SlotName}
+	if schemaExists {
+		recorded, err := queries.ListCDCNames(m.Ctx, pool, m.aceSchema())
+		if err != nil {
+			return nil, nil, fmt.Errorf("node %s: %w", nodeName, err)
+		}
+		for _, n := range recorded {
+			publications = append(publications, n.Publication)
+			slots = append(slots, n.Slot)
+		}
+	}
+	return uniqueNames(publications), uniqueNames(slots), nil
+}
+
+// dropCDC drops the publications and the replication slots on a node. A
+// name that does not exist is skipped.
+func (m *MerkleTreeTask) dropCDC(pool *pgxpool.Pool, nodeName any, publications, slots []string) error {
+	for _, p := range publications {
+		if err := queries.DropPublication(m.Ctx, pool, p); err != nil {
+			return fmt.Errorf("failed to drop publication %s on node %s: %w", p, nodeName, err)
+		}
+	}
+	for _, s := range slots {
+		if err := queries.DropReplicationSlot(m.Ctx, pool, s); err != nil {
+			return fmt.Errorf("failed to drop replication slot %s on node %s: %w", s, nodeName, err)
+		}
+	}
+	logger.Info("Publication and replication slot dropped on node: %s", nodeName)
+	return nil
+}
+
+// uniqueNames returns the non-empty names in their first order, each once.
+func uniqueNames(names []string) []string {
+	seen := map[string]bool{"": true}
+	var out []string
+	for _, n := range names {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// checkAceSchema returns whether the schema of ACE exists on a node. A
+// schema that exists but that mtree init did not create is an error: ACE
+// does not use it and does not drop it.
+func (m *MerkleTreeTask) checkAceSchema(db queries.DBQuerier, nodeName any) (bool, error) {
+	exists, comment, err := queries.GetAceSchemaComment(m.Ctx, db, m.aceSchema())
+	if err != nil {
+		return false, fmt.Errorf("node %s: %w", nodeName, err)
+	}
+	if exists && comment != queries.AceSchemaComment {
+		schema := pgx.Identifier{m.aceSchema()}.Sanitize()
+		// The hint does not say to drop the schema: it can be a schema that
+		// other objects use, such as public.
+		return true, fmt.Errorf("schema %s on node %s: %w. "+
+			"If an earlier release of ACE used it, remove the objects of that release on every node first, "+
+			"as the mtree init page says. Otherwise set mtree.schema in ace.yaml to a schema that does not exist",
+			schema, nodeName, ErrForeignSchema)
+	}
+	return exists, nil
 }
 
 // MtreeTeardownTable drops the Merkle tree of one table on every node: the
@@ -2987,57 +3086,6 @@ func (m *MerkleTreeTask) hashBlocksOnNodes(ctx context.Context, pools map[string
 func (m *MerkleTreeTask) insertBlockRanges(conn queries.DBQuerier, castTypes map[string]string, ranges []types.BlockRange) error {
 	mtreeTable := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}.Sanitize()
 	return queries.InsertBlockRanges(m.Ctx, conn, mtreeTable, m.Key, castTypes, ranges)
-}
-
-// dropLegacyXOROperators drops the # operator earlier ACE versions built on
-// bytea_xor. Their CREATE OPERATOR had no schema name, so it landed in the
-// first schema of search_path (usually public) while bytea_xor stayed in the
-// ACE schema. A pg_dump that excludes the ACE schema, as Spock's add_node
-// runs it, then keeps the operator but drops the function, and the dump
-// fails to restore. ACE now calls bytea_xor directly and never uses it.
-//
-// Failing to drop it must not fail init: another role may own it, or a user
-// object may have come to depend on it. Each drop runs in a savepoint so a
-// failure doesn't abort the surrounding transaction.
-func (m *MerkleTreeTask) dropLegacyXOROperators(tx pgx.Tx, nodeName any) error {
-	ops, err := queries.GetXOROperators(m.Ctx, tx, m.aceSchema())
-	if err != nil {
-		return fmt.Errorf("check for leftover xor operator: %w", err)
-	}
-
-	for _, op := range ops {
-		sp, err := tx.Begin(m.Ctx)
-		if err != nil {
-			return fmt.Errorf("savepoint before dropping operator %s: %w", op, err)
-		}
-		dropErr := queries.DropOperator(m.Ctx, sp, op)
-		if dropErr == nil {
-			if err := sp.Commit(m.Ctx); err != nil {
-				return fmt.Errorf("release savepoint after dropping operator %s: %w", op, err)
-			}
-			logger.Info("node %s: dropped operator %s left by an earlier ACE version", nodeName, op)
-			continue
-		}
-		if err := sp.Rollback(m.Ctx); err != nil {
-			return fmt.Errorf("roll back savepoint after failing to drop operator %s: %w", op, err)
-		}
-
-		var pgErr *pgconn.PgError
-		if !errors.As(dropErr, &pgErr) ||
-			(pgErr.Code != insufficientPrivilegeError && pgErr.Code != dependentObjectsStillExistError) {
-			return fmt.Errorf("drop operator %s: %w", op, dropErr)
-		}
-		reason, remedy := pgErr.Message, "As its owner or a superuser, run"
-		if pgErr.Code == dependentObjectsStillExistError {
-			// Detail lists the dependent objects.
-			reason += ": " + pgErr.Detail
-			remedy = "Remove the objects that depend on it, then run"
-		}
-		logger.Warn("node %s: could not drop operator %s left by an earlier ACE version (%s). "+
-			"ACE does not use it and keeps working, but a pg_dump that excludes the ACE schema will not restore while it exists. "+
-			"%s: DROP OPERATOR %s;", nodeName, op, reason, remedy, op)
-	}
-	return nil
 }
 
 // createMtreeObjects writes the metadata row of the tree in tx, with the

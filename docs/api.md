@@ -256,6 +256,8 @@ Compares spock metadata across cluster nodes.
 
 Initialises the required database objects for Merkle tree operations on all nodes in a cluster. This includes creating a dedicated schema, tables for metadata, and setting up publications and replication slots for change data capture (CDC).
 
+`mtree init` creates the schema `mtree.schema` (default `pgedge_ace`), marks it with a comment and gives no privileges on it to other roles. Every Merkle tree object except the publication and the replication slot is in this schema. If the schema already exists without this comment, for example `public`, a schema of your own or the schema of an earlier ACE release, `mtree init` stops with an error and changes nothing on that node. `mtree teardown` drops this schema with `CASCADE`, so do not keep other objects in it and do not create objects that depend on its objects. Connect ACE with a role of its own that applications do not use; see [The database role of ACE](configuration.md#the-database-role-of-ace).
+
 **Usage:**
 
 `./ace mtree init [flags] [cluster]`
@@ -435,7 +437,7 @@ Removes all database objects associated with a Merkle tree for a specific table.
 
 #### `mtree teardown`
 
-Removes all database objects created by `mtree init` from all nodes in the cluster. This will drop the dedicated schema, all Merkle tree data, and stop CDC.
+Stops CDC and, on every node of the command (`--nodes`), drops the publication and the replication slot that `mtree init` created, then the schema of ACE (`mtree.schema`) with `CASCADE`. Every Merkle tree with its key type, the metadata tables and the `bytea_xor` function go with the schema, and so does any other object in the schema or any object that depends on one of them. Teardown drops the publication and the slot named in `ace.yaml` and the ones recorded in the schema, if they differ. These names must belong to ACE only. If a process still uses such a slot, teardown stops that process when the role of ACE may signal it, and fails otherwise. A schema that `mtree init` did not create is refused: teardown stops with an error and changes nothing on that node.
 
 **Usage:**
 
