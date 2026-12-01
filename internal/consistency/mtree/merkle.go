@@ -768,8 +768,72 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 			return fmt.Errorf("failed to drop cdc metadata table: %w", err)
 		}
 		logger.Info("CDC metadata table dropped on node: %s", nodeInfo["Name"])
+
+		if err = m.dropAllTrees(pool, nodeInfo["Name"]); err != nil {
+			return err
+		}
+		if err = m.dropAceSchema(pool, nodeInfo["Name"]); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// dropAllTrees drops on one node the tree table and the key type of every
+// table listed in the metadata table, the metadata table and bytea_xor. It
+// works on a metadata table of an earlier release too. A tree table that the
+// metadata table does not list, for example after a failed build, is left.
+func (m *MerkleTreeTask) dropAllTrees(pool *pgxpool.Pool, nodeName any) error {
+	tx, err := pool.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction on node %s: %w", nodeName, err)
+	}
+	defer tx.Rollback(m.Ctx)
+
+	tables, err := queries.ListMetadataTables(m.Ctx, tx)
+	if err != nil {
+		return fmt.Errorf("failed to list Merkle trees on node %s: %w", nodeName, err)
+	}
+	for _, t := range tables {
+		treeTable := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", t.Schema, t.Table)}.Sanitize()
+		if err := queries.DropMtreeTable(m.Ctx, tx, treeTable); err != nil {
+			return fmt.Errorf("failed to drop Merkle tree table %s on node %s: %w", treeTable, nodeName, err)
+		}
+		keyType := pgx.Identifier{m.aceSchema(), fmt.Sprintf("%s_%s_key_type", t.Schema, t.Table)}.Sanitize()
+		if err := queries.DropCompositeType(m.Ctx, tx, keyType); err != nil {
+			return fmt.Errorf("failed to drop key type %s on node %s: %w", keyType, nodeName, err)
+		}
+	}
+	if err := queries.DropMetadataTable(m.Ctx, tx); err != nil {
+		return fmt.Errorf("failed to drop metadata table on node %s: %w", nodeName, err)
+	}
+	if err := queries.DropXORFunction(m.Ctx, tx); err != nil {
+		return fmt.Errorf("failed to drop bytea_xor on node %s: %w", nodeName, err)
+	}
+	if err := tx.Commit(m.Ctx); err != nil {
+		return fmt.Errorf("failed to commit transaction on node %s: %w", nodeName, err)
+	}
+	logger.Info("Dropped %d Merkle tree(s), the metadata table and bytea_xor on node: %s", len(tables), nodeName)
+	return nil
+}
+
+// dropAceSchema drops the schema of the Merkle trees on one node if it is
+// empty. The schema comes from the configuration and can hold objects that
+// ACE did not create, so it is never dropped with CASCADE. A schema that
+// still holds objects stays, with a warning that names them.
+func (m *MerkleTreeTask) dropAceSchema(pool *pgxpool.Pool, nodeName any) error {
+	err := queries.DropAceSchema(m.Ctx, pool)
+	if err == nil {
+		logger.Info("Schema %s dropped on node: %s", m.aceSchema(), nodeName)
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "2BP01" {
+		logger.Warn("Schema %s on node %s is not dropped, because it still holds other objects: %s",
+			m.aceSchema(), nodeName, pgErr.Detail)
+		return nil
+	}
+	return fmt.Errorf("failed to drop schema %s on node %s: %w", m.aceSchema(), nodeName, err)
 }
 
 func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {

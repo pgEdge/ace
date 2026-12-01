@@ -1,6 +1,6 @@
 # mtree teardown
 
-Drops all database objects created by `mtree init` across the cluster (schema, Merkle data) and stops CDC.
+Stops CDC and drops, on every node, the publication, the replication slot, the CDC metadata, every Merkle tree listed in the metadata table with its key type, the metadata table and the `bytea_xor` function. Then it drops the schema if it is empty. A schema that holds other objects stays, and ACE writes a warning that names them. A tree table that the metadata table does not list, for example after a failed build, stays too.
 
 **Usage**
 

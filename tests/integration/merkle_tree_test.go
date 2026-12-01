@@ -1238,8 +1238,9 @@ func testMerkleTreeTeardown(t *testing.T, env *testEnv, tableName string) {
 		require.False(t, publicationExists(t, ctx, pool, cdcPubName), "Publication '%s' should NOT exist after teardown", cdcPubName)
 		require.False(t, replicationSlotExists(t, ctx, pool, cdcSlotName), "Replication slot '%s' should NOT exist after teardown", cdcSlotName)
 
-		require.True(t, schemaExists(t, ctx, pool, aceSchema), "Schema '%s' should still exist after teardown", aceSchema)
-		require.True(t, functionExists(t, ctx, pool, "bytea_xor", aceSchema), "Function 'bytea_xor' should still exist after teardown")
+		require.False(t, tableExists(t, ctx, pool, "ace_mtree_metadata", aceSchema), "Table 'ace_mtree_metadata' should NOT exist after teardown")
+		require.False(t, functionExists(t, ctx, pool, "bytea_xor", aceSchema), "Function 'bytea_xor' should NOT exist after teardown")
+		require.False(t, schemaExists(t, ctx, pool, aceSchema), "Schema '%s' should NOT exist after teardown", aceSchema)
 	}
 }
 

@@ -364,6 +364,14 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`mtree teardown` left the Merkle trees, their metadata and the schema
+  on the nodes.** It dropped only the publication, the replication slot
+  and the CDC metadata, although the documentation said that it removes
+  everything that `mtree init` created. Now it also drops every tree
+  listed in the metadata table, with its key type, the metadata table and
+  the `bytea_xor` function, and then the schema if it is empty. The schema
+  comes from `ace.yaml` and can hold other objects, so it is never dropped
+  with `CASCADE`: a schema that is not empty stays, with a warning.
 - **`schema-diff --compare=structure` reported a difference in the
   options of every column on current PostgreSQL releases.** The server
   stores a version of each column in `attoptions` under the key

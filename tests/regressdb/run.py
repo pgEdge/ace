@@ -192,6 +192,19 @@ SELECT format('COPY (SELECT ROW(%s)::text, ROW(%s)::text FROM %s t) TO STDOUT',
 
 # Delete the first row of a table in heap order. Triggers and foreign keys
 # do not fire with session_replication_role = replica.
+# What mtree init and mtree build leave on a node after mtree teardown. The
+# names are the defaults of ace.yaml. The result is empty when nothing is
+# left.
+TEARDOWN_LEFT_SQL = r"""
+SELECT concat_ws(', ',
+    CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'pgedge_ace')
+         THEN 'schema pgedge_ace' END,
+    CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_publication WHERE pubname = 'ace_mtree_pub')
+         THEN 'publication ace_mtree_pub' END,
+    CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = 'ace_mtree_slot')
+         THEN 'slot ace_mtree_slot' END);
+"""
+
 DELETE_SQL = r"""
 SET session_replication_role = replica;
 SELECT format('DELETE FROM ONLY %1$s WHERE ctid = (SELECT min(ctid) FROM ONLY %1$s) RETURNING 1',
@@ -737,7 +750,11 @@ def main():
                 r.run("mtree-diff", name, c, ["mtree", "table-diff"] + limit + [CLUSTER, name],
                       ref.outcome, ref.diffs)
                 r.run("mtree-drop", name, c, ["mtree", "teardown-table", CLUSTER, name], "ok")
-        r.run("mtree-teardown", CLUSTER, 0, ["mtree", "teardown", CLUSTER], "ok")
+        if r.run("mtree-teardown", CLUSTER, 0, ["mtree", "teardown", CLUSTER], "ok") == "ok":
+            for node in nodes:
+                left = node.psql(TEARDOWN_LEFT_SQL)[1].decode(errors="replace").strip()
+                if left:
+                    r.fail("mtree-teardown", CLUSTER, "%s: left %s" % (node.name, left))
 
     if "schema-diff" in commands:
         expected = "identical" if majors[0] == majors[1] else "clean"

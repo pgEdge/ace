@@ -2177,6 +2177,58 @@ func DropXORFunction(ctx context.Context, db DBQuerier) error {
 	return nil
 }
 
+// MetadataTable names a table that has a Merkle tree.
+type MetadataTable struct {
+	Schema, Table string
+}
+
+// ListMetadataTables returns the tables listed in the metadata table of the
+// Merkle trees, or nil if there is no metadata table.
+func ListMetadataTables(ctx context.Context, db DBQuerier) ([]MetadataTable, error) {
+	var exists bool
+	table := pgx.Identifier{config.Get().MTree.Schema, "ace_mtree_metadata"}.Sanitize()
+	if err := db.QueryRow(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", table).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("query to find the metadata table failed: %w", err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	sql, err := RenderSQL(SQLTemplates.ListMetadataTables, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to render ListMetadataTables SQL: %w", err)
+	}
+	rows, err := db.Query(ctx, sql)
+	if err != nil {
+		return nil, fmt.Errorf("query to list the tables with a Merkle tree failed: %w", err)
+	}
+	defer rows.Close()
+	var tables []MetadataTable
+	for rows.Next() {
+		var t MetadataTable
+		if err := rows.Scan(&t.Schema, &t.Table); err != nil {
+			return nil, fmt.Errorf("failed to scan a table with a Merkle tree: %w", err)
+		}
+		tables = append(tables, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list the tables with a Merkle tree: %w", err)
+	}
+	return tables, nil
+}
+
+// DropAceSchema drops the schema of the Merkle trees if it is empty. A
+// schema that still holds objects is an error with SQLSTATE 2BP01.
+func DropAceSchema(ctx context.Context, db DBQuerier) error {
+	sql, err := RenderSQL(SQLTemplates.DropAceSchema, nil)
+	if err != nil {
+		return fmt.Errorf("failed to render DropAceSchema SQL: %w", err)
+	}
+	if _, err := db.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("query to drop the schema of the Merkle trees failed: %w", err)
+	}
+	return nil
+}
+
 func DropMetadataTable(ctx context.Context, db DBQuerier) error {
 	sql, err := RenderSQL(SQLTemplates.DropMetadataTable, nil)
 	if err != nil {

@@ -93,6 +93,8 @@ type Templates struct {
 	CompareBlocksSQL              *template.Template
 
 	DropXORFunction                  *template.Template
+	ListMetadataTables               *template.Template
+	DropAceSchema                    *template.Template
 	GetXOROperators                  *template.Template
 	DropOperator                     *template.Template
 	DropMetadataTable                *template.Template
@@ -1675,6 +1677,18 @@ var SQLTemplates = Templates{
 	`)),
 	DropXORFunction: template.Must(template.New("dropXORFunction").Funcs(aceTemplateFuncs).Parse(`
 		DROP FUNCTION IF EXISTS {{aceSchema}}.bytea_xor(bytea, bytea) CASCADE
+	`)),
+	// The tables that have a tree. schema_name and table_name are in the
+	// metadata table of every release.
+	ListMetadataTables: template.Must(template.New("listMetadataTables").Funcs(aceTemplateFuncs).Parse(`
+		SELECT schema_name, table_name
+		FROM {{aceSchema}}.ace_mtree_metadata
+		ORDER BY schema_name, table_name
+	`)),
+	// Without CASCADE: the schema comes from the configuration and can hold
+	// objects that ACE did not create. Then the drop fails with 2BP01.
+	DropAceSchema: template.Must(template.New("dropAceSchema").Funcs(aceTemplateFuncs).Parse(`
+		DROP SCHEMA IF EXISTS {{aceSchema}}
 	`)),
 	// Earlier ACE versions created #(bytea,bytea) on bytea_xor; see
 	// dropLegacyXOROperators. $1 is bytea_xor's signature, passed as a

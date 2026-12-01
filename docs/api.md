@@ -435,7 +435,7 @@ Removes all database objects associated with a Merkle tree for a specific table.
 
 #### `mtree teardown`
 
-Removes all database objects created by `mtree init` from all nodes in the cluster. This will drop the dedicated schema, all Merkle tree data, and stop CDC.
+Stops CDC and drops, on every node, the publication, the replication slot, the CDC metadata, every Merkle tree listed in the metadata table with its key type, the metadata table and the `bytea_xor` function. Then it drops the schema if it is empty. A schema that holds other objects stays, and ACE writes a warning that names them. A tree table that the metadata table does not list, for example after a failed build, stays too.
 
 **Usage:**
 
