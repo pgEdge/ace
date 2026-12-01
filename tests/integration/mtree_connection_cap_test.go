@@ -15,8 +15,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -38,14 +36,17 @@ import (
 // repset_diff_conntrack_test.go) and measure the rise above a per-node
 // baseline, so a backend that a slower node has not yet dropped does not
 // count against the phase.
+//
+// The sampling runs every connCapInterval, so a peak that opens and closes
+// between two samples is not seen. The test therefore shows that the cap
+// holds across essentially the whole run, not that it is never crossed for a
+// shorter instant.
 
 const (
 	connCapRows     = 300000
 	connCapInterval = 10 * time.Millisecond
 	// connCap is the max_connections of TestMtreeMaxConnectionsCapHolds.
 	connCap = 3
-	// connCapSettle lets pg_stat_activity catch up after a phase ends.
-	connCapSettle = 200 * time.Millisecond
 )
 
 // connCapPeaks is the most ACE connections a phase added on each node, above
@@ -110,10 +111,6 @@ func newConnCapEnv(t *testing.T, ctx context.Context, table string, maxConnectio
 		for _, pool := range c.pools {
 			_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+ident) // nosemgrep
 		}
-		files, _ := filepath.Glob("*_diffs-*.json")
-		for _, f := range files {
-			os.Remove(f)
-		}
 		removeDiffResults(t, c.qualified)
 	})
 	for _, pool := range c.pools {
@@ -142,17 +139,41 @@ func newConnCapEnv(t *testing.T, ctx context.Context, table string, maxConnectio
 		}
 	})
 
-	c.basePooled = map[string]int{}
-	c.baseWalsenders = map[string]int{}
-	c.baseTotal = map[string]int{}
-	for node, pool := range c.pools {
-		pooled, walsenders, err := aceConnBreakdown(ctx, pool)
-		require.NoError(t, err)
-		c.basePooled[node] = pooled
-		c.baseWalsenders[node] = walsenders
-		c.baseTotal[node] = pooled + walsenders
-	}
+	c.basePooled, c.baseWalsenders, c.baseTotal = settledBaseline(t, ctx, c.pools)
 	return c
+}
+
+// settledBaseline reads the ACE connections on each node once they have
+// stopped falling, and returns the pooled, walsender and total counts of that
+// floor. A backend of init or of an earlier test that is still closing would
+// otherwise make the baseline too high, and a phase could then open that many
+// connections over the cap and still measure a rise within it.
+func settledBaseline(t *testing.T, ctx context.Context, pools map[string]*pgxpool.Pool) (pooled, walsenders, total map[string]int) {
+	t.Helper()
+	pooled, walsenders, total = map[string]int{}, map[string]int{}, map[string]int{}
+	for node, pool := range pools {
+		bestTotal, bestPooled, bestWal := -1, 0, 0
+		stable := 0
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			p, w, err := aceConnBreakdown(ctx, pool)
+			require.NoError(t, err)
+			if tot := p + w; bestTotal < 0 || tot < bestTotal {
+				bestTotal, bestPooled, bestWal = tot, p, w
+				stable = 0
+			} else {
+				stable++
+			}
+			// Three reads in a row that did not go lower: the count has
+			// stopped falling.
+			if stable >= 3 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		pooled[node], walsenders[node], total[node] = bestPooled, bestWal, bestTotal
+	}
+	return pooled, walsenders, total
 }
 
 // run runs one mtree phase while it watches the connections on every node,
@@ -166,7 +187,6 @@ func (c *connCapEnv) run(t *testing.T, ctx context.Context, phase string, fn fun
 	snapshots, stop := monitorConnections(ctx, c.pools, connCapInterval)
 	err := fn()
 	stop()
-	time.Sleep(connCapSettle)
 	require.NoError(t, err, phase)
 
 	peaks := connCapPeaks{pooled: map[string]int{}, walsenders: map[string]int{}, samples: map[string]int{}}
