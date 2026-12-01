@@ -67,7 +67,7 @@ func TestCDCLeafBoundBelongsToOneLeaf(t *testing.T) {
 	require.NoError(t, err)
 	var leafRows int64
 	for pos := int64(0); pos < leaves; pos++ {
-		block, err := queries.GetBlockWithCount(ctx, pool, mtreeLeaf, testSchema, tableName, mtreeTask.Key, false, pos)
+		block, err := queries.GetBlockWithCount(ctx, pool, mtreeLeaf, "", testSchema, tableName, mtreeTask.Key, false, pos)
 		require.NoError(t, err)
 		require.NotNil(t, block, "leaf %d not found", pos)
 		leafRows += block.Count

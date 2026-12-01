@@ -207,8 +207,9 @@ func FindBlocksToSplit(ctx context.Context, db DBQuerier, mtreeTable string, ins
 
 // FindBlocksToMerge returns the leaves with fewer rows than mergeThreshold
 // times the block size. With blockPositions, only these leaves and their
-// neighbours are candidates.
-func FindBlocksToMerge(ctx context.Context, db DBQuerier, mtreeTable string, simplePrimaryKey bool, schema string, table string, key []string, mergeThreshold float64, blockPositions []int64) ([]types.BlockRange, error) {
+// neighbours are candidates. keyType is the quoted name of the key type of
+// a tree with a composite key; it is not used for a simple key.
+func FindBlocksToMerge(ctx context.Context, db DBQuerier, mtreeTable, keyType string, simplePrimaryKey bool, schema string, table string, key []string, mergeThreshold float64, blockPositions []int64) ([]types.BlockRange, error) {
 	var args []any
 	usePositionFilter := len(blockPositions) > 0
 	if usePositionFilter {
@@ -246,6 +247,7 @@ func FindBlocksToMerge(ctx context.Context, db DBQuerier, mtreeTable string, sim
 	}
 	sql, err := RenderSQL(tmpl, map[string]any{
 		"MtreeTable":          mtreeTable,
+		"KeyType":             keyType,
 		"SimplePrimaryKey":    simplePrimaryKey,
 		"SchemaIdent":         pgx.Identifier{schema}.Sanitize(),
 		"TableIdent":          pgx.Identifier{table}.Sanitize(),
@@ -267,8 +269,9 @@ func FindBlocksToMerge(ctx context.Context, db DBQuerier, mtreeTable string, sim
 }
 
 // GetBlockWithCount returns the leaf at position and the number of its rows,
-// or nil if there is no such leaf.
-func GetBlockWithCount(ctx context.Context, db DBQuerier, mtreeTable, schema, table string, key []string, isComposite bool, position int64) (*types.BlockRangeWithCount, error) {
+// or nil if there is no such leaf. keyType is the quoted name of the key type
+// of a tree with a composite key; it is not used for a simple key.
+func GetBlockWithCount(ctx context.Context, db DBQuerier, mtreeTable, keyType, schema, table string, key []string, isComposite bool, position int64) (*types.BlockRangeWithCount, error) {
 	sanitizedKeys := make([]string, len(key))
 	for i, k := range key {
 		sanitizedKeys[i] = pgx.Identifier{k}.Sanitize()
@@ -280,6 +283,7 @@ func GetBlockWithCount(ctx context.Context, db DBQuerier, mtreeTable, schema, ta
 	}
 	sql, err := RenderSQL(tmpl, map[string]any{
 		"MtreeTable":  mtreeTable,
+		"KeyType":     keyType,
 		"SchemaIdent": pgx.Identifier{schema}.Sanitize(),
 		"TableIdent":  pgx.Identifier{table}.Sanitize(),
 		"IsComposite": isComposite,

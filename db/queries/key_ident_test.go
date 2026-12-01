@@ -154,11 +154,12 @@ func TestGetBlockRowCountOpenBounds(t *testing.T) {
 // must be read through the alias of the tree table.
 func TestGetBlockWithCountQualifiesBounds(t *testing.T) {
 	rec := &sqlRecorder{}
-	if _, err := GetBlockWithCount(context.Background(), rec, `"pgedge_ace"."ace_mtree_public_t"`, "public", "t",
+	if _, err := GetBlockWithCount(context.Background(), rec, `"pgedge_ace"."ace_mtree_public_t"`, `"pgedge_ace"."public_t_key_type"`, "public", "t",
 		[]string{"a", "b"}, true, 1); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, want := range []string{`(t1.range_start)."a"`, `(t1.range_start)."b"`, `(t1.range_end)."a"`, `(t1.range_end)."b"`} {
+	for _, want := range []string{`(t1.range_start)."a"`, `(t1.range_start)."b"`, `(t1.range_end)."a"`, `(t1.range_end)."b"`,
+		`ROW(t2."a", t2."b")::"pgedge_ace"."public_t_key_type" >= t1.range_start`} {
 		if !strings.Contains(rec.sql, want) {
 			t.Errorf("want %s in:\n%s", want, rec.sql)
 		}

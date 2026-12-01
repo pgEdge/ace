@@ -29,6 +29,8 @@ type Templates struct {
 	GetPrimaryKey        *template.Template
 	GetColumns           *template.Template
 	GetCastTypes         *template.Template
+	GetBoundTypes        *template.Template
+	GetTypeText          *template.Template
 	GetCollations        *template.Template
 	CheckUserPrivileges  *template.Template
 	SpockNodeAndSubInfo  *template.Template
@@ -65,7 +67,6 @@ type Templates struct {
 	DropCompositeType         *template.Template
 	CreateCompositeMtreeTable *template.Template
 	CreateXORFunction         *template.Template
-	GetPkeyType               *template.Template
 	UpdateMetadata            *template.Template
 	TDBlockHashSQL            *template.Template
 	MtreeLeafHashSQL          *template.Template
@@ -436,6 +437,42 @@ var SQLTemplates = Templates{
 			JOIN pg_catalog.pg_type t ON t.oid = b.typ
 			JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace
 		ORDER BY b.attnum, b.depth DESC;
+	`)),
+	// GetBoundTypes prints the type of each column of a relation: a type in
+	// pg_catalog by format_type with the modifier of the column, any other
+	// type by its quoted schema and name. The quoted, schema-qualified name
+	// of the collation of the column follows after COLLATE. The rows come in
+	// the order of the columns. A relation that does not exist gives no rows.
+	GetBoundTypes: template.Must(template.New("getBoundTypes").Parse(`
+		SELECT
+			a.attname,
+			CASE
+				WHEN t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace
+				THEN pg_catalog.format_type(t.oid, a.atttypmod)
+				ELSE pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(t.typname)
+			END
+			|| coalesce(' COLLATE ' || pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname), '')
+		FROM
+			pg_catalog.pg_attribute a
+			JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+			JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace
+			LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation
+			LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+		WHERE
+			a.attrelid = pg_catalog.to_regclass($1)
+			AND a.attnum > 0
+			AND NOT a.attisdropped
+		ORDER BY a.attnum
+	`)),
+	// GetTypeText prints a type outside pg_catalog by its quoted schema and
+	// name, the form in which a column of this type reads back as a bound
+	// type. A type that does not exist gives no row.
+	GetTypeText: template.Must(template.New("getTypeText").Parse(`
+		SELECT pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(t.typname)
+		FROM
+			pg_catalog.pg_type t
+			JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace
+		WHERE t.oid = pg_catalog.to_regtype($1)
 	`)),
 	// GetCollations takes the collation of the column itself, which is also
 	// the collation of the primary key index on the column. For the default
@@ -1327,18 +1364,6 @@ var SQLTemplates = Templates{
 			n.nspname = $1
 			AND c.relname = $2
 	`)),
-	GetPkeyType: template.Must(template.New("getPkeyType").Parse(`
-		SELECT
-			a.atttypid::regtype::text
-		FROM
-			pg_attribute a
-			JOIN pg_class c ON c.oid = a.attrelid
-			JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE
-			n.nspname = $1
-			AND c.relname = $2
-			AND a.attname = $3
-	`)),
 	UpdateMetadata: template.Must(template.New("updateMetadata").Funcs(aceTemplateFuncs).Parse(`
 		INSERT INTO
 			{{aceSchema}}.ace_mtree_metadata (
@@ -1596,7 +1621,10 @@ var SQLTemplates = Templates{
 	// subquery counts them. An OR in the join condition would do the same, but
 	// for a simple key it would stop the index scan on the lower bound of
 	// every block. range_end is exclusive, as in BlockHashSQL, so a row on the
-	// bound between two leaves is counted once.
+	// bound between two leaves is counted once. A composite key is cast to the
+	// key type of the tree before it is compared with a bound: a record
+	// comparison needs the same type in each pair of fields, and a key column
+	// of a domain type is a field of the base type in the key type.
 	FindBlocksToMerge: template.Must(template.New("findBlocksToMerge").Parse(`
 		WITH BlockCounts AS (
 			SELECT
@@ -1606,14 +1634,14 @@ var SQLTemplates = Templates{
 				COUNT(t2.*)
 				+ CASE WHEN t1.node_position = 0 THEN (
 					SELECT count(*) FROM {{.SchemaIdent}}.{{.TableIdent}} t3
-					WHERE {{if .SimplePrimaryKey}}t3.{{index .Key 0}} < t1.range_start{{else}}ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}}) < t1.range_start{{end}}
+					WHERE {{if .SimplePrimaryKey}}t3.{{index .Key 0}} < t1.range_start{{else}}ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}})::{{.KeyType}} < t1.range_start{{end}}
 				) ELSE 0 END AS actual_rows
 			FROM {{.MtreeTable}} t1
 			LEFT JOIN {{.SchemaIdent}}.{{.TableIdent}} t2 ON
 				{{if .SimplePrimaryKey}}
 					t2.{{index .Key 0}} >= t1.range_start AND (t2.{{index .Key 0}} < t1.range_end OR t1.range_end IS NULL)
 				{{else}}
-					ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) < t1.range_end OR t1.range_end IS NULL)
+					ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} < t1.range_end OR t1.range_end IS NULL)
 				{{end}}
 			WHERE t1.node_level = 0
 			{{if .UsePositionFilter}} AND t1.node_position = ANY({{.PositionPlaceholder}}){{end}}
@@ -1633,11 +1661,11 @@ var SQLTemplates = Templates{
 				COUNT(t2.*)
 				+ CASE WHEN t1.node_position = 0 THEN (
 					SELECT count(*) FROM {{.SchemaIdent}}.{{.TableIdent}} t3
-					WHERE ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}}) < t1.range_start
+					WHERE ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}})::{{.KeyType}} < t1.range_start
 				) ELSE 0 END AS actual_rows
 			FROM {{.MtreeTable}} t1
 			LEFT JOIN {{.SchemaIdent}}.{{.TableIdent}} t2 ON
-				ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) < t1.range_end OR t1.range_end IS NULL)
+				ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} < t1.range_end OR t1.range_end IS NULL)
 			WHERE t1.node_level = 0
 			{{if .UsePositionFilter}} AND t1.node_position = ANY({{.PositionPlaceholder}}){{end}}
 			GROUP BY t1.node_position, t1.range_start
@@ -1711,12 +1739,12 @@ var SQLTemplates = Templates{
 			COUNT(t2.*)
 			+ CASE WHEN t1.node_position = 0 THEN (
 				SELECT count(*) FROM {{.SchemaIdent}}.{{.TableIdent}} t3
-				WHERE {{if .IsComposite}}ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}}) < t1.range_start{{else}}t3.{{index .Key 0}} < t1.range_start{{end}}
+				WHERE {{if .IsComposite}}ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}})::{{.KeyType}} < t1.range_start{{else}}t3.{{index .Key 0}} < t1.range_start{{end}}
 			) ELSE 0 END
 		FROM {{.MtreeTable}} t1
 		LEFT JOIN {{.SchemaIdent}}.{{.TableIdent}} t2 ON
 			{{if .IsComposite}}
-				ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) < t1.range_end OR t1.range_end IS NULL)
+				ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} < t1.range_end OR t1.range_end IS NULL)
 			{{else}}
 				t2.{{index .Key 0}} >= t1.range_start AND (t2.{{index .Key 0}} < t1.range_end OR t1.range_end IS NULL)
 			{{end}}
@@ -1732,11 +1760,11 @@ var SQLTemplates = Templates{
 			COUNT(t2.*)
 			+ CASE WHEN t1.node_position = 0 THEN (
 				SELECT count(*) FROM {{.SchemaIdent}}.{{.TableIdent}} t3
-				WHERE ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}}) < t1.range_start
+				WHERE ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t3.{{$k}}{{end}})::{{.KeyType}} < t1.range_start
 			) ELSE 0 END
 		FROM {{.MtreeTable}} t1
 		LEFT JOIN {{.SchemaIdent}}.{{.TableIdent}} t2 ON
-			ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}}) < t1.range_end OR t1.range_end IS NULL)
+			ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} >= t1.range_start AND (ROW({{- range $i, $k := .Key}}{{if $i}}, {{end}}t2.{{$k}}{{end}})::{{.KeyType}} < t1.range_end OR t1.range_end IS NULL)
 		WHERE t1.node_position = $1 AND t1.node_level = 0
 		GROUP BY t1.node_position, t1.range_start, t1.range_end
 	`)),

@@ -1763,19 +1763,6 @@ func QuoteIdentifiers(ctx context.Context, db DBQuerier, names []string) (map[st
 	return result, nil
 }
 
-func GetPkeyType(ctx context.Context, db DBQuerier, schema, table, pkey string) (string, error) {
-	sql, err := RenderSQL(SQLTemplates.GetPkeyType, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to render GetPkeyType SQL: %w", err)
-	}
-
-	var pkeyType string
-	if err := db.QueryRow(ctx, sql, schema, table, pkey).Scan(&pkeyType); err != nil {
-		return "", fmt.Errorf("query to get pkey type for '%s.%s.%s' failed: %w", schema, table, pkey, err)
-	}
-	return pkeyType, nil
-}
-
 // UpdateMetadata writes the metadata row of the tree of schema.table. The
 // hash version and the basis encoding name the way its leaves are hashed;
 // a tree whose row names others is computed again.
