@@ -24,25 +24,32 @@ import (
 
 // boundTypeCase is a primary key type whose block bounds PR #224 does not test:
 // citext (a dynamic OID the driver does not know, compared case-insensitively),
-// interval, a domain over a base type, and numeric with a NaN value (NaN sorts
-// after every number, so it ends up in the last block's bound). setup runs on
-// both nodes before the table is made.
+// interval, a domain over a base type, and numeric with a NaN value. setup runs
+// on both nodes before the table is made.
 type boundTypeCase struct {
 	name      string
 	pkType    string
 	setup     []string
 	drop      []string
-	valuesSQL string // exactly pkeyTypeRowCount distinct values of pkType
+	valuesSQL string // distinct values of pkType, one per generated row
 }
 
 func boundTypeCases() []boundTypeCase {
 	g := fmt.Sprintf("generate_series(1, %d) g", pkeyTypeRowCount)
+	dropDomain := "DROP DOMAIN IF EXISTS " + testSchema + ".bound_dom CASCADE"
+	// NaN is the largest numeric, so it sorts last. With one more row than a
+	// whole number of blocks, the NaN row is the only one in the last block,
+	// and its key is the range_start of that block: a real NaN bound, not just
+	// a NaN row inside an open-ended last block.
+	nanRows := pkeyTypeRowCount + 1
 	return []boundTypeCase{
 		{
-			name:      "citext",
-			pkType:    "CITEXT",
-			setup:     []string{"CREATE EXTENSION IF NOT EXISTS citext"},
-			valuesSQL: "SELECT md5(g::text)::citext FROM " + g,
+			name:   "citext",
+			pkType: "CITEXT",
+			setup:  []string{"CREATE EXTENSION IF NOT EXISTS citext"},
+			// Mixed case, so the bounds really are compared case-insensitively:
+			// md5 alone is all lower case and would sort like plain text.
+			valuesSQL: "SELECT (CASE WHEN g % 2 = 0 THEN upper(md5(g::text)) ELSE md5(g::text) END)::citext FROM " + g,
 		},
 		{
 			name:      "interval",
@@ -52,16 +59,15 @@ func boundTypeCases() []boundTypeCase {
 		{
 			name:      "domain_over_int",
 			pkType:    testSchema + ".bound_dom",
-			setup:     []string{"CREATE DOMAIN " + testSchema + ".bound_dom AS integer"},
-			drop:      []string{"DROP DOMAIN IF EXISTS " + testSchema + ".bound_dom CASCADE"},
+			setup:     []string{dropDomain, "CREATE DOMAIN " + testSchema + ".bound_dom AS integer"},
+			drop:      []string{dropDomain},
 			valuesSQL: "SELECT (g * 7919)::integer FROM " + g,
 		},
 		{
 			name:   "numeric_with_nan",
 			pkType: "NUMERIC",
-			// NaN is the largest numeric, so it is the bound of the last block.
-			valuesSQL: "SELECT CASE WHEN g = " + fmt.Sprintf("%d", pkeyTypeRowCount) +
-				" THEN 'NaN'::numeric ELSE (g * 7919)::numeric / 97 END FROM " + g,
+			valuesSQL: fmt.Sprintf("SELECT CASE WHEN g = %d THEN 'NaN'::numeric ELSE (g * 7919)::numeric / 97 END FROM generate_series(1, %d) g",
+				nanRows, nanRows),
 		},
 	}
 }
