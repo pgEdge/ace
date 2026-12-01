@@ -24,6 +24,10 @@ import (
 // wrapping.
 var ErrMtreeNotFound = errors.New("no merkle tree found")
 
+// ErrForeignSchema reports that the schema named by mtree.schema exists on a
+// node, but mtree init did not create it, so ACE does not use it.
+var ErrForeignSchema = errors.New("the schema of ACE was not created by mtree init")
+
 // isMissingTreeErr reports whether err indicates the Merkle tree metadata for
 // the table is absent: the metadata row is missing (tree never built),
 // ace_mtree_metadata itself does not exist (mtree init never ran, SQLSTATE

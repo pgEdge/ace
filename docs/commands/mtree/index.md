@@ -121,6 +121,6 @@ Below is a summary of the available `mtree` commands.
 -   [`mtree init`](mtree-init.md): Initializes database objects needed for Merkle tree operations.
 -   [`mtree listen`](mtree-listen.md): Starts a long-running process to listen for changes and auto-update Merkle trees.
 -   [`mtree table-diff`](mtree-table-diff.md): Compares Merkle trees of a table across nodes to find inconsistencies.
--   [`mtree teardown`](mtree-teardown.md): Drops all database objects created by `mtree init`.
+-   [`mtree teardown`](mtree-teardown.md): Stops CDC and drops the publication, the replication slot and the schema of ACE with all its objects on every selected node.
 -   [`mtree teardown-table`](mtree-teardown-table.md): Removes all database objects associated with a single table’s Merkle tree.
 -   [`mtree update`](mtree-update.md): Manually applies changes to a table’s Merkle tree.

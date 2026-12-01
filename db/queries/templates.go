@@ -22,6 +22,8 @@ import (
 // It runs at render time, after config is loaded.
 var aceTemplateFuncs = template.FuncMap{
 	"aceSchema": func() string { return pgx.Identifier{config.Get().MTree.Schema}.Sanitize() },
+	// A constant without quote characters, so it is put in a literal as it is.
+	"aceSchemaComment": func() string { return AceSchemaComment },
 }
 
 type Templates struct {
@@ -94,9 +96,9 @@ type Templates struct {
 	GetMaxNodeLevel               *template.Template
 	CompareBlocksSQL              *template.Template
 
-	DropXORFunction                  *template.Template
-	GetXOROperators                  *template.Template
-	DropOperator                     *template.Template
+	GetAceSchemaComment              *template.Template
+	ListCDCNames                     *template.Template
+	DropAceSchema                    *template.Template
 	DropMetadataTable                *template.Template
 	DropMtreeTable                   *template.Template
 	GetBlockWithCount                *template.Template
@@ -120,7 +122,9 @@ type Templates struct {
 	GetReplicationSlotPID            *template.Template
 	TerminateBackend                 *template.Template
 	CheckPIDExists                   *template.Template
-	CreateSchema                     *template.Template
+	CreateAceSchema                  *template.Template
+	ListAceSchemaGrantees            *template.Template
+	RevokeAceSchema                  *template.Template
 	AlterPublicationDropTable        *template.Template
 	PublicationExists                *template.Template
 	GetPublicationRelations          *template.Template
@@ -270,7 +274,7 @@ var SQLTemplates = Templates{
 		DROP PUBLICATION IF EXISTS {{.PublicationName}}
 	`)),
 	DropReplicationSlot: template.Must(template.New("dropReplicationSlot").Parse(`
-		SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '{{.SlotName}}'
+		SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1
 	`)),
 	GetReplicationSlotPID: template.Must(template.New("getReplicationSlotPID").Parse(`
 		SELECT active_pid FROM pg_replication_slots WHERE slot_name = $1 AND active = true
@@ -1706,31 +1710,22 @@ var SQLTemplates = Templates{
 		WHERE
 			{{.WhereClause}}
 	`)),
-	DropXORFunction: template.Must(template.New("dropXORFunction").Funcs(aceTemplateFuncs).Parse(`
-		DROP FUNCTION IF EXISTS {{aceSchema}}.bytea_xor(bytea, bytea) CASCADE
+	// The comment of the schema of ACE, or no row if the schema does not
+	// exist. $1 is the schema name.
+	GetAceSchemaComment: template.Must(template.New("getAceSchemaComment").Parse(`
+		SELECT pg_catalog.obj_description(n.oid, 'pg_namespace')
+		FROM pg_catalog.pg_namespace n
+		WHERE n.nspname = $1
 	`)),
-	// Earlier ACE versions created #(bytea,bytea) on bytea_xor; see
-	// dropLegacyXOROperators. $1 is bytea_xor's signature, passed as a
-	// parameter so the schema name never sits inside a SQL literal.
-	// Returns each operator's schema-qualified signature, ready for DROP
-	// OPERATOR; oid::regoperator would leave the schema out whenever the
-	// operator is visible on search_path.
-	GetXOROperators: template.Must(template.New("getXOROperators").Parse(`
-		SELECT
-			format('%I.%s(%s, %s)', n.nspname, o.oprname, o.oprleft::regtype, o.oprright::regtype)
-		FROM
-			pg_operator o
-			JOIN pg_namespace n ON n.oid = o.oprnamespace
-		WHERE
-			o.oprname = '#'
-			AND o.oprleft = 'bytea'::regtype
-			AND o.oprright = 'bytea'::regtype
-			AND o.oprcode = to_regprocedure($1)
-		ORDER BY
-			1
+	ListCDCNames: template.Must(template.New("listCDCNames").Parse(`
+		SELECT coalesce(publication_name, ''), coalesce(slot_name, '')
+		FROM {{.Schema}}.ace_cdc_metadata
+		ORDER BY publication_name
 	`)),
-	DropOperator: template.Must(template.New("dropOperator").Parse(`
-		DROP OPERATOR IF EXISTS {{.Operator}}
+	// With CASCADE: only a schema that mtree init created and marked is
+	// dropped, and every object in it belongs to ACE.
+	DropAceSchema: template.Must(template.New("dropAceSchema").Parse(`
+		DROP SCHEMA IF EXISTS {{.Schema}} CASCADE
 	`)),
 	DropMetadataTable: template.Must(template.New("dropMetadataTable").Funcs(aceTemplateFuncs).Parse(`
 		DROP TABLE IF EXISTS {{aceSchema}}.ace_mtree_metadata CASCADE
@@ -1843,8 +1838,26 @@ var SQLTemplates = Templates{
 	UpdateAllLeafNodePositionsToTemp: template.Must(template.New("updateAllLeafNodePositionsToTemp").Parse(`
 		UPDATE {{.MtreeTable}} SET node_position = node_position + $1 WHERE node_level = 0
 	`)),
-	CreateSchema: template.Must(template.New("createSchema").Parse(`
-		CREATE SCHEMA IF NOT EXISTS {{.SchemaName}}
+	// The schema of ACE, marked with a comment, without privileges for
+	// PUBLIC. Privileges that default privileges give to other roles are
+	// revoked one role at a time after it.
+	CreateAceSchema: template.Must(template.New("createAceSchema").Funcs(aceTemplateFuncs).Parse(`
+		CREATE SCHEMA {{.Schema}};
+		COMMENT ON SCHEMA {{.Schema}} IS '{{aceSchemaComment}}';
+		REVOKE ALL ON SCHEMA {{.Schema}} FROM PUBLIC;
+	`)),
+	// Roles other than the owner with a privilege on the schema of ACE. $1
+	// is the schema name.
+	ListAceSchemaGrantees: template.Must(template.New("listAceSchemaGrantees").Parse(`
+		SELECT DISTINCT r.rolname
+		FROM pg_catalog.pg_namespace n
+			CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a
+			JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+		WHERE n.nspname = $1 AND a.grantee <> n.nspowner
+		ORDER BY 1
+	`)),
+	RevokeAceSchema: template.Must(template.New("revokeAceSchema").Parse(`
+		REVOKE ALL ON SCHEMA {{.Schema}} FROM {{.Role}}
 	`)),
 	GetSpockOriginLSNForNode: template.Must(template.New("getSpockOriginLSNForNode").Parse(`
 		SELECT ros.remote_lsn::text

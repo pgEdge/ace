@@ -239,7 +239,7 @@ Request body:
 
 ### POST /api/v1/mtree/teardown
 
-Removes Merkle tree metadata for the cluster.
+Stops CDC and drops the publication, the replication slot and the schema of ACE with all its objects on every selected node, as `mtree teardown` does.
 
 Request body: same as `/mtree/init`.
 

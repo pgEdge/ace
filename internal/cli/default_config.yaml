@@ -91,6 +91,9 @@ mtree:
     # to -1 to disable.
     adaptive_drain_fraction: 0.01
     adaptive_drain_min_changes: 1000
+  # Schema of ACE. mtree init creates it and marks it with a comment, and
+  # refuses a schema without that comment. mtree teardown drops it with
+  # CASCADE.
   schema: "pgedge_ace"
   # Max DB connections per node for mtree build, update and table-diff. It
   # caps the pool; the max_connections section above does not apply to

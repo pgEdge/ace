@@ -43,14 +43,14 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 | max_connections --> default | Number of connections that one `table-diff` task opens to each node, and a strict limit for the whole task (see [Connections per node](#connections-per-node)). `0` means not set: then the task opens 8 connections for cutting and hashing, and the comparison can open more. **Default: 0** (not set) |
 | max_connections --> nodes | Map from `<cluster>.<node>` to the number of connections for that node. It has priority over `max_connections.default`. **Default: none** |
 | mtree --> max_connections | Maximum database connections per node for `mtree build`, `mtree update`, and `mtree table-diff`. It caps the pool; the `max_connections` section does not apply to mtree commands. One connection holds the tree's transaction and the rest run hash queries, so this also caps the busy backends per node. Must be at least `2` when set, and `3` for `mtree build`, which also runs cutting workers on the reference node out of the same pool. `0` derives the worker count from `--max-cpu-ratio` alone. **Default: 0** |
-| mtree → cdc --> slot_name | Logical decoding slot name for mtree CDC. **Default: "ace_mtree_slot"** |
-| mtree → cdc --> publication_name | Publication used for mtree CDC. **Default: "ace_mtree_pub"** |
+| mtree → cdc --> slot_name | Logical decoding slot name for mtree CDC. It must belong to ACE only: `mtree teardown` drops it. If a process still uses it, teardown stops that process when the role of ACE may signal it, and fails otherwise (see [The database role of ACE](#the-database-role-of-ace)). A configuration reload that changes it is refused as a whole, and no other setting of that reload is applied; restart ACE to use a new name. **Default: "ace_mtree_slot"** |
+| mtree → cdc --> publication_name | Publication used for mtree CDC. It must belong to ACE only: `mtree teardown` drops it. A configuration reload that changes it is refused as a whole, and no other setting of that reload is applied; restart ACE to use a new name. **Default: "ace_mtree_pub"** |
 | mtree → cdc --> cdc_processing_timeout | Wall-clock budget (s) for a CDC catch-up drain before it gives up. Progress is durable, so a timeout means "re-run or raise", not "rebuild". **Default: 300** |
 | mtree → cdc --> cdc_metadata_flush_seconds | How often (s) CDC metadata is flushed to disk. **Default: 10** |
 | mtree → cdc --> cdc_flush_batch_size | Peak un-committed CDC changes a bounded drain buffers before applying them to the tree and freeing memory. Only primary keys are buffered, so memory scales with key size, not row width. **Default: 10000** |
 | mtree → cdc --> adaptive_drain_fraction | During a bounded CDC drain (`mtree update` / `mtree table-diff`), a table whose decoded UPDATE count exceeds `max(adaptive_drain_min_changes, adaptive_drain_fraction × table row estimate)` is escalated: instead of per-update block marking, all of its Merkle-tree blocks are marked dirty once and rehashed in bulk from live data on the following tree update. Inserts and deletes are always tracked individually regardless of escalation, so block split/merge maintenance is unaffected. This bounds drain cost for heavily-updated tables (a bulk rehash costs about as much as a tree build, while per-change marking grows linearly with the backlog). Set to `-1` to disable escalation; `0` is treated as use-the-default (`0.01`), so to escalate on the `adaptive_drain_min_changes` floor alone, set a very small positive fraction rather than `0`. Escalation never affects correctness — block hashes are always recomputed from live table data. **Default: 0.01** |
 | mtree → cdc --> adaptive_drain_min_changes | Floor for the escalation threshold, so small tables and modest change volumes always use the precise per-change path. **Default: 1000** |
-| mtree --> schema | Schema used for mtree metadata/objects. **Default: "pgedge_ace"** |
+| mtree --> schema | Schema of ACE for the Merkle tree objects. `mtree init` creates it and marks it with a comment; it uses a schema that already has this comment and refuses one without it. `mtree teardown` drops it with `CASCADE`. A configuration reload that changes it is refused as a whole, and no other setting of that reload is applied; restart ACE to use a new name. To move ACE to another schema, run `mtree teardown`, set the new name, restart ACE, run `mtree init` and build every tree again. **Default: "pgedge_ace"** |
 | mtree → diff --> min_block_size | Minimum Merkle diff block size. **Default: 1000** |
 | mtree → diff --> block_size | Target Merkle diff block size. **Default: 100000** |
 | mtree → diff --> max_block_size | Maximum Merkle diff block size. **Default: 1000000** |
@@ -124,3 +124,44 @@ password=1safepassword!
 ```
 
 If none of these files contain entries for the requested cluster, ACE attempts to read the `<cluster>.json` file.
+
+## The database role of ACE
+
+ACE connects to every node as the user in `pg_service.conf`. Give ACE a role of its own on every node: not a superuser, not the owner of the database, not a role that applications use, and without `pg_signal_backend`. `mtree teardown` drops the schema of ACE with `CASCADE`, and with it every object that depends on an object of ACE, whoever owns it. A role of its own keeps other roles away from these objects, but privileges cannot rule out every case; the list below names the cases that they leave open.
+
+The role needs:
+
+- `CREATE` on the database. `mtree init` creates the schema of ACE (`mtree.schema`): the schema belongs to this role, has a comment of ACE and gives no privileges to other roles. `mtree teardown` drops only a schema with this comment, with `CASCADE`. Do not put other objects into this schema and do not give other roles privileges on it.
+- `REPLICATION`: the CDC of Merkle trees uses a logical replication slot. A logical replication connection matches the database name in `pg_hba.conf`, not the keyword `replication`, so an ordinary entry for the database is enough.
+- `USAGE` on the schemas and `SELECT` on the tables that ACE compares.
+- For a table with a Merkle tree, membership in the role that owns the table: PostgreSQL adds a table to a publication only for its owner.
+- For `table-repair`, `INSERT`, `UPDATE` and `DELETE` on the tables and the right to set `session_replication_role` (`GRANT SET ON PARAMETER`, PostgreSQL 15 and later). On a Spock node, also `USAGE` on the schema `spock` and `EXECUTE` on `spock.repair_mode(boolean)`.
+- For the HTTP API, membership in the roles of the API clients (see [certs.md](certs.md)).
+
+Privileges do not cover everything:
+
+- A role with `REPLICATION` can drop any replication slot. `mtree.cdc.slot_name` and `mtree.cdc.publication_name` must name objects that only ACE uses: `mtree teardown` drops them. If a process uses such a slot, `mtree teardown` stops it when the role may do so: with `pg_signal_backend`, or as a member of the role of that process, such as the owner of a table. Otherwise the drop fails.
+- Membership in the role that owns a table gives the right to change or drop that table. ACE does not drop tables of the user.
+- A superuser, a role with `pg_read_all_data` or `pg_write_all_data`, and a member of the role of ACE can use the schema of ACE, so they can create objects that depend on the objects of ACE, for example a view of a tree table. `mtree teardown` drops such objects together with the schema of ACE.
+
+Example for one node; run the same on every node:
+
+```sql
+CREATE ROLE ace LOGIN REPLICATION PASSWORD '...';
+GRANT CREATE ON DATABASE appdb TO ace;
+GRANT USAGE ON SCHEMA app TO ace;
+GRANT SELECT ON ALL TABLES IN SCHEMA app TO ace;
+-- Tables with a Merkle tree: membership in the owner of the tables.
+GRANT app_owner TO ace;
+-- table-repair
+GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO ace;
+GRANT SET ON PARAMETER session_replication_role TO ace;
+GRANT USAGE ON SCHEMA spock TO ace;
+GRANT EXECUTE ON FUNCTION spock.repair_mode(boolean) TO ace;
+```
+
+And in `pg_hba.conf`, one entry for the database covers the logical replication connection too:
+
+```
+host  appdb  ace  10.0.0.0/24  scram-sha-256
+```
