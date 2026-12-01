@@ -56,7 +56,7 @@ const exoticTypesSeedSQL = ` (id, col_tstzrange, col_numrange, col_int8range, co
 	       numrange(i::numeric, (i + 10.5)::numeric),
 	       int8range(i::bigint, (i + 1000)::bigint),
 	       int4multirange(int4range(i, i + 10), int4range(i + 100, i + 110)),
-	       (i % 65536)::bit(16)::varbit,
+	       substring((i % 65536)::bit(16)::varbit from 1 for (i % 16) + 1),
 	       ('{1,' || (i + 1) || ',' || (i + 2) || '}')::line,
 	       ('[(' || i || ',' || i || '),(' || (i + 1) || ',' || (i + 2) || ')]')::lseg,
 	       ('((' || i || ',' || i || '),(' || (i + 2) || ',' || (i + 3) || '))')::box,
@@ -85,13 +85,42 @@ func seedExoticTypesTable(t *testing.T, ctx context.Context, env *testEnv, safe 
 	})
 	_, err := env.N1Pool.Exec(ctx, "INSERT INTO "+safe+exoticTypesSeedSQL) // nosemgrep
 	require.NoError(t, err)
+	for _, s := range exoticTypesSpecialRows(safe) {
+		_, err := env.N1Pool.Exec(ctx, s) // nosemgrep
+		require.NoError(t, err)
+	}
 	for _, pool := range pools {
 		_, err := pool.Exec(ctx, "ANALYZE "+safe) // nosemgrep
 		require.NoError(t, err)
 	}
 }
 
-// TestMtreeDiffRepairExoticTypes seeds 100 rows on n1 only, across the exotic
+// exoticTypesSpecialRows are rows with the text-output forms the generated
+// rows do not reach: a NULL in every column, empty and half-bounded ranges, an
+// empty and a two-member multirange, a closed path, fractional coordinates (so
+// the float output is exercised, not only whole numbers), and varbit values
+// shorter than the full width.
+func exoticTypesSpecialRows(safe string) []string {
+	return []string{
+		// Every column NULL but the key.
+		"INSERT INTO " + safe + " (id) VALUES (101)",
+		// Empty ranges, an empty multirange, a closed path, fractional
+		// coordinates, and a 1-bit varbit.
+		"INSERT INTO " + safe + ` (id, col_tstzrange, col_numrange, col_int8range, col_int4mr,
+			col_varbit, col_line, col_lseg, col_box, col_path, col_circle, col_polygon)
+			VALUES (102, 'empty', 'empty', 'empty', '{}', B'1',
+			'{1.5,2.5,3.5}', '[(0.1,0.2),(0.3,0.4)]', '((0.1,0.2),(0.3,0.4))',
+			'((0.1,0),(1.5,1.5),(2,0))', '<(0.5,0.5),1.25>', '((0.1,0.1),(0.9,0.1),(0.5,0.9))')`,
+		// Ranges with no upper or no lower bound, a two-member multirange, a
+		// 7-bit varbit, and a circle with a fractional radius.
+		"INSERT INTO " + safe + ` (id, col_tstzrange, col_numrange, col_int8range, col_int4mr,
+			col_varbit, col_circle)
+			VALUES (103, '[2020-01-01 00:00:00+00,)', '(,10.5)', '[5,)', '{[1,5),[10,20)}',
+			B'1010101', '<(1.25,2.5),0.1>')`,
+	}
+}
+
+// TestMtreeDiffRepairExoticTypes seeds rows on n1 only, across the exotic
 // built-in types, then diffs and repairs. The repair inserts every row on n2,
 // so each column's text output must read back into the same value. The nodes
 // must converge.
@@ -118,7 +147,7 @@ func TestMtreeDiffRepairExoticTypes(t *testing.T) {
 	for _, c := range mtreeTask.DiffResult.Summary.DiffRowsCount {
 		total += c
 	}
-	require.Equal(t, 100, total, "diff should report the 100 divergent rows")
+	require.Equal(t, 103, total, "diff should report the 100 generated rows plus the 3 special rows")
 	diffFile := newDiffReportSince(t, tableName, before)
 
 	repairTask := env.newTableRepairTask(env.ServiceN1, qualified, diffFile)
