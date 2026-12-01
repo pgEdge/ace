@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,11 +38,6 @@ type boundTypeCase struct {
 func boundTypeCases() []boundTypeCase {
 	g := fmt.Sprintf("generate_series(1, %d) g", pkeyTypeRowCount)
 	dropDomain := "DROP DOMAIN IF EXISTS " + testSchema + ".bound_dom CASCADE"
-	// NaN is the largest numeric, so it sorts last. With one more row than a
-	// whole number of blocks, the NaN row is the only one in the last block,
-	// and its key is the range_start of that block: a real NaN bound, not just
-	// a NaN row inside an open-ended last block.
-	nanRows := pkeyTypeRowCount + 1
 	return []boundTypeCase{
 		{
 			name:   "citext",
@@ -64,10 +60,13 @@ func boundTypeCases() []boundTypeCase {
 			valuesSQL: "SELECT (g * 7919)::integer FROM " + g,
 		},
 		{
-			name:   "numeric_with_nan",
-			pkType: "NUMERIC",
-			valuesSQL: fmt.Sprintf("SELECT CASE WHEN g = %d THEN 'NaN'::numeric ELSE (g * 7919)::numeric / 97 END FROM generate_series(1, %d) g",
-				nanRows, nanRows),
+			// NaN is the largest numeric, so it sorts last and lands in the
+			// last leaf, which has no upper bound. Both nodes hold the same NaN
+			// row, so a NaN hashed inconsistently would make that leaf mismatch
+			// and the diff report more than the interior rows.
+			name:      "numeric_with_nan",
+			pkType:    "NUMERIC",
+			valuesSQL: fmt.Sprintf("SELECT CASE WHEN g = %d THEN 'NaN'::numeric ELSE (g * 7919)::numeric / 97 END FROM %s", pkeyTypeRowCount, g),
 		},
 	}
 }
@@ -123,6 +122,12 @@ func TestMtreeBoundTypesExtra(t *testing.T) {
 			t.Cleanup(func() { assert.NoError(t, task.MtreeTeardown()) })
 			require.NoError(t, task.BuildMtree())
 
+			// These cases only test bounds if the table is cut into several
+			// blocks. A regression to one block would still find the nine
+			// differences through a whole-table compare, but check no bound.
+			require.Greater(t, mtreeLeafCount(t, ctx, env.N1Pool, tableName), 1,
+				"the tree must have more than one block, or the bounds are never compared")
+
 			tag, err := env.N1Pool.Exec(ctx, fmt.Sprintf( // nosemgrep
 				`WITH ranked AS (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM %s)
 				 UPDATE %s SET val = 'diverged'
@@ -146,4 +151,14 @@ func TestMtreeBoundTypesExtra(t *testing.T) {
 				"%d rows differ, so the diff must report exactly that many", pkeyTypeDivergedRows)
 		})
 	}
+}
+
+// mtreeLeafCount returns the number of leaves (blocks) of the tree on pool for
+// table.
+func mtreeLeafCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string) (count int) {
+	t.Helper()
+	mtreeTable := pgx.Identifier{config.Cfg.MTree.Schema, fmt.Sprintf("ace_mtree_%s_%s", testSchema, table)}.Sanitize()
+	require.NoError(t, pool.QueryRow(ctx, // nosemgrep
+		"SELECT count(*) FROM "+mtreeTable+" WHERE node_level = 0").Scan(&count))
+	return count
 }
