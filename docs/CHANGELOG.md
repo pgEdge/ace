@@ -174,6 +174,14 @@ All notable changes to ACE will be captured in this document. This project follo
   the repair with an error.
 
 ### Upgrading
+- **Rebuild a Merkle tree that `mtree update` or `mtree table-diff`
+  refuses.** A tree now stores its leaf bounds with the collation of the
+  key column and without the length of a `char(n)` or `bit(n)` key.
+  Both commands compare the bound columns of the tree with the key
+  columns and stop on a tree of an earlier ACE whose bounds differ: a
+  key column with a collation other than the default one, a domain key,
+  or a `char(n)` or `bit(n)` key. Run `mtree teardown-table` and
+  `mtree build` for such a table. Other trees work as before.
 - **Check `table_diff.max_connections` in `ace.yaml`.** It is now the old
   name of `max_connections.default`, so its value has a new meaning. It
   was an upper bound: the pool opened a connection only when a worker
@@ -364,6 +372,19 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **mtree compared keys with the leaf bounds in the collation of the
+  database.** The leaves are cut in the order of the key column, but the
+  bound columns of the tree had the default collation. For a key column
+  with another collation, CDC could count a change for a wrong leaf, so
+  the leaf of the key kept an old hash and `mtree table-diff` missed the
+  change; the leaves could get positions out of key order after a split;
+  and `mtree update --rebalance` failed on a composite key with "could
+  not determine which collation to use for string comparison". Now the
+  bound columns, and the attributes of the key type of a composite key,
+  have the type and the collation of the key column.
+- **`mtree build` failed on a `char(n)` or `bit(n)` key longer than one
+  character.** The bound columns were `character(1)` and `bit(1)`. Now
+  they are `bpchar` and `"bit"` without a length.
 - **`schema-diff --compare=structure` reported a difference in the
   options of every column on current PostgreSQL releases.** The server
   stores a version of each column in `attoptions` under the key

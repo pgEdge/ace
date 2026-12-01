@@ -772,6 +772,10 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 	return nil
 }
 
+// MtreeTeardownTable drops the Merkle tree of one table on every node: the
+// tree table, the table entry in the CDC metadata, the metadata row and, for
+// a composite key, the key type. Objects that do not exist are skipped, so it
+// also removes what is left of a tree that cannot be used any more.
 func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeTeardownTable, nil)
 	defer func() {
@@ -831,8 +835,7 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 		logger.Info("Metadata for table %s deleted on node %s", m.QualifiedTableName, nodeInfo["Name"])
 
 		if !m.SimplePrimaryKey {
-			compositeTypeIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("%s_%s_key_type", m.Schema, m.Table)}
-			compositeTypeName := compositeTypeIdentifier.Sanitize()
+			compositeTypeName := m.keyTypeName()
 			err = queries.DropCompositeType(m.Ctx, tx, compositeTypeName)
 			if err != nil {
 				logger.Warn("Could not drop composite type '%s' on node %s (may not exist): %v", compositeTypeName, nodeInfo["Name"], err)
@@ -1808,6 +1811,10 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			pool.Close()
 			return err
 		}
+		if err := m.checkBoundTypes(pool, nodeInfo["Name"]); err != nil {
+			pool.Close()
+			return err
+		}
 
 		pool.Close()
 		foundBlockSize = true
@@ -2189,7 +2196,7 @@ func (m *MerkleTreeTask) performMerges(tx pgx.Tx, castTypes map[string]string) (
 	mtreeTableName := mtreeTableIdentifier.Sanitize()
 
 	for {
-		blocksToMerge, err := queries.FindBlocksToMerge(m.Ctx, tx, mtreeTableName, m.SimplePrimaryKey, m.Schema, m.Table, m.Key, 0.25, []int64{})
+		blocksToMerge, err := queries.FindBlocksToMerge(m.Ctx, tx, mtreeTableName, m.keyTypeName(), m.SimplePrimaryKey, m.Schema, m.Table, m.Key, 0.25, []int64{})
 		if err != nil {
 			return nil, fmt.Errorf("query to find blocks to merge for '%s' failed: %w", mtreeTableName, err)
 		}
@@ -2756,7 +2763,7 @@ func (m *MerkleTreeTask) mergeBlocks(tx pgx.Tx, castTypes map[string]string, blo
 			continue
 		}
 
-		currentBlock, err := queries.GetBlockWithCount(m.Ctx, tx, mtreeTableName, m.Schema, m.Table, m.Key, isComposite, pos)
+		currentBlock, err := queries.GetBlockWithCount(m.Ctx, tx, mtreeTableName, m.keyTypeName(), m.Schema, m.Table, m.Key, isComposite, pos)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get current block %d with count: %w", pos, err)
 		}
@@ -2765,7 +2772,7 @@ func (m *MerkleTreeTask) mergeBlocks(tx pgx.Tx, castTypes map[string]string, blo
 		}
 
 		// Attempt to merge with the next block
-		nextBlock, err := queries.GetBlockWithCount(m.Ctx, tx, mtreeTableName, m.Schema, m.Table, m.Key, isComposite, pos+1)
+		nextBlock, err := queries.GetBlockWithCount(m.Ctx, tx, mtreeTableName, m.keyTypeName(), m.Schema, m.Table, m.Key, isComposite, pos+1)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get next block for %d: %w", pos, err)
 		}
@@ -3073,27 +3080,22 @@ func (m *MerkleTreeTask) createMtreeObjects(tx pgx.Tx, totalRows int64, numBlock
 		return fmt.Errorf("failed to render drop mtree table sql: %w", err)
 	}
 
+	boundTypes, err := m.keyBoundTypes(tx)
+	if err != nil {
+		return err
+	}
 	if m.SimplePrimaryKey {
-		pkeyType, err := queries.GetPkeyType(m.Ctx, tx, m.Schema, m.Table, m.Key[0])
-		if err != nil {
-			return err
-		}
-		err = queries.CreateSimpleMtreeTable(m.Ctx, tx, mtreeTableName, pkeyType)
+		err = queries.CreateSimpleMtreeTable(m.Ctx, tx, mtreeTableName, boundTypes[0])
 		if err != nil {
 			return fmt.Errorf("failed to render create simple mtree table sql: %w", err)
 		}
 	} else {
 		keyTypeColumns := make([]string, len(m.Key))
 		for i, col := range m.Key {
-			colType, err := queries.GetPkeyType(m.Ctx, tx, m.Schema, m.Table, col)
-			if err != nil {
-				return err
-			}
-			keyTypeColumns[i] = fmt.Sprintf("%s %s", pgx.Identifier{col}.Sanitize(), colType)
+			keyTypeColumns[i] = fmt.Sprintf("%s %s", pgx.Identifier{col}.Sanitize(), boundTypes[i])
 		}
 
-		compositeTypeIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("%s_%s_key_type", m.Schema, m.Table)}
-		compositeTypeName := compositeTypeIdentifier.Sanitize()
+		compositeTypeName := m.keyTypeName()
 
 		err = queries.DropCompositeType(m.Ctx, tx, compositeTypeName)
 		if err != nil {
@@ -3116,4 +3118,124 @@ func (m *MerkleTreeTask) createMtreeObjects(tx pgx.Tx, totalRows int64, numBlock
 	}
 
 	return nil
+}
+
+// keyTypeName returns the quoted name of the composite type that stores the
+// leaf bounds of a tree with a composite key.
+func (m *MerkleTreeTask) keyTypeName() string {
+	return pgx.Identifier{m.aceSchema(), fmt.Sprintf("%s_%s_key_type", m.Schema, m.Table)}.Sanitize()
+}
+
+// keyBoundTypes reads the key columns of the table on one node and returns,
+// for each of them in key order, the type and the collation of the columns
+// that store the leaf bounds.
+func (m *MerkleTreeTask) keyBoundTypes(db queries.DBQuerier) ([]string, error) {
+	castTypes, err := queries.GetCastTypes(m.Ctx, db, m.Schema, m.Table)
+	if err != nil {
+		return nil, err
+	}
+	collations, err := queries.GetCollations(m.Ctx, db, m.Schema, m.Table)
+	if err != nil {
+		return nil, err
+	}
+	return queries.KeyBoundTypes(m.Key, castTypes, collations)
+}
+
+// checkBoundTypes refuses a tree on one node whose bound columns are not the
+// columns that a build creates now with the current key: bound columns
+// without the collation of the key column, a key column whose type or
+// collation changed after the build, or a composite key whose columns are
+// not the attributes of the key type in the same order. A key of such a tree
+// can be compared with the bounds in another order than the order the leaves
+// were cut in, so the tree cannot be used; a new build makes the bound
+// columns again. The check compares the exact text of type and collation and
+// does not try to decide whether another text gives the same order: bound
+// columns are never changed in place, so another text means that the tree is
+// not from this build.
+func (m *MerkleTreeTask) checkBoundTypes(db queries.DBQuerier, nodeName any) error {
+	cols, err := m.wantBoundColumns(db)
+	if err != nil {
+		return fmt.Errorf("error reading the key types on node %s: %w", nodeName, err)
+	}
+	have := make(map[string][]queries.BoundType)
+	for _, c := range cols {
+		if _, ok := have[c.relation]; ok {
+			continue
+		}
+		have[c.relation], err = queries.GetBoundTypes(m.Ctx, db, c.relation)
+		if err != nil {
+			return fmt.Errorf("error reading the leaf bound types on node %s: %w", nodeName, err)
+		}
+	}
+	for _, c := range cols {
+		got := "no column"
+		if i := slices.IndexFunc(have[c.relation], func(b queries.BoundType) bool { return b.Column == c.column }); i >= 0 {
+			got = have[c.relation][i].Type
+		}
+		if got != c.want {
+			return fmt.Errorf("the Merkle tree of %s.%s on node %s stores the leaf bounds of key column %s in %s.%s as %s, but the key needs %s; "+
+				"the tree was built by an earlier ACE or the key column changed since the build. "+
+				"Rebuild the tree: run 'mtree teardown-table' and then 'mtree build'",
+				m.Schema, m.Table, nodeName, c.keyColumn, c.relation, c.column, got, c.want)
+		}
+	}
+	if m.SimplePrimaryKey {
+		return nil
+	}
+	// The attributes of the key type are the key columns that cut the
+	// leaves, in key order. A row of the table is cast to the key type by
+	// position, so the same columns in another order do not match.
+	stored := make([]string, 0, len(m.Key))
+	for _, b := range have[m.keyTypeName()] {
+		stored = append(stored, b.Column)
+	}
+	if !slices.Equal(stored, m.Key) {
+		return fmt.Errorf("the Merkle tree of %s.%s on node %s stores the leaf bounds of the key (%s), but the key is (%s); "+
+			"rebuild the tree: run 'mtree teardown-table' and then 'mtree build'",
+			m.Schema, m.Table, nodeName, strings.Join(stored, ", "), strings.Join(m.Key, ", "))
+	}
+	return nil
+}
+
+// boundColumn is one column that stores leaf bounds, with the type that a
+// build gives it. keyColumn names the key columns whose bounds it stores.
+type boundColumn struct {
+	relation  string
+	column    string
+	keyColumn string
+	want      string
+}
+
+// wantBoundColumns returns every column that stores leaf bounds of the tree
+// on one node, with the type that a build gives it: range_start and
+// range_end of the tree table and, for a composite key, each attribute of
+// the key type, which is then the type of range_start and range_end. The
+// bound check compares exactly these columns, so every column that stores
+// bounds must be in this list.
+func (m *MerkleTreeTask) wantBoundColumns(db queries.DBQuerier) ([]boundColumn, error) {
+	want, err := m.keyBoundTypes(db)
+	if err != nil {
+		return nil, err
+	}
+	var cols []boundColumn
+	rangeType := want[0]
+	keyColumn := pgx.Identifier{m.Key[0]}.Sanitize()
+	if !m.SimplePrimaryKey {
+		keyType := m.keyTypeName()
+		quoted := make([]string, len(m.Key))
+		for i, col := range m.Key {
+			quoted[i] = pgx.Identifier{col}.Sanitize()
+			cols = append(cols, boundColumn{keyType, col, quoted[i], want[i]})
+		}
+		rangeType, err = queries.GetTypeText(m.Ctx, db, keyType)
+		if err != nil {
+			return nil, err
+		}
+		keyColumn = strings.Join(quoted, ", ")
+	}
+	treeTable := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}.Sanitize()
+	for _, col := range []string{"range_start", "range_end"} {
+		cols = append(cols, boundColumn{treeTable, col, keyColumn, rangeType})
+	}
+	return cols, nil
 }

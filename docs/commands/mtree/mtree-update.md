@@ -50,6 +50,23 @@ such change, `mtree table-diff` stops with an error and `mtree update`
 computes all leaf hashes of the tree again. Run the mtree commands of a
 table with the same set of nodes.
 
+**Leaf bound types**
+
+The tree stores the bounds of its leaves with the type and the collation of
+each primary key column, so that every comparison of a key with a bound
+follows the order of the primary key index. `mtree update` and `mtree
+table-diff` compare the bound columns of the tree with the key columns on
+every node, and stop with an error when they differ, before they apply CDC
+changes or change the tree; only the update of the metadata table of an
+earlier ACE can run before this check. The bound columns differ on a tree
+built by an earlier ACE for a key column with a collation other than the
+default one, a domain key, a `char(n)` or a `bit(n)` key, after a change of
+the cast type or the collation of a key column, and after a change of the
+order of the columns of a composite key. The cast type is the type without a
+type modifier, and for a domain its base type, so a change from one domain
+to another domain over the same type and collation keeps the tree. Run
+`mtree teardown-table` and `mtree build` for such a table.
+
 **Example**
 
 ```sh
