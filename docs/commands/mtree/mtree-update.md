@@ -31,16 +31,23 @@ Manually applies changes to a table’s Merkle tree (also supports rebalancing).
 **Hash version**
 
 The metadata of every tree stores the version of the hash algorithm that
-computed its leaves and the basis encoding of the hashes. When the stored
-version is older than the version of this ACE, or the nodes now need another
-basis encoding (for example, a node with another database encoding joined
-the cluster), `mtree update` computes all leaf hashes again, and `mtree
-table-diff` stops with an error until the update is done. When it is newer,
-the tree was written by a newer ACE: `mtree update` and `mtree table-diff`
-stop with an error and change nothing. Use the newer ACE, or rebuild the tree
-with `mtree build`. ACE does not support a tree that holds hashes of two
-algorithms, so to go back to an older ACE, run `mtree build` of that version
-first.
+computed its leaves and the basis encoding of the hashes. ACE uses only a
+tree of its own version. When the stored version is older, an earlier
+release built the tree, and ACE does not upgrade it: `mtree update` and
+`mtree table-diff` stop with an error and change nothing. Rebuild the tree
+with `mtree build`. A metadata table of an earlier release is refused in the
+same way; after an upgrade, run `mtree teardown` and `mtree init`, then
+`mtree build` for each table. When the stored version is newer, the tree was
+written by a newer ACE: `mtree update` and `mtree table-diff` stop with an
+error and change nothing. Use the newer ACE, or rebuild the tree with
+`mtree build`. ACE does not support a tree that holds hashes of two
+algorithms, so to go back to an older ACE, run `mtree build` of that
+version first.
+
+When the nodes now need another basis encoding (for example, a node with
+another database encoding joined the cluster), `mtree update` computes all
+leaf hashes again. `mtree table-diff` runs the same update before it
+compares the trees, so it computes the same leaves again.
 
 ACE selects the basis encoding from the nodes of the command (`--nodes`),
 not from all nodes of the cluster. When the nodes have different database

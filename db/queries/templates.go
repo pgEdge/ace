@@ -132,9 +132,7 @@ type Templates struct {
 	GetNativeSlotLSNForNode          *template.Template
 	GetReplicationOriginNames        *template.Template
 	GetNativeNodeOriginNames         *template.Template
-	EnsureHashVersionColumn          *template.Template
-	MetadataColumnsCurrent           *template.Template
-	DropHashVersionDefault           *template.Template
+	MetadataTableCurrent             *template.Template
 	GetHashVersion                   *template.Template
 	GetHashEncoding                  *template.Template
 	MarkAllLeavesDirty               *template.Template
@@ -1847,44 +1845,23 @@ var SQLTemplates = Templates{
 		ORDER BY rs.confirmed_flush_lsn DESC
 		LIMIT 1
 	`)),
-	// Rows that exist before the column is added were hashed by version 1.
-	// A row without hash_encoding does not name the basis encoding of its
-	// leaves, so its tree is computed again.
-	EnsureHashVersionColumn: template.Must(template.New("ensureHashVersionColumn").Funcs(aceTemplateFuncs).Parse(`
-		ALTER TABLE {{aceSchema}}.ace_mtree_metadata
-		ADD COLUMN IF NOT EXISTS hash_version int NOT NULL DEFAULT 1,
-		ADD COLUMN IF NOT EXISTS hash_encoding text
-	`)),
-	// True when the metadata table has the columns of the current ACE and
-	// hash_version has no default, so no DDL on the table is needed. $1 is
-	// the schema of the table.
-	MetadataColumnsCurrent: template.Must(template.New("metadataColumnsCurrent").Parse(`
+	// True when the metadata table has the columns of this ACE:
+	// hash_version without a default, and hash_encoding. A table of an
+	// earlier release lacks one of them or has a default on hash_version.
+	// $1 is the qualified name of the table; the cast to regclass fails
+	// with 42P01 or 3F000 when the table or its schema does not exist.
+	MetadataTableCurrent: template.Must(template.New("metadataTableCurrent").Parse(`
 		SELECT count(*) = 2
-		FROM
-			pg_catalog.pg_attribute a
-			JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		FROM pg_catalog.pg_attribute a
 		WHERE
-			n.nspname = $1
-			AND c.relname = 'ace_mtree_metadata'
+			a.attrelid = $1::pg_catalog.regclass
 			AND NOT a.attisdropped
 			AND ((a.attname = 'hash_version' AND NOT a.atthasdef)
 				OR a.attname = 'hash_encoding')
 	`)),
-	// Run after EnsureHashVersionColumn, as a separate statement: one ALTER
-	// TABLE cannot change a column that it adds. It drops the default of 1
-	// set there and the default of 2 that earlier versions of
-	// CreateMetadataTable set.
-	DropHashVersionDefault: template.Must(template.New("dropHashVersionDefault").Funcs(aceTemplateFuncs).Parse(`
-		ALTER TABLE {{aceSchema}}.ace_mtree_metadata
-		ALTER COLUMN hash_version DROP DEFAULT
-	`)),
 	GetHashVersion: template.Must(template.New("getHashVersion").Funcs(aceTemplateFuncs).Parse(`
-		SELECT COALESCE(
-			(SELECT hash_version FROM {{aceSchema}}.ace_mtree_metadata
-			 WHERE schema_name = $1 AND table_name = $2),
-			1
-		)
+		SELECT hash_version FROM {{aceSchema}}.ace_mtree_metadata
+		WHERE schema_name = $1 AND table_name = $2
 	`)),
 	GetHashEncoding: template.Must(template.New("getHashEncoding").Funcs(aceTemplateFuncs).Parse(`
 		SELECT COALESCE(

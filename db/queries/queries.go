@@ -2047,43 +2047,34 @@ func GetBlockSizeFromMetadata(ctx context.Context, db DBQuerier, schema, table s
 	return blockSize, nil
 }
 
-// EnsureHashVersionColumn adds the hash_version and hash_encoding columns to
-// a metadata table made by an older ACE, and makes sure that hash_version
-// has no default. It runs no DDL when the table already has them: the DDL
-// takes an exclusive lock on the table shared by all trees.
-func EnsureHashVersionColumn(ctx context.Context, db DBQuerier) error {
-	check, err := RenderSQL(SQLTemplates.MetadataColumnsCurrent, nil)
+// ErrMetadataOfEarlierRelease means that the metadata table of the Merkle
+// trees on a node was made by an earlier release of ACE. ACE does not
+// upgrade it.
+var ErrMetadataOfEarlierRelease = errors.New("the Merkle tree metadata table was made by an earlier release of ACE, " +
+	"and this ACE does not upgrade it; run 'mtree teardown' and 'mtree init', then 'mtree build' for each table")
+
+// CheckMetadataTable returns ErrMetadataOfEarlierRelease if the metadata
+// table of the Merkle trees lacks the columns of this ACE. It only reads the
+// catalog. If the table or its schema does not exist, the error of the
+// server (42P01 or 3F000) is returned wrapped.
+func CheckMetadataTable(ctx context.Context, db DBQuerier) error {
+	sql, err := RenderSQL(SQLTemplates.MetadataTableCurrent, nil)
 	if err != nil {
-		return fmt.Errorf("failed to render MetadataColumnsCurrent SQL: %w", err)
+		return fmt.Errorf("failed to render MetadataTableCurrent SQL: %w", err)
 	}
+	table := pgx.Identifier{config.Get().MTree.Schema, "ace_mtree_metadata"}.Sanitize()
 	var current bool
-	if err := db.QueryRow(ctx, check, config.Get().MTree.Schema).Scan(&current); err != nil {
+	if err := db.QueryRow(ctx, sql, table).Scan(&current); err != nil {
 		return fmt.Errorf("query to check the columns of the metadata table failed: %w", err)
 	}
-	if current {
-		return nil
-	}
-
-	sql, err := RenderSQL(SQLTemplates.EnsureHashVersionColumn, nil)
-	if err != nil {
-		return fmt.Errorf("failed to render EnsureHashVersionColumn SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("failed to add hash_version column to metadata table: %w", err)
-	}
-
-	sql, err = RenderSQL(SQLTemplates.DropHashVersionDefault, nil)
-	if err != nil {
-		return fmt.Errorf("failed to render DropHashVersionDefault SQL: %w", err)
-	}
-	if _, err = db.Exec(ctx, sql); err != nil {
-		return fmt.Errorf("failed to drop the default of hash_version in metadata table: %w", err)
+	if !current {
+		return ErrMetadataOfEarlierRelease
 	}
 	return nil
 }
 
+// GetHashVersion returns the hash version of the tree of schema.table. If
+// the metadata table has no row for it, the error wraps pgx.ErrNoRows.
 func GetHashVersion(ctx context.Context, db DBQuerier, schema, table string) (int, error) {
 	sql, err := RenderSQL(SQLTemplates.GetHashVersion, nil)
 	if err != nil {

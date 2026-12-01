@@ -25,8 +25,10 @@ All notable changes to ACE will be captured in this document. This project follo
 - **Hash version 6.** Each column is hashed by the bytes of its
   `value::text` with `hashtextextended`, the row hash has 64 bits, and the
   block hash is the sha256 of the row count and the exact sum of the row
-  hashes. `mtree update` computes every leaf of an older
-  tree again. The tree and the diff result record the basis encoding of
+  hashes. `mtree update` and `mtree table-diff` refuse a tree with an
+  older hash version and ask to build it again (see Upgrading); before,
+  `mtree update` computed every leaf of such a tree again and kept its
+  leaf bounds. The tree and the diff result record the basis encoding of
   the hashes. `SQL_ASCII` nodes are not counted when ACE selects it: the
   basis is the encoding of the other nodes if they all have the same one,
   UTF8 if they have different ones, and `SQL_ASCII` if every node has it.
@@ -152,8 +154,7 @@ All notable changes to ACE will be captured in this document. This project follo
   one node and as `1.5` on the other is two rows, each on one node only.
   A repair from a source of truth deletes the key of the target and then
   inserts the key of the source, as for a `float` key `-0` and `0`. The
-  internal Merkle tree hash version is now 5,
-  so the next `mtree update` computes all leaf hashes again.
+  internal Merkle tree hash version is now 5.
 - **`max_diff_rows` is one approximate limit for all node pairs of a run.**
   `table-diff` and `mtree table-diff` applied it to each node pair; now the
   differing rows of all pairs count against one limit. A block is compared
@@ -174,6 +175,12 @@ All notable changes to ACE will be captured in this document. This project follo
   the repair with an error.
 
 ### Upgrading
+- **Build every Merkle tree again.** ACE does not upgrade Merkle trees
+  of an earlier major version or their metadata table (see
+  `docs/design/index.md`): `mtree update`, `mtree table-diff` and
+  `mtree build` stop with an error and change nothing. Run
+  `mtree teardown` and `mtree init` once, then `mtree build` for each
+  table.
 - **Check `table_diff.max_connections` in `ace.yaml`.** It is now the old
   name of `max_connections.default`, so its value has a new meaning. It
   was an upper bound: the pool opened a connection only when a worker

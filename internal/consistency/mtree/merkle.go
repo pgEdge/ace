@@ -1746,18 +1746,18 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 }
 
 // checkHashVersion reads the hash version of the stored tree on one node and
-// returns hashVersionError for it. Unless allowOlder is true, a tree whose
-// leaves were hashed in another basis encoding is an error too: its leaves
-// cannot be compared with the leaves of the other nodes.
-func (m *MerkleTreeTask) checkHashVersion(db queries.DBQuerier, nodeName any, allowOlder bool) error {
+// returns hashVersionError for it. Unless allowOtherBasis is true, a tree
+// whose leaves were hashed in another basis encoding is an error too: its
+// leaves cannot be compared with the leaves of the other nodes.
+func (m *MerkleTreeTask) checkHashVersion(db queries.DBQuerier, nodeName any, allowOtherBasis bool) error {
 	version, err := queries.GetHashVersion(m.Ctx, db, m.Schema, m.Table)
 	if err != nil {
 		return fmt.Errorf("error getting hash version on node %s: %w", nodeName, err)
 	}
-	if err := m.hashVersionError(version, nodeName, allowOlder); err != nil {
+	if err := m.hashVersionError(version, nodeName); err != nil {
 		return err
 	}
-	if allowOlder || version != queries.CurrentHashVersion {
+	if allowOtherBasis {
 		return nil
 	}
 	enc, err := queries.GetHashEncoding(m.Ctx, db, m.Schema, m.Table)
@@ -1773,30 +1773,30 @@ func (m *MerkleTreeTask) checkHashVersion(db queries.DBQuerier, nodeName any, al
 }
 
 // hashVersionError checks the hash version of the stored tree on a node
-// before ACE writes leaf hashes into it. The rule is that all leaves of a
-// tree are computed by the algorithm that its version names.
+// before ACE reads or writes it. ACE uses only a tree of its own version.
 //
-// A version newer than queries.CurrentHashVersion is always an error. Such a
-// tree was written by a newer ACE. This build cannot compute its hashes, and
-// if it recomputed the dirty leaves with its own algorithm, the tree would
-// hold hashes of two algorithms under the newer version number. Nothing would
-// then make the newer ACE recompute them. To use an older ACE after a newer
-// one, rebuild the tree with "mtree build" of the older ACE: a build writes
-// every leaf and the version again.
+// A version newer than queries.CurrentHashVersion means that a newer ACE
+// wrote the tree. This build cannot compute its hashes, and if it recomputed
+// the dirty leaves with its own algorithm, the tree would hold hashes of two
+// algorithms under the newer version number. Nothing would then make the
+// newer ACE recompute them. To use an older ACE after a newer one, rebuild
+// the tree with "mtree build" of the older ACE: a build writes every leaf and
+// the version again.
 //
-// An older version is allowed only if allowOlder is true. Only mtree update
-// sets it: it marks every leaf dirty, recomputes all of them and writes the
-// current version in one transaction. Any other writer would put leaves of
-// the current algorithm into a tree whose version names the older one.
-func (m *MerkleTreeTask) hashVersionError(version int, nodeName any, allowOlder bool) error {
+// An older version means that an earlier release built the tree. ACE does
+// not upgrade such a tree. Its leaf hashes could be computed again, but its
+// leaf bounds, their order and the objects around the tree table follow the
+// rules of that release, and code relies on the rules of this one. The tree
+// must be built again.
+func (m *MerkleTreeTask) hashVersionError(version int, nodeName any) error {
 	switch {
 	case version > queries.CurrentHashVersion:
 		return fmt.Errorf("the Merkle tree of %s.%s on node %s has hash version %d, but this ACE supports versions up to %d; "+
 			"use a newer ACE, or rebuild the tree with 'mtree build'",
 			m.Schema, m.Table, nodeName, version, queries.CurrentHashVersion)
-	case version < queries.CurrentHashVersion && !allowOlder:
-		return fmt.Errorf("the Merkle tree of %s.%s on node %s has hash version %d, older than version %d of this ACE; "+
-			"run 'mtree update' first to recompute all its leaves",
+	case version < queries.CurrentHashVersion:
+		return fmt.Errorf("the Merkle tree of %s.%s on node %s has hash version %d, but this ACE uses version %d "+
+			"and does not upgrade a tree of an earlier release; rebuild the tree with 'mtree build'",
 			m.Schema, m.Table, nodeName, version, queries.CurrentHashVersion)
 	}
 	return nil
@@ -1847,13 +1847,14 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			return fmt.Errorf("error getting connection pool for node %s: %w", nodeInfo["Name"], err)
 		}
 
-		// Ensure hash_version column exists (schema migration for upgrades).
-		if err := queries.EnsureHashVersionColumn(m.Ctx, pool); err != nil {
+		// ACE does not upgrade a metadata table of an earlier release. The
+		// check only reads the catalog, so a refused node is not changed.
+		if err := queries.CheckMetadataTable(m.Ctx, pool); err != nil {
 			pool.Close()
 			if isMissingTreeErr(err) {
 				return m.missingTreeError(nodeInfo["Name"], err)
 			}
-			return fmt.Errorf("error migrating metadata schema on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
 		}
 
 		blockSize, err = queries.GetBlockSizeFromMetadata(m.Ctx, pool, m.Schema, m.Table)
@@ -1865,10 +1866,10 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			return fmt.Errorf("error getting block size from metadata on node %s: %w", nodeInfo["Name"], err)
 		}
 
-		// Refuse a tree written by a newer ACE before any CDC work and before
-		// any node is changed. An older tree is upgraded below. See
-		// hashVersionError.
-		if err := m.checkHashVersion(pool, nodeInfo["Name"], true /* allowOlder */); err != nil {
+		// Refuse a tree of another version before any CDC work and before
+		// any node is changed. A tree of another basis encoding is computed
+		// again below. See hashVersionError.
+		if err := m.checkHashVersion(pool, nodeInfo["Name"], true /* allowOtherBasis */); err != nil {
 			pool.Close()
 			return err
 		}
@@ -1979,29 +1980,29 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		mtreeTableIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}
 		mtreeTableName := mtreeTableIdentifier.Sanitize()
 
-		// Check if stored hashes use an older algorithm and need full recomputation.
+		// Checked again inside the transaction, because another ACE could
+		// have rebuilt the tree after the pre-flight check.
 		hashVersion, err := queries.GetHashVersion(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
+			if isMissingTreeErr(err) {
+				return m.missingTreeError(nodeInfo["Name"], err)
+			}
 			return fmt.Errorf("error getting hash version on node %s: %w", nodeInfo["Name"], err)
 		}
-		// Checked again inside the transaction, because a newer ACE could
-		// have rebuilt the tree after the pre-flight check. This refuses only
-		// a newer version: an older one is upgraded right below.
-		if err := m.hashVersionError(hashVersion, nodeInfo["Name"], true /* allowOlder */); err != nil {
+		if err := m.hashVersionError(hashVersion, nodeInfo["Name"]); err != nil {
 			return err
 		}
 		hashEncoding, err := queries.GetHashEncoding(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
 			return fmt.Errorf("error getting hash encoding on node %s: %w", nodeInfo["Name"], err)
 		}
-		hashVersionUpgraded := false
-		// commitNode commits the work on this node. After an upgrade it
-		// first writes the current version and basis encoding: every leaf
-		// was marked dirty, and a leaf stops being dirty only when its hash
-		// is computed again, so no leaf of the older algorithm or of another
-		// basis encoding is left.
+		basisChanged := false
+		// commitNode commits the work on this node. After a change of the
+		// basis encoding it first writes the new basis: every leaf was
+		// marked dirty, and a leaf stops being dirty only when its hash is
+		// computed again, so no leaf of another basis encoding is left.
 		commitNode := func() error {
-			if hashVersionUpgraded {
+			if basisChanged {
 				if err := queries.UpdateHashVersion(m.Ctx, tx, m.Schema, m.Table, queries.CurrentHashVersion, m.hashBasis); err != nil {
 					return fmt.Errorf("error updating hash version on node %s: %w", nodeInfo["Name"], err)
 				}
@@ -2011,19 +2012,14 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			}
 			return nil
 		}
-		if hashVersion < queries.CurrentHashVersion || hashEncoding != m.hashBasis {
+		if hashEncoding != m.hashBasis {
 			marked, err := queries.MarkAllLeavesDirty(m.Ctx, tx, mtreeTableName)
 			if err != nil {
-				return fmt.Errorf("error marking all leaves dirty for hash upgrade on node %s: %w", nodeInfo["Name"], err)
+				return fmt.Errorf("error marking all leaves dirty for a new basis encoding on node %s: %w", nodeInfo["Name"], err)
 			}
-			if hashVersion < queries.CurrentHashVersion {
-				fmt.Printf("Hash algorithm upgraded (v%d -> v%d): marked %d blocks for recomputation on %s\n",
-					hashVersion, queries.CurrentHashVersion, marked, nodeInfo["Name"])
-			} else {
-				fmt.Printf("Basis encoding of the hashes changed (%q -> %q): marked %d blocks for recomputation on %s\n",
-					hashEncoding, m.hashBasis, marked, nodeInfo["Name"])
-			}
-			hashVersionUpgraded = true
+			fmt.Printf("Basis encoding of the hashes changed (%q -> %q): marked %d blocks for recomputation on %s\n",
+				hashEncoding, m.hashBasis, marked, nodeInfo["Name"])
+			basisChanged = true
 		}
 
 		blocksToUpdate, err := queries.GetDirtyAndNewBlocks(m.Ctx, tx, mtreeTableName, m.SimplePrimaryKey, m.Key)
@@ -2032,8 +2028,8 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 
 		if len(blocksToUpdate) == 0 {
-			// After an upgrade this means the tree has no leaves; the
-			// version is still updated.
+			// After a change of the basis encoding this means the tree
+			// has no leaves; the basis is still written.
 			fmt.Printf("No updates needed for %s\n", nodeInfo["Name"])
 			if err := commitNode(); err != nil {
 				return err
@@ -2659,7 +2655,7 @@ func (m *MerkleTreeTask) refreshStaleLeaves(pool *pgxpool.Pool, nodeName any, po
 
 	// This rewrites some leaves and keeps the version, so the tree must
 	// already have the current version.
-	if err := m.checkHashVersion(tx, nodeName, false /* allowOlder */); err != nil {
+	if err := m.checkHashVersion(tx, nodeName, false /* allowOtherBasis */); err != nil {
 		return err
 	}
 	if err := queries.MarkLeavesDirtyByPositions(m.Ctx, tx, mtreeTableName, positions); err != nil {
@@ -3118,11 +3114,10 @@ func (m *MerkleTreeTask) createMtreeObjects(tx pgx.Tx, totalRows int64, numBlock
 		return fmt.Errorf("failed to create metadata table: %w", err)
 	}
 
-	// A metadata table made by an older ACE lacks the hash version and
-	// basis encoding columns that the metadata row needs.
-	err = queries.EnsureHashVersionColumn(m.Ctx, tx)
+	// ACE does not upgrade a metadata table of an earlier release.
+	err = queries.CheckMetadataTable(m.Ctx, tx)
 	if err != nil {
-		return fmt.Errorf("failed to migrate metadata table: %w", err)
+		return fmt.Errorf("failed to check metadata table: %w", err)
 	}
 
 	err = queries.UpdateMetadata(m.Ctx, tx, m.Schema, m.Table, totalRows, m.BlockSize, numBlocks, !m.SimplePrimaryKey, queries.CurrentHashVersion, m.hashBasis)

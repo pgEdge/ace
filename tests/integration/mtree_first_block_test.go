@@ -20,7 +20,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/stretchr/testify/require"
 )
@@ -138,63 +137,6 @@ func TestMerkleTreeRowsBelowReferenceMin(t *testing.T) {
 				"rows on n2 below the smallest key of the reference were not compared")
 		})
 	}
-}
-
-// TestMerkleTreeFirstLeafHashUpgrade checks a tree built by an older version,
-// where the first leaf hash still used the lower bound. The test makes such a
-// tree by hand: it sets an older hash version and gives the first leaf the
-// same stale hash on both nodes, so that leaf matches and hides n2's rows
-// below the reference's smallest key. The next update must compute the leaf
-// hashes again, and the diff must then find these rows.
-func TestMerkleTreeFirstLeafHashUpgrade(t *testing.T) {
-	ctx := context.Background()
-	env := newSpockEnv()
-	shape := firstBlockKeyShapes[0]
-	tableName := "mtree_first_leaf_upgrade"
-	qualified, safe := newUnreplicatedTable(t, env, tableName, shape.ddl)
-
-	insertIDRange(t, env.N1Pool, safe, shape.ins, 101, 2200)
-	insertIDRange(t, env.N2Pool, safe, shape.ins, 1, 2000)
-	analyzeTable(t, env, safe)
-
-	mtreeTask := env.newMerkleTreeTask(t, qualified, []string{env.ServiceN1, env.ServiceN2})
-	require.NoError(t, mtreeTask.RunChecks(false))
-	require.NoError(t, mtreeTask.MtreeInit())
-	t.Cleanup(func() {
-		if err := mtreeTask.MtreeTeardown(); err != nil {
-			t.Errorf("MtreeTeardown cleanup: %v", err)
-		}
-	})
-	require.NoError(t, mtreeTask.BuildMtree())
-
-	aceSchema := config.Cfg.MTree.Schema
-	mtreeTable := pgx.Identifier{aceSchema, fmt.Sprintf("ace_mtree_%s_%s", testSchema, tableName)}.Sanitize()
-	metadataTable := pgx.Identifier{aceSchema, "ace_mtree_metadata"}.Sanitize()
-
-	for _, pool := range env.pools() {
-		_, err := pool.Exec(ctx, "UPDATE "+metadataTable+ // nosemgrep
-			" SET hash_version = $1 WHERE schema_name = $2 AND table_name = $3",
-			queries.CurrentHashVersion-1, testSchema, tableName)
-		require.NoError(t, err)
-		_, err = pool.Exec(ctx, "UPDATE "+mtreeTable+ // nosemgrep
-			" SET leaf_hash = '\\x00'::bytea, node_hash = '\\x00'::bytea WHERE node_level = 0 AND node_position = 0")
-		require.NoError(t, err)
-	}
-
-	require.NoError(t, mtreeTask.DiffMtree())
-
-	for _, pool := range env.pools() {
-		var version int
-		require.NoError(t, pool.QueryRow(ctx, "SELECT hash_version FROM "+metadataTable+ // nosemgrep
-			" WHERE schema_name = $1 AND table_name = $2", testSchema, tableName).Scan(&version))
-		require.Equal(t, queries.CurrentHashVersion, version, "hash version after update")
-	}
-
-	nodeDiffs, ok := diffPairs(t, mtreeTask)[env.pairKey()]
-	require.True(t, ok, "no diff for pair %s; result: %+v",
-		env.pairKey(), diffPairs(t, mtreeTask))
-	require.Equal(t, idRange(2001, 2200), extractDiffIDs(nodeDiffs.Rows[env.ServiceN1]))
-	require.Equal(t, idRange(1, 100), extractDiffIDs(nodeDiffs.Rows[env.ServiceN2]))
 }
 
 // TestMerkleTreeSplitFirstBlockBelowMin checks the update path. After the

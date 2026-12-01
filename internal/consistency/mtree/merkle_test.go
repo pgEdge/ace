@@ -49,11 +49,9 @@ func TestMtreeDiffRejectsNegativeMaxDiffRows(t *testing.T) {
 	}
 }
 
-// TestHashVersionError checks which stored hash versions a writer of leaf
-// hashes accepts. A newer version is always refused: this build must not
-// recompute leaves of a tree that a newer ACE wrote. An older version is
-// accepted only by mtree update, which recomputes every leaf and the version
-// in one transaction; any other writer would mix two algorithms in one tree.
+// TestHashVersionError checks which stored hash versions ACE accepts: only
+// its own. A newer version was written by a newer ACE, and an older one by an
+// earlier release, which ACE does not upgrade. Both errors ask for a rebuild.
 func TestHashVersionError(t *testing.T) {
 	m := &MerkleTreeTask{}
 	m.Schema = "public"
@@ -61,32 +59,29 @@ func TestHashVersionError(t *testing.T) {
 	cur := queries.CurrentHashVersion
 
 	tests := []struct {
-		version    int
-		allowOlder bool
-		wantErr    []string // nil: no error
+		version int
+		wantErr []string // nil: no error
 	}{
-		{cur, false, nil},
-		{cur, true, nil},
-		{cur - 1, true, nil},
-		{cur - 1, false, []string{"public.t", "n1", fmt.Sprintf("hash version %d, older", cur-1), "mtree update"}},
-		{cur + 1, true, []string{"public.t", "n1", fmt.Sprintf("hash version %d,", cur+1), "mtree build"}},
-		{cur + 1, false, []string{"public.t", "n1", fmt.Sprintf("hash version %d,", cur+1), "mtree build"}},
+		{cur, nil},
+		{cur - 1, []string{"public.t", "n1", fmt.Sprintf("hash version %d,", cur-1), "earlier release", "mtree build"}},
+		{1, []string{"public.t", "n1", "hash version 1,", "earlier release", "mtree build"}},
+		{cur + 1, []string{"public.t", "n1", fmt.Sprintf("hash version %d,", cur+1), "mtree build"}},
 	}
 	for _, tt := range tests {
-		err := m.hashVersionError(tt.version, "n1", tt.allowOlder)
+		err := m.hashVersionError(tt.version, "n1")
 		if tt.wantErr == nil {
 			if err != nil {
-				t.Errorf("hashVersionError(%d, allowOlder=%v) = %v, want nil", tt.version, tt.allowOlder, err)
+				t.Errorf("hashVersionError(%d) = %v, want nil", tt.version, err)
 			}
 			continue
 		}
 		if err == nil {
-			t.Errorf("hashVersionError(%d, allowOlder=%v) = nil, want an error", tt.version, tt.allowOlder)
+			t.Errorf("hashVersionError(%d) = nil, want an error", tt.version)
 			continue
 		}
 		for _, want := range tt.wantErr {
 			if !strings.Contains(err.Error(), want) {
-				t.Errorf("hashVersionError(%d, allowOlder=%v) = %q, want it to mention %q", tt.version, tt.allowOlder, err, want)
+				t.Errorf("hashVersionError(%d) = %q, want it to mention %q", tt.version, err, want)
 			}
 		}
 	}
