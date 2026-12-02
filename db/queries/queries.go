@@ -1014,6 +1014,21 @@ func CheckSchemaExists(ctx context.Context, db DBQuerier, schema string) (bool, 
 	return exists, nil
 }
 
+// CheckTableExists reports whether a relation with the name schema.table
+// exists.
+func CheckTableExists(ctx context.Context, db DBQuerier, schema, table string) (bool, error) {
+	sql, err := RenderSQL(SQLTemplates.CheckTableExists, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to render CheckTableExists SQL: %w", err)
+	}
+
+	var exists bool
+	if err := db.QueryRow(ctx, sql, schema, table).Scan(&exists); err != nil {
+		return false, fmt.Errorf("query to check if table '%s.%s' exists failed: %w", schema, table, err)
+	}
+	return exists, nil
+}
+
 // getRelationsInSchema lists the relations of schema whose relkind is one
 // of relkinds, sorted by name. kind names them in errors.
 func getRelationsInSchema(ctx context.Context, db DBQuerier, schema, kind string, relkinds []string) ([]string, error) {
@@ -2485,30 +2500,123 @@ func CurrentWalInsertLSN(ctx context.Context, db DBQuerier) (string, error) {
 	return lsn, nil
 }
 
-func UpdateMtreeCounters(ctx context.Context, db DBQuerier, mtreeTable string, isComposite bool, compositeTypeName string, pkeyType string, inserts, deletes, updates []string) error {
+// Operations of an MtreeKeyChange.
+const (
+	MtreeOpInsert = "insert"
+	MtreeOpUpdate = "update"
+	MtreeOpDelete = "delete"
+)
+
+// MtreeKeyChange is a change of one row for the counters of the tree. Key
+// holds the text of each key column, the output of its type, in the order of
+// the primary key.
+type MtreeKeyChange struct {
+	Op  string
+	Key []string
+}
+
+// UpdateMtreeCounters marks dirty the leaves of mtreeTable that hold the keys
+// of changes and adds the inserts and deletes to the counters of the leaves.
+// castTypes holds the cast type of each key column, in the order of the
+// primary key. keyType is the composite key type of the tree; a simple key
+// does not use it.
+//
+// The client does not read or build key values. The operations are one text[]
+// parameter, and the texts of each key column are one more text[] parameter.
+// The server casts each text to the cast type of its column and builds the
+// key from the columns. So the text of the statement depends only on the
+// tree and the number of key columns, and the server keeps one prepared
+// statement for it, whatever the number of changes.
+//
+// A type with its own cast from text gets this cast, not its input function.
+// For the key types of PostgreSQL both read the output of the type in the
+// same way. A user type whose cast from text reads its output in another way
+// gives another key.
+func UpdateMtreeCounters(ctx context.Context, db DBQuerier, mtreeTable string, keyType string, castTypes []string, changes []MtreeKeyChange) error {
+	n := len(castTypes)
+	if n == 0 {
+		return fmt.Errorf("update counters of %s: no key columns", mtreeTable)
+	}
+	if n > 1 && keyType == "" {
+		return fmt.Errorf("update counters of %s: no key type for a composite key", mtreeTable)
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	args, err := counterArgs(changes, n)
+	if err != nil {
+		return fmt.Errorf("update counters of %s: %w", mtreeTable, err)
+	}
+
+	keyValue, keyColumns, arrays := counterKeySQL(castTypes, keyType)
 	sql, err := RenderSQL(SQLTemplates.UpdateMtreeCounters, struct {
-		MtreeTable        string
-		IsComposite       bool
-		CompositeTypeName string
-		PkeyType          string
+		MtreeTable string
+		KeyValue   string
+		KeyColumns string
+		Arrays     string
 	}{
-		MtreeTable:        mtreeTable,
-		IsComposite:       isComposite,
-		CompositeTypeName: compositeTypeName,
-		PkeyType:          pkeyType,
+		MtreeTable: mtreeTable,
+		KeyValue:   keyValue,
+		KeyColumns: keyColumns,
+		Arrays:     arrays,
 	})
 	if err != nil {
 		return err
 	}
-
-	args := pgx.NamedArgs{
-		"inserts": inserts,
-		"deletes": deletes,
-		"updates": updates,
-	}
-
-	_, err = db.Exec(ctx, sql, args)
+	// The statement has only the names of the tree, of its key type and of
+	// the cast types, quoted by the caller; the operations and the key texts
+	// are parameters.
+	_, err = db.Exec(ctx, sql, args...) // nosemgrep
 	return err
+}
+
+// counterKeySQL returns the parts of the counters update for a key with the
+// cast types castTypes: the expression of the key of the tree, the names of
+// the key columns, and the text[] parameters of the operations and of each
+// key column.
+func counterKeySQL(castTypes []string, keyType string) (keyValue, keyColumns, arrays string) {
+	names := make([]string, len(castTypes))
+	values := make([]string, len(castTypes))
+	params := []string{"$1::text[]"}
+	for i, typ := range castTypes {
+		names[i] = fmt.Sprintf("k%d", i+1)
+		values[i] = fmt.Sprintf("k.%s::%s", names[i], typ)
+		params = append(params, fmt.Sprintf("$%d::text[]", i+2))
+	}
+	keyValue = values[0]
+	if len(values) > 1 {
+		keyValue = "ROW(" + strings.Join(values, ", ") + ")::" + keyType
+	}
+	return keyValue, strings.Join(names, ", "), strings.Join(params, ", ")
+}
+
+// counterArgs returns the parameters of the counters update for changes with
+// n key columns: the operations, then the texts of each key column.
+func counterArgs(changes []MtreeKeyChange, n int) ([]any, error) {
+	ops := make([]string, len(changes))
+	keys := make([][]string, n)
+	for i := range keys {
+		keys[i] = make([]string, len(changes))
+	}
+	for j, ch := range changes {
+		switch ch.Op {
+		case MtreeOpInsert, MtreeOpUpdate, MtreeOpDelete:
+		default:
+			return nil, fmt.Errorf("unknown operation %q", ch.Op)
+		}
+		if len(ch.Key) != n {
+			return nil, fmt.Errorf("a key has %d values for %d key columns", len(ch.Key), n)
+		}
+		ops[j] = ch.Op
+		for i, text := range ch.Key {
+			keys[i][j] = text
+		}
+	}
+	args := []any{ops}
+	for _, k := range keys {
+		args = append(args, k)
+	}
+	return args, nil
 }
 
 func CreateSchema(ctx context.Context, db DBQuerier, schemaName string) error {

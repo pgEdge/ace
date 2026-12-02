@@ -605,7 +605,7 @@ func testMerkleTreeContinuousCDC(t *testing.T, env *testEnv, tableName string) {
 	go func() {
 		defer wg.Done()
 		nodeInfo := env.ClusterNodes[0]
-		cdc.ListenForChanges(ctx, nodeInfo)
+		assert.NoError(t, cdc.ListenForChanges(ctx, nodeInfo))
 	}()
 
 	time.Sleep(3 * time.Second)
@@ -773,7 +773,7 @@ func testMerkleTreeDiffWhileListenActive(t *testing.T, env *testEnv, tableName s
 	go func() {
 		defer wg.Done()
 		nodeInfo := env.ClusterNodes[0]
-		cdc.ListenForChanges(ctx, nodeInfo)
+		assert.NoError(t, cdc.ListenForChanges(ctx, nodeInfo))
 	}()
 
 	time.Sleep(3 * time.Second) // let the listener attach to the slot

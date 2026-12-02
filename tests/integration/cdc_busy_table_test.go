@@ -25,6 +25,7 @@ import (
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/infra/cdc"
 	"github.com/pgedge/ace/pkg/config"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -295,7 +296,7 @@ func TestCDCSLotInUseError(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		cdc.ListenForChanges(listenCtx, nodeInfo)
+		assert.NoError(t, cdc.ListenForChanges(listenCtx, nodeInfo))
 	}()
 
 	waitForSlotActive(t, ctx, pgCluster.Node1Pool, config.Cfg.MTree.CDC.SlotName)

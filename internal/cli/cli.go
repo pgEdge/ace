@@ -1196,22 +1196,43 @@ func MtreeListenCLI(cmd *cli.Command) error {
 		cancel()
 	}()
 
-	var wg sync.WaitGroup
-	clusterNodes := task.GetClusterNodes()
-	wg.Add(len(clusterNodes))
-
-	for _, nodeInfo := range clusterNodes {
-		go func(ni map[string]any) {
-			defer wg.Done()
-			cdc.ListenForChanges(appCtx, ni)
-		}(nodeInfo)
-	}
-
 	logger.Info("CDC listeners started. Press Ctrl+C to stop.")
-	wg.Wait()
+	if err := listenAll(appCtx, task.GetClusterNodes(), cdc.ListenForChanges); err != nil {
+		return fmt.Errorf("mtree listen stopped: %w", err)
+	}
 	logger.Info("All CDC listeners stopped.")
 
 	return nil
+}
+
+// listenAll runs listen for each node until ctx is cancelled. When the
+// listener of a node stops with an error, listenAll cancels the listeners of
+// the other nodes, waits for them, and returns the errors. The replication
+// slot of each node keeps its position, so a new run continues from it.
+func listenAll(ctx context.Context, nodes []map[string]any, listen func(context.Context, map[string]any) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	for _, nodeInfo := range nodes {
+		wg.Add(1)
+		go func(ni map[string]any) {
+			defer wg.Done()
+			if err := listen(ctx, ni); err != nil {
+				logger.Error("CDC listener on node %v stopped: %v; stopping the listeners of the other nodes", ni["Name"], err)
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("node %v: %w", ni["Name"], err))
+				mu.Unlock()
+				cancel()
+			}
+		}(nodeInfo)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func MtreeTeardownCLI(cmd *cli.Command) error {
