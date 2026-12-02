@@ -112,7 +112,10 @@ if [ "$profile" = changed ]; then
 	esac
 	monetary=C
 	for lang in de_DE en_US; do
-		if [ -n "$codeset" ] && locale -a 2>/dev/null | grep -qix "$lang.$codeset"; then
+		# grep reads all its input (no -q): with pipefail, an early exit of
+		# grep could stop locale with SIGPIPE, and the locale would be
+		# taken as missing.
+		if [ -n "$codeset" ] && locale -a 2>/dev/null | grep -ix "$lang.$codeset" >/dev/null; then
 			monetary=$lang.$codeset
 			break
 		fi
