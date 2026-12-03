@@ -19,10 +19,26 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// duplicateSchema is SQLSTATE 42P06: CREATE SCHEMA found the schema made by
+// another session.
+const duplicateSchema = "42P06"
+
+// uniqueViolation is SQLSTATE 23505. On the index schemaNameIndex it means
+// that CREATE SCHEMA waited for another session that made the schema and
+// committed.
+const (
+	uniqueViolation = "23505"
+	schemaNameIndex = "pg_namespace_nspname_index"
+)
+
 // ErrMtreeNotFound reports that no Merkle tree exists for the target table.
 // Callers detect it with errors.Is to surface the message without extra
 // wrapping.
 var ErrMtreeNotFound = errors.New("no merkle tree found")
+
+// ErrAlreadyInitialised reports that mtree init already ran on a node: the
+// schema of ACE exists there with its mark.
+var ErrAlreadyInitialised = errors.New("mtree init already ran on this node")
 
 // ErrForeignSchema reports that the schema named by mtree.schema exists on a
 // node, but mtree init did not create it, so ACE does not use it.
