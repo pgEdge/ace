@@ -858,39 +858,41 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 // the drop hit a schema that was not checked.
 func (m *MerkleTreeTask) teardownOneNode(nodeInfo map[string]any) error {
 	nodeName := nodeInfo["Name"]
-	// After the check of other commands, teardown uses the pool of that
-	// check, so the drop goes to the server that was checked, also if the
-	// cluster information changed in the meantime. A node that the check
-	// did not see is not changed.
-	var pool *pgxpool.Pool
-	var err error
+	// After the check of other commands, teardown works on the connection
+	// of that check: the drop goes to the server that was checked, also if
+	// the cluster information changed in the meantime, and it needs no
+	// other connection. A node that the check did not see is not changed.
+	var db queries.DBQuerier
 	if m.held != nil {
-		if pool, err = m.heldPool(fmt.Sprint(nodeName)); err != nil {
+		conn, err := m.heldConn(fmt.Sprint(nodeName))
+		if err != nil {
 			return fmt.Errorf("teardown did not check node %s for other mtree commands: %w", nodeName, err)
 		}
+		db = conn
 	} else {
-		pool, err = auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
 		if err != nil {
 			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeName, err)
 		}
 		defer pool.Close()
+		db = pool
 	}
 
-	exists, err := m.checkAceSchema(pool, nodeName)
+	exists, err := m.checkAceSchema(db, nodeName)
 	if err != nil {
 		return err
 	}
-	publications, slots, err := m.cdcNames(pool, nodeName, exists)
+	publications, slots, err := m.cdcNames(db, nodeName, exists)
 	if err != nil {
 		return err
 	}
-	if err := m.dropCDC(pool, nodeName, publications, slots); err != nil {
+	if err := m.dropCDC(db, nodeName, publications, slots); err != nil {
 		return err
 	}
 	if !exists {
 		return nil
 	}
-	if err := queries.DropAceSchema(m.Ctx, pool, m.aceSchema()); err != nil {
+	if err := queries.DropAceSchema(m.Ctx, db, m.aceSchema()); err != nil {
 		return fmt.Errorf("failed to drop schema %s on node %s: %w", m.aceSchema(), nodeName, err)
 	}
 	logger.Info("Schema %s dropped on node: %s", m.aceSchema(), nodeName)
@@ -900,12 +902,12 @@ func (m *MerkleTreeTask) teardownOneNode(nodeInfo map[string]any) error {
 // cdcNames returns the publications and the replication slots of ACE on a
 // node: the ones named in the configuration and, if the schema of ACE
 // exists, the ones recorded in it. Each name comes once.
-func (m *MerkleTreeTask) cdcNames(pool *pgxpool.Pool, nodeName any, schemaExists bool) (publications, slots []string, err error) {
+func (m *MerkleTreeTask) cdcNames(db queries.DBQuerier, nodeName any, schemaExists bool) (publications, slots []string, err error) {
 	cfg := config.Get().MTree.CDC
 	publications = []string{cfg.PublicationName}
 	slots = []string{cfg.SlotName}
 	if schemaExists {
-		recorded, err := queries.ListCDCNames(m.Ctx, pool, m.aceSchema())
+		recorded, err := queries.ListCDCNames(m.Ctx, db, m.aceSchema())
 		if err != nil {
 			return nil, nil, fmt.Errorf("node %s: %w", nodeName, err)
 		}
@@ -919,14 +921,14 @@ func (m *MerkleTreeTask) cdcNames(pool *pgxpool.Pool, nodeName any, schemaExists
 
 // dropCDC drops the publications and the replication slots on a node. A
 // name that does not exist is skipped.
-func (m *MerkleTreeTask) dropCDC(pool *pgxpool.Pool, nodeName any, publications, slots []string) error {
+func (m *MerkleTreeTask) dropCDC(db queries.DBQuerier, nodeName any, publications, slots []string) error {
 	for _, p := range publications {
-		if err := queries.DropPublication(m.Ctx, pool, p); err != nil {
+		if err := queries.DropPublication(m.Ctx, db, p); err != nil {
 			return fmt.Errorf("failed to drop publication %s on node %s: %w", p, nodeName, err)
 		}
 	}
 	for _, s := range slots {
-		if err := queries.DropReplicationSlot(m.Ctx, pool, s); err != nil {
+		if err := queries.DropReplicationSlot(m.Ctx, db, s); err != nil {
 			return fmt.Errorf("failed to drop replication slot %s on node %s: %w", s, nodeName, err)
 		}
 	}
@@ -2060,13 +2062,6 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			timeout = time.Duration(cdcCfg.CDCProcessingTimeout) * time.Second
 		}
 
-		baseCtx := m.Ctx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		ctx, cancel := context.WithTimeout(baseCtx, timeout)
-		defer cancel()
-
 		// Drain each node's CDC stream concurrently. Each UpdateFromCDC targets
 		// a distinct node over its own connection and writes only that node's
 		// CDC metadata, so the calls are independent. Draining sequentially
@@ -2110,6 +2105,15 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			}
 			drainReleases = append(drainReleases, release)
 		}
+
+		// The time budget of the drains starts after the checks of the
+		// claims, so that the checks do not use it up.
+		baseCtx := m.Ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, timeout)
+		defer cancel()
 
 		for i, nodeInfo := range m.ClusterNodes {
 			if skipped[i] != "" {
