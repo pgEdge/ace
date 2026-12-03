@@ -18,6 +18,8 @@ import (
 	"github.com/pgedge/ace/db/queries"
 )
 
+// TestClaimText checks that a claim and its text convert both ways, and
+// that a text of another form is not a claim.
 func TestClaimText(t *testing.T) {
 	for _, tc := range []struct {
 		c    Claim
@@ -44,6 +46,8 @@ func TestClaimText(t *testing.T) {
 	}
 }
 
+// TestSameTable checks that two claims on one table conflict when at least
+// one of them can change it.
 func TestSameTable(t *testing.T) {
 	w := Claim{OID: 5}
 	r := Claim{OID: 5, Read: true}
@@ -65,6 +69,8 @@ func TestSameTable(t *testing.T) {
 	}
 }
 
+// TestSession checks the application_name of a claim: its length, how it
+// reads back, the holder that it describes, and names of another form.
 func TestSession(t *testing.T) {
 	tag := NewTag()
 	if tag == NewTag() || len(tag) != 24 {

@@ -187,6 +187,7 @@ func toConnectionString(node map[string]any, dbName string) string {
 	return connStr
 }
 
+// GetClusterNodeConnection opens a pool to node with the options opts.
 func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts ConnectionOptions) (*pgxpool.Pool, error) {
 	connStr := toConnectionString(node, opts.DBName)
 	config, err := pgxpool.ParseConfig(connStr)
@@ -203,6 +204,8 @@ func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts Con
 	return pool, nil
 }
 
+// GetSizedClusterNodeConnection opens a pool to node with the options
+// opts and no context of a request.
 func GetSizedClusterNodeConnection(node map[string]any, opts ConnectionOptions) (*pgxpool.Pool, error) {
 	connStr := toConnectionString(node, opts.DBName)
 	config, err := pgxpool.ParseConfig(connStr)
