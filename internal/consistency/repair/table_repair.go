@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
+	"github.com/pgedge/ace/internal/consistency/claim"
 	planner "github.com/pgedge/ace/internal/consistency/repair/plan"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
@@ -84,6 +85,14 @@ type TableRepairTask struct {
 	TaskStorePath string
 
 	Pools map[string]*pgxpool.Pool
+
+	// conns holds, by node name, the connection to the node that the repair
+	// takes when it prepares and keeps until it ends. All the work of the
+	// repair on the node goes through it, and it shows the claim of the
+	// repair on the table of the node.
+	conns map[string]*pgxpool.Conn
+	// claimTag is the tag of the claims of this run.
+	claimTag string
 
 	// diff is the diff result that the repair works on.
 	diff   *diffInput
@@ -147,6 +156,18 @@ func NewTableRepairTask() *TableRepairTask {
 }
 
 func (t *TableRepairTask) closePools() {
+	for name, conn := range t.conns {
+		// The server can show a closed session for a short time, so the
+		// claim is cleared first: a repair that comes next does not find
+		// it. A claim that cannot be cleared ends with its session.
+		ctx, cancel := context.WithTimeout(context.Background(), claimClearTimeout)
+		if err := claim.Clear(ctx, conn); err != nil {
+			logger.Debug("table-repair: clearing the claim on node %s: %v", name, err)
+		}
+		cancel()
+		conn.Release()
+		delete(t.conns, name)
+	}
 	for name, pool := range t.Pools {
 		if pool != nil {
 			pool.Close()
@@ -155,8 +176,50 @@ func (t *TableRepairTask) closePools() {
 	}
 }
 
+// Close closes the connections of the task, and so ends its claims on the
+// table. A run closes them when it ends; a task that is prepared but does
+// not run must be closed.
+func (t *TableRepairTask) Close() {
+	t.closePools()
+}
+
+// dbOf returns the connection to nodeName that the repair holds, or the pool
+// of the node before the repair takes its connection, or nil.
+func (t *TableRepairTask) dbOf(nodeName string) queries.DBQuerier {
+	if conn := t.conns[nodeName]; conn != nil {
+		return conn
+	}
+	if pool := t.Pools[nodeName]; pool != nil {
+		return pool
+	}
+	return nil
+}
+
+// connOf returns the connection to nodeName that the repair holds.
+func (t *TableRepairTask) connOf(nodeName string) (*pgxpool.Conn, error) {
+	conn := t.conns[nodeName]
+	if conn == nil {
+		return nil, fmt.Errorf("no connection to node %s: it is not a node of this repair", nodeName)
+	}
+	return conn, nil
+}
+
+// repairCommand is the command of table-repair in the application_name of
+// its sessions.
+const repairCommand = "table-repair"
+
+// claimClearTimeout bounds the clearing of the claim on one node. It runs
+// also after the context of the task is cancelled.
+const claimClearTimeout = 5 * time.Second
+
+// connOpts returns the options of the pools of the repair. Every session of
+// the repair shows its command and the tag of the run, so that it is seen
+// as a repair before it shows its claim.
 func (t *TableRepairTask) connOpts() auth.ConnectionOptions {
-	return auth.ConnectionOptions{}
+	if t.claimTag == "" {
+		t.claimTag = claim.NewTag()
+	}
+	return auth.ConnectionOptions{ApplicationName: claim.Name(repairCommand, claim.Claim{}, t.claimTag)}
 }
 
 // setRole makes the client role of the task the role of tx until tx ends.
@@ -190,11 +253,11 @@ func (t *TableRepairTask) isSpockAvailable(nodeName string) (bool, error) {
 		t.spockPerNode = make(map[string]bool)
 	}
 	if _, checked := t.spockPerNode[nodeName]; !checked {
-		pool := t.Pools[nodeName]
-		if pool == nil {
-			return false, fmt.Errorf("no connection pool for node %s", nodeName)
+		db := t.dbOf(nodeName)
+		if db == nil {
+			return false, fmt.Errorf("no connection to node %s", nodeName)
 		}
-		spockInstalled, err := queries.CheckSpockInstalled(t.Ctx, pool)
+		spockInstalled, err := queries.CheckSpockInstalled(t.Ctx, db)
 		if err != nil {
 			return false, fmt.Errorf("failed to detect spock extension on %s: %w", nodeName, err)
 		}
@@ -455,17 +518,14 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 	for _, nodeInfo := range t.ClusterNodes {
 		nodeName, _ := nodeInfo["Name"].(string)
 		if nodeName == t.SourceOfTruth || involvedNodeNames[nodeName] {
-			connPool, err := auth.GetClusterNodeConnection(t.Ctx, nodeInfo, t.connOpts())
+			// A repair changes data: every node of the repair must be
+			// ready before it starts.
+			conn, err := t.takeConn(nodeName, nodeInfo)
 			if err != nil {
-				logger.Warn("Failed to connect to node %s: %v. Will attempt to proceed if it's not critical or SoT.", nodeName, err)
-				if nodeName == t.SourceOfTruth {
-					return fmt.Errorf("failed to connect to source_of_truth node %s: %w", nodeName, err)
-				}
-				continue
+				return err
 			}
-			t.Pools[nodeName] = connPool
 
-			tree, err := queries.GetRelationTree(t.Ctx, connPool, t.Schema, t.Table)
+			tree, err := queries.GetRelationTree(t.Ctx, conn, t.Schema, t.Table)
 			if err != nil {
 				return fmt.Errorf("failed to read inheritance tree for %s.%s on node %s: %w", t.Schema, t.Table, nodeName, err)
 			}
@@ -475,7 +535,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 			if reason := tree.UnsupportedReason(); reason != "" {
 				hint := ""
 				if tree.Root.RelKind == "v" || tree.Root.RelKind == "m" {
-					hint, err = queries.HotTableHint(t.Ctx, connPool, t.Schema, t.Table)
+					hint, err = queries.HotTableHint(t.Ctx, conn, t.Schema, t.Table)
 					if err != nil {
 						return fmt.Errorf("failed to look up the hot table for view %s.%s on node %s: %w", t.Schema, t.Table, nodeName, err)
 					}
@@ -483,17 +543,17 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 				return fmt.Errorf("'%s.%s' %s (node %s).%s", t.Schema, t.Table, reason, nodeName, hint)
 			}
 
-			cols, colTypes, err := queries.GetColumns(t.Ctx, connPool, t.Schema, t.Table)
+			cols, colTypes, err := queries.GetColumns(t.Ctx, conn, t.Schema, t.Table)
 			if err != nil {
 				return fmt.Errorf("failed to get columns for %s.%s on node %s: %w", t.Schema, t.Table, nodeName, err)
 			}
 			t.Cols = cols
-			castTypes, err := queries.GetCastTypes(t.Ctx, connPool, t.Schema, t.Table)
+			castTypes, err := queries.GetCastTypes(t.Ctx, conn, t.Schema, t.Table)
 			if err != nil {
 				return fmt.Errorf("failed to get cast types for %s.%s on node %s: %w", t.Schema, t.Table, nodeName, err)
 			}
 
-			pKey, err := queries.GetPrimaryKey(t.Ctx, connPool, t.Schema, t.Table)
+			pKey, err := queries.GetPrimaryKey(t.Ctx, conn, t.Schema, t.Table)
 			if err != nil {
 				return fmt.Errorf("failed to get primary key for %s.%s on node %s: %w", t.Schema, t.Table, nodeName, err)
 			}
@@ -535,7 +595,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 			if dbUser == "" {
 				dbUser = t.Database.DBUser
 			}
-			privs, err := queries.CheckUserPrivileges(t.Ctx, connPool, dbUser, t.Schema, t.Table)
+			privs, err := queries.CheckUserPrivileges(t.Ctx, conn, dbUser, t.Schema, t.Table)
 			if err != nil {
 				return fmt.Errorf("failed to check user privileges on node %s: %w", nodeName, err)
 			}
@@ -568,18 +628,101 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 	if len(involvedNodeNames) == 0 {
 		return fmt.Errorf("failed to connect to any relevant node to verify schema or permissions")
 	}
+	for _, nodeName := range slices.Sorted(maps.Keys(involvedNodeNames)) {
+		if t.conns[nodeName] == nil {
+			return fmt.Errorf("node %s of the diff is not a node of this repair: it is not an active node of cluster %s or not in the list of nodes",
+				nodeName, t.ClusterName)
+		}
+	}
 	// The diff found the rows by its key, so the entries name rows only if
 	// the table still has this key.
 	if !slices.Equal(t.Key, t.diff.key) {
 		return fmt.Errorf("diff result %s was made with the primary key (%s), but %s has the primary key (%s)",
 			t.DiffFilePath, strings.Join(t.diff.key, ", "), t.QualifiedTableName, strings.Join(t.Key, ", "))
 	}
-	if t.SourceOfTruth != "" && t.Pools[t.SourceOfTruth] == nil {
+	if t.SourceOfTruth != "" && t.conns[t.SourceOfTruth] == nil {
 		return fmt.Errorf("failed to establish a connection to the source_of_truth node: %s", t.SourceOfTruth)
+	}
+
+	// A dry run changes nothing, so it runs next to a repair of the table.
+	if !t.DryRun {
+		if err := t.claimTable(); err != nil {
+			return err
+		}
 	}
 
 	logger.Debug("Table repair task validated and prepared successfully.")
 	success = true
+	return nil
+}
+
+// takeConn takes the connection to nodeName that the repair keeps until it
+// ends. It uses the pool of the node if the repair already has one.
+func (t *TableRepairTask) takeConn(nodeName string, nodeInfo map[string]any) (*pgxpool.Conn, error) {
+	pool := t.Pools[nodeName]
+	if pool == nil {
+		var err error
+		pool, err = auth.GetClusterNodeConnection(t.Ctx, nodeInfo, t.connOpts())
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to node %s: %w", nodeName, err)
+		}
+		t.Pools[nodeName] = pool
+	}
+	conn, err := pool.Acquire(t.Ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to node %s: %w", nodeName, err)
+	}
+	if t.conns == nil {
+		t.conns = make(map[string]*pgxpool.Conn)
+	}
+	t.conns[nodeName] = conn
+	return conn, nil
+}
+
+// readsOnlySourceOfTruth reports whether the repair only reads its source of
+// truth: it changes the other nodes from it, and no repair plan, fix-nulls or
+// bidirectional mode changes rows on it.
+func (t *TableRepairTask) readsOnlySourceOfTruth() bool {
+	return t.SourceOfTruth != "" && t.RepairPlan == nil && strings.TrimSpace(t.RepairPlanPath) == "" &&
+		!t.FixNulls && !t.Bidirectional
+}
+
+// claimTable takes the table on every node of the repair. On each node it
+// shows its claim in the session of the node and then looks for another
+// repair whose claim is in the way. Two repairs that start at the same time
+// both show their claims before they look, so at least one of them sees the
+// other. The claim reads the table on a source of truth that the repair
+// only reads, so several repairs can read it at the same time, and writes it
+// on the other nodes. A node where another repair is in the way stops the
+// repair with an error that names it; the claims shown before it end when
+// the connections close.
+func (t *TableRepairTask) claimTable() error {
+	for _, nodeName := range slices.Sorted(maps.Keys(t.conns)) {
+		conn := t.conns[nodeName]
+		if err := claim.KeepSession(t.Ctx, conn); err != nil {
+			return fmt.Errorf("node %s: %w", nodeName, err)
+		}
+		oid, found, err := queries.TableOID(t.Ctx, conn, t.Schema, t.Table)
+		if err != nil {
+			return fmt.Errorf("node %s: %w", nodeName, err)
+		}
+		if !found {
+			return fmt.Errorf("table %s not found on node %s", t.QualifiedTableName, nodeName)
+		}
+		c := claim.Claim{OID: oid, Read: nodeName == t.SourceOfTruth && t.readsOnlySourceOfTruth()}
+		if err := claim.Set(t.Ctx, conn, repairCommand, c, t.claimTag); err != nil {
+			return fmt.Errorf("node %s: %w", nodeName, err)
+		}
+		others, err := claim.Others(t.Ctx, conn, repairCommand, t.claimTag)
+		if err != nil {
+			return fmt.Errorf("node %s: %w", nodeName, err)
+		}
+		for _, o := range others {
+			if o.Valid && c.SameTable(o.Claim) {
+				return &utils.TableBusyError{Node: nodeName, Table: t.QualifiedTableName, Holder: o.Holder()}
+			}
+		}
+	}
 	return nil
 }
 
@@ -874,7 +1017,7 @@ func (t *TableRepairTask) runFixNulls(startTime time.Time) error {
 		if len(updates) == 0 {
 			continue
 		}
-		if err := t.ensurePool(nodeName); err != nil {
+		if _, err := t.connOf(nodeName); err != nil {
 			return t.finishRepair(startTime, totalOps, []string{err.Error()})
 		}
 		colTypes, err := t.castTypesOf(nodeName)
@@ -1134,7 +1277,7 @@ func (t *TableRepairTask) newComparer(p *diffPair) *comparer {
 	node := ""
 	var types map[string]string
 	for _, n := range []string{p.node1, p.node2} {
-		if t.compareValues == nil && t.Pools[n] == nil {
+		if t.compareValues == nil && t.conns[n] == nil {
 			continue
 		}
 		if nt, err := t.castTypesOf(n); err == nil {
@@ -1160,7 +1303,11 @@ func (t *TableRepairTask) newComparer(p *diffPair) *comparer {
 // database, which must not get the rights of the login role. The
 // transaction is read-only and is rolled back.
 func (t *TableRepairTask) runComparisonsAsClient(node string, cmps []textComparison) ([]bool, error) {
-	tx, err := t.Pools[node].BeginTx(t.Ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	conn, err := t.connOf(node)
+	if err != nil {
+		return nil, fmt.Errorf("compare values on %s: %w", node, err)
+	}
+	tx, err := conn.BeginTx(t.Ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("compare values on %s: %w", node, err)
 	}
@@ -1194,7 +1341,7 @@ func (t *TableRepairTask) runUnidirectionalRepair(startTime time.Time) error {
 
 	for _, nodeName := range sets.nodes() {
 		logger.Info("Processing repairs for divergent node: %s", nodeName)
-		if err := t.ensurePool(nodeName); err != nil {
+		if _, err := t.connOf(nodeName); err != nil {
 			return t.finishRepair(startTime, totalOps, []string{err.Error()})
 		}
 		colTypes, err := t.castTypesOf(nodeName)
@@ -1226,29 +1373,6 @@ func (t *TableRepairTask) runUnidirectionalRepair(startTime time.Time) error {
 	}
 
 	return t.finishRepair(startTime, totalOps, nil)
-}
-
-// ensurePool opens a connection pool for nodeName if there is none yet.
-func (t *TableRepairTask) ensurePool(nodeName string) error {
-	if pool, ok := t.Pools[nodeName]; ok && pool != nil {
-		return nil
-	}
-	var nodeInfo map[string]any
-	for _, ni := range t.ClusterNodes {
-		if name, _ := ni["Name"].(string); name == nodeName {
-			nodeInfo = ni
-			break
-		}
-	}
-	if nodeInfo == nil {
-		return fmt.Errorf("no node info for %s", nodeName)
-	}
-	pool, err := auth.GetClusterNodeConnection(t.Ctx, nodeInfo, t.connOpts())
-	if err != nil {
-		return fmt.Errorf("connection failed for %s: %w", nodeName, err)
-	}
-	t.Pools[nodeName] = pool
-	return nil
 }
 
 // inDoubtRowsOf returns the row operations of nodeName whose commit result is
@@ -1429,9 +1553,8 @@ pairs:
 // that were applied. It returns an error if it cannot start or if applyRows
 // stops.
 func (t *TableRepairTask) performBirectionalInserts(nodeName string, inserts map[string]map[string]any) ([]map[string]any, error) {
-	pool, ok := t.Pools[nodeName]
-	if !ok || pool == nil {
-		return nil, fmt.Errorf("no connection pool for node %s", nodeName)
+	if _, err := t.connOf(nodeName); err != nil {
+		return nil, err
 	}
 
 	targetNodeColTypes, err := t.castTypesOf(nodeName)
@@ -1897,7 +2020,7 @@ func calculateRepairSetsWithSourceOfTruth(task *TableRepairTask) (*repairSets, e
 	return sets, nil
 }
 
-func (t *TableRepairTask) fetchLSNsForNode(pool *pgxpool.Pool, failedNode, survivor string) (originLSN *uint64, slotLSN *uint64, err error) {
+func (t *TableRepairTask) fetchLSNsForNode(pool queries.DBQuerier, failedNode, survivor string) (originLSN *uint64, slotLSN *uint64, err error) {
 	spock, err := t.isSpockAvailable(survivor)
 	if err != nil {
 		return nil, nil, fmt.Errorf("detecting spock on %s: %w", survivor, err)
@@ -2028,9 +2151,9 @@ func (t *TableRepairTask) autoSelectSourceOfTruth(failedNode string, involved ma
 // If LSN is not available, returns (nil, nil) so callers can gracefully fall back
 // to non-origin-preserving repair.
 func (t *TableRepairTask) getOriginLSNForNode(originNodeName, survivorNodeName string) (*uint64, error) {
-	survivorPool, ok := t.Pools[survivorNodeName]
-	if !ok || survivorPool == nil {
-		return nil, fmt.Errorf("no connection pool for survivor node %s", survivorNodeName)
+	survivorPool := t.dbOf(survivorNodeName)
+	if survivorPool == nil {
+		return nil, fmt.Errorf("no connection to survivor node %s", survivorNodeName)
 	}
 
 	originLSN, _, err := t.fetchLSNsForNode(survivorPool, originNodeName, survivorNodeName)
@@ -2060,7 +2183,7 @@ func (t *TableRepairTask) resolveOriginLSN(batchKey originBatchKey, nodeName str
 
 	// Find a survivor node to fetch LSN from
 	var survivorNode string
-	for poolNode := range t.Pools {
+	for poolNode := range t.conns {
 		if poolNode != batchKey.nodeOrigin && poolNode != nodeName {
 			survivorNode = poolNode
 			break

@@ -1533,6 +1533,11 @@ func TableRepairCLI(cmd *cli.Command) error {
 	task.PreserveOrigin = cmd.Bool("preserve-origin")
 
 	if err := task.ValidateAndPrepare(); err != nil {
+		// Another repair works with the table: nothing is wrong with the
+		// arguments, and the error has its own exit code.
+		if errors.Is(err, utils.ErrTableBusy) {
+			return err
+		}
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
