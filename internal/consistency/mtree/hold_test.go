@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/pgedge/ace/db/queries"
+	"github.com/pgedge/ace/internal/consistency/claim"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/types"
 )
@@ -107,46 +108,18 @@ func TestReleaseNothingHeld(t *testing.T) {
 	release()
 }
 
-func TestClaim(t *testing.T) {
-	for _, tc := range []struct {
-		c    claim
-		text string
-	}{
-		{claim{}, "-"},
-		{claim{all: true}, "*"},
-		{claim{oid: 16384}, "16384"},
-		{claim{oid: 4294967295, all: true}, "4294967295*"},
-	} {
-		if got := tc.c.String(); got != tc.text {
-			t.Errorf("%+v: String() = %q, want %q", tc.c, got, tc.text)
-		}
-		back, ok := parseClaim(tc.text)
-		if !ok || back != tc.c {
-			t.Errorf("parseClaim(%q) = %+v, %v; want %+v", tc.text, back, ok, tc.c)
-		}
-	}
-	for _, bad := range []string{"", "0", "x", "12x", "**", "4294967296"} {
-		if _, ok := parseClaim(bad); ok {
-			t.Errorf("parseClaim(%q) accepts a bad claim", bad)
-		}
-	}
-}
-
 func TestSessionName(t *testing.T) {
 	m := &MerkleTreeTask{}
-	name := m.sessionName(cmdTeardownTable, claim{oid: 4294967295, all: true})
+	c := claim.Claim{OID: 4294967295, All: true}
+	name := m.sessionName(cmdTeardownTable, c)
 	if len(name) > 63 {
 		t.Fatalf("sessionName = %q is longer than 63 bytes", name)
 	}
-	s, ok := parseSession(queries.MtreeSession{PID: 7, AppName: name})
-	if !ok || s.cmd != "mtree teardown-table" || s.claim != (claim{oid: 4294967295, all: true}) || s.tag != m.sessionTag {
-		t.Fatalf("parseSession(%q) = %+v, %v", name, s, ok)
+	s := claim.ParseSession(queries.ClaimSession{PID: 7, AppName: name})
+	if !s.Valid || s.Command != "mtree teardown-table" || s.Claim != c || s.Tag != m.sessionTag {
+		t.Fatalf("ParseSession(%q) = %+v", name, s)
 	}
-	if (&MerkleTreeTask{}).sessionName(cmdUpdate, claim{}) == m.sessionName(cmdUpdate, claim{}) {
+	if (&MerkleTreeTask{}).sessionName(cmdUpdate, claim.Claim{}) == m.sessionName(cmdUpdate, claim.Claim{}) {
 		t.Fatal("two tasks have the same application_name")
-	}
-	other, ok := parseSession(queries.MtreeSession{PID: 8, AppName: "ace mtree build starting"})
-	if ok || other.cmd != "mtree build" || other.claim != (claim{}) {
-		t.Fatalf("a name of another form: %+v, %v", other, ok)
 	}
 }
