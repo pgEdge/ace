@@ -235,8 +235,12 @@ func TestMtreeTableHold(t *testing.T) {
 		h.requireClaims("mtree_hold_a", 1)
 	})
 
+	// The release clears the claim before it closes the connections, so
+	// no claim is left at once.
 	holder.ReleaseTables()
-	h.requireClaims("mtree_hold_a", 0)
+	for _, pool := range h.pools {
+		assert.Equal(t, 0, h.claims(pool, "mtree_hold_a"))
+	}
 	u := h.checked("mtree_hold_a", "update")
 	require.NoError(t, u.UpdateMtree(true))
 	assert.Empty(t, u.CDCSkippedNodes)
@@ -271,6 +275,27 @@ func TestMtreeTableHold(t *testing.T) {
 		busy := requireBusy(t, h.task("mtree_hold_a", "teardown").MtreeTeardown(), n1, "mtree build")
 		assert.Equal(t, pid, busy.Holder.BackendPID)
 		require.NoError(t, h.checked("mtree_hold_a", "update").UpdateMtree(true))
+	})
+
+	t.Run("CommandsStopDuringTeardown", func(t *testing.T) {
+		h := h.with(t)
+		// A teardown that runs on n1 and claims no table. A command that
+		// comes after its look at the node stops too, also a first build.
+		pid := h.otherSession(h.env.N1Pool, queries.MtreeAppNamePrefix+"teardown - other")
+		busy := requireBusy(t, h.checked("mtree_hold_a", "update").UpdateMtree(true), n1, "mtree teardown")
+		assert.Equal(t, pid, busy.Holder.BackendPID)
+		name := pgx.Identifier{testSchema, "mtree_hold_late"}.Sanitize()
+		for _, pool := range h.pools {
+			execOK(t, h.ctx, pool, "CREATE TABLE IF NOT EXISTS "+name+" (id INT PRIMARY KEY, v TEXT)") // nosemgrep
+		}
+		defer func() {
+			for _, pool := range h.pools {
+				execOK(t, h.ctx, pool, "DROP TABLE IF EXISTS "+name) // nosemgrep
+			}
+		}()
+		build := h.task("mtree_hold_late", "build")
+		require.NoError(t, build.Validate())
+		requireBusy(t, build.HoldTables(), n1, "mtree teardown")
 	})
 
 	t.Run("BusyOnOneNode", func(t *testing.T) {

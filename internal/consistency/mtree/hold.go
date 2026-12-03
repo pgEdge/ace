@@ -26,7 +26,6 @@ import (
 	"github.com/pgedge/ace/db/queries"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
-	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/types"
 )
@@ -172,10 +171,11 @@ func (s session) holder() *types.TableHolder {
 // runs also after the context of the task is cancelled.
 const releaseTimeout = 30 * time.Second
 
-// A command that finds a session of another command in its way looks again
-// up to sessionEndTries times, sessionEndPause apart, before it gives up:
-// the server can show the sessions of a command that just ended for a short
-// time after the command closed them.
+// mtree teardown that finds only sessions without a claim looks again up to
+// sessionEndTries times, sessionEndPause apart, before it gives up. Such a
+// session is the start of a command, which sets its claim at once, or a
+// connection of a command that just ended, which the server can show for a
+// short time after the command closed it.
 const (
 	sessionEndTries = 10
 	sessionEndPause = 200 * time.Millisecond
@@ -235,10 +235,10 @@ func (m *MerkleTreeTask) heldConn(name string) (*pgxpool.Conn, error) {
 }
 
 // sessionName returns the application_name of a session of cmd with the
-// claim c, for example "ace mtree update 16384 1f2e3d4c".
+// claim c, for example "ace mtree update 16384 1f2e3d4c5b6a79880a1b2c3d".
 func (m *MerkleTreeTask) sessionName(cmd command, c claim) string {
 	if m.sessionTag == "" {
-		b := make([]byte, 4)
+		b := make([]byte, 12)
 		_, _ = rand.Read(b)
 		m.sessionTag = hex.EncodeToString(b)
 	}
@@ -374,14 +374,7 @@ func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string,
 		// Teardown removes the trees of all tables: any other mtree
 		// command is in its way, also one that claims no table yet, such
 		// as a first build that has just started.
-		others, err := m.otherSessions(ctx, n, func(session) bool { return true }, nil)
-		if err != nil {
-			return n, err
-		}
-		if len(others) > 0 {
-			return n, &utils.TableBusyError{Node: name, Holder: others[0].holder()}
-		}
-		return n, nil
+		return n, m.checkTeardown(ctx, n)
 	case cmdListen:
 		return n, m.holdListen(ctx, n)
 	}
@@ -397,16 +390,15 @@ func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string,
 	if err := m.setClaim(ctx, n, claim{oid: oid}); err != nil {
 		return n, err
 	}
-	tracked, err := m.trackedOIDs(ctx, n)
+	trees, err := m.treeOIDs(ctx, n)
 	if err != nil {
 		return n, err
 	}
-	_, isTracked := tracked[oid]
+	_, hasTree := trees[oid]
 	inWay := func(s session) bool {
-		return s.claim.oid == oid || (s.claim.all && isTracked)
+		return s.claim.oid == oid || (s.claim.all && hasTree)
 	}
-	// A diff goes on next to mtree listen, so it does not wait for its
-	// sessions to go away.
+	// A diff goes on next to mtree listen.
 	onlyListen := func(others []session) bool {
 		if cmd != cmdDiff {
 			return false
@@ -418,17 +410,26 @@ func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string,
 		}
 		return true
 	}
-	others, err := m.otherSessions(ctx, n, inWay, onlyListen)
+	others, err := m.otherSessions(ctx, n, inWay)
 	if err != nil {
 		return n, err
 	}
 	if len(others) == 0 {
 		return n, nil
 	}
-	busy := &utils.TableBusyError{Node: name, Table: m.Schema + "." + m.Table, Holder: others[0].holder()}
 	if !onlyListen(others) {
-		return n, busy
+		// Name a holder that is not mtree listen if there is one: the
+		// table stays busy after listen stops while such a holder runs.
+		blocker := others[0]
+		for _, s := range others {
+			if s.cmd != cmdListen.String() {
+				blocker = s
+				break
+			}
+		}
+		return n, &utils.TableBusyError{Node: name, Table: m.Schema + "." + m.Table, Holder: blocker.holder()}
 	}
+	busy := &utils.TableBusyError{Node: name, Table: m.Schema + "." + m.Table, Holder: others[0].holder()}
 	if m.NoCDC {
 		// The diff reads the changes of CDC on no node, so its result is
 		// as complete as without listen.
@@ -445,27 +446,27 @@ func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string,
 
 // holdListen takes on node n every table that CDC tracks: it claims all
 // of them, also the ones that CDC starts to track later. It stops if
-// another command holds a tracked table.
+// another command holds a table with a tree.
 func (m *MerkleTreeTask) holdListen(ctx context.Context, n *heldNode) error {
 	if err := m.setClaim(ctx, n, claim{all: true}); err != nil {
 		return err
 	}
-	tracked, err := m.trackedOIDs(ctx, n)
+	trees, err := m.treeOIDs(ctx, n)
 	if err != nil {
 		return err
 	}
 	inWay := func(s session) bool {
-		_, isTracked := tracked[s.claim.oid]
-		return s.claim.all || isTracked
+		_, hasTree := trees[s.claim.oid]
+		return s.claim.all || hasTree
 	}
-	others, err := m.otherSessions(ctx, n, inWay, nil)
+	others, err := m.otherSessions(ctx, n, inWay)
 	if err != nil {
 		return err
 	}
 	if len(others) == 0 {
 		return nil
 	}
-	return &utils.TableBusyError{Node: n.name, Table: tracked[others[0].claim.oid], Holder: others[0].holder()}
+	return &utils.TableBusyError{Node: n.name, Table: trees[others[0].claim.oid], Holder: others[0].holder()}
 }
 
 // setClaim sets the claim c in the application_name of the held connection
@@ -478,13 +479,11 @@ func (m *MerkleTreeTask) setClaim(ctx context.Context, n *heldNode, c claim) err
 	return nil
 }
 
-// trackedOIDs returns the tables that CDC tracks on node n, by OID.
-func (m *MerkleTreeTask) trackedOIDs(ctx context.Context, n *heldNode) (map[uint32]string, error) {
-	tables, err := trackedTables(ctx, n.conn)
-	if err != nil {
-		return nil, fmt.Errorf("node %s: %w", n.name, err)
-	}
-	oids, err := queries.TableOIDs(ctx, n.conn, tables)
+// treeOIDs returns the tables that have a Merkle tree on node n, by OID.
+// CDC tracks every such table, so these are the tables that a claim of
+// every tracked table covers.
+func (m *MerkleTreeTask) treeOIDs(ctx context.Context, n *heldNode) (map[uint32]string, error) {
+	oids, err := queries.TreeTableOIDs(ctx, n.conn)
 	if err != nil {
 		return nil, fmt.Errorf("node %s: %w", n.name, err)
 	}
@@ -492,34 +491,52 @@ func (m *MerkleTreeTask) trackedOIDs(ctx context.Context, n *heldNode) (map[uint
 }
 
 // otherSessions returns the sessions of other mtree commands on node n for
-// which inWay is true. If there are some, it looks again, a few times with
-// a short pause, until none is left: the sessions of a command that just
-// ended go away soon. It does not look again if accept, when not nil,
-// accepts the sessions that it found.
-func (m *MerkleTreeTask) otherSessions(ctx context.Context, n *heldNode, inWay func(session) bool, accept func([]session) bool) ([]session, error) {
+// which inWay is true, and every session of mtree teardown: teardown
+// removes the trees of all tables, so it is in the way of every command,
+// also of one that starts after the teardown looked at the node. A command
+// clears its claims before it closes its connections, so a claim that it
+// finds belongs to a command that runs.
+func (m *MerkleTreeTask) otherSessions(ctx context.Context, n *heldNode, inWay func(session) bool) ([]session, error) {
+	all, err := queries.ListMtreeSessions(ctx, n.conn)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: %w", n.name, err)
+	}
+	var others []session
+	for _, s := range all {
+		// A session with a name of another form claims no table.
+		ps, ok := parseSession(s)
+		if ok && ps.tag == m.sessionTag {
+			continue
+		}
+		if inWay(ps) || ps.cmd == cmdTeardown.String() {
+			others = append(others, ps)
+		}
+	}
+	return others, nil
+}
+
+// checkTeardown returns a utils.TableBusyError if another mtree command
+// works on node n. A session with a claim, or of another teardown, stops
+// teardown at once. If only sessions without a claim are left, it looks
+// again for a short time: they belong to a command that starts or that just
+// ended.
+func (m *MerkleTreeTask) checkTeardown(ctx context.Context, n *heldNode) error {
 	for try := 0; ; try++ {
-		all, err := queries.ListMtreeSessions(ctx, n.conn)
+		others, err := m.otherSessions(ctx, n, func(session) bool { return true })
 		if err != nil {
-			return nil, fmt.Errorf("node %s: %w", n.name, err)
+			return err
 		}
-		var others []session
-		for _, s := range all {
-			// A session with a name of another form claims no table, so
-			// only mtree teardown counts it.
-			ps, ok := parseSession(s)
-			if ok && ps.tag == m.sessionTag {
-				continue
-			}
-			if inWay(ps) {
-				others = append(others, ps)
-			}
+		if len(others) == 0 {
+			return nil
 		}
-		if len(others) == 0 || (accept != nil && accept(others)) || try == sessionEndTries {
-			return others, nil
+		for _, s := range others {
+			if s.claim != (claim{}) || s.cmd == cmdTeardown.String() || try == sessionEndTries {
+				return &utils.TableBusyError{Node: n.name, Holder: s.holder()}
+			}
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(sessionEndPause):
 		}
 	}
@@ -554,27 +571,6 @@ func (m *MerkleTreeTask) IncompleteError() error {
 		Err: fmt.Errorf("the diff is incomplete: it did not read the changes of CDC on node(s) %s and compared their trees as they were",
 			strings.Join(m.CDCSkippedNodes, ", ")),
 	}
-}
-
-// trackedTables returns the tables that CDC tracks on a node. It returns
-// nothing if mtree init did not run on the node.
-func trackedTables(ctx context.Context, db queries.DBQuerier) ([][2]string, error) {
-	_, _, tables, _, err := queries.GetCDCMetadata(ctx, db, config.Get().MTree.CDC.PublicationName)
-	if err != nil {
-		if isMissingTreeErr(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to read the tables that CDC tracks: %w", err)
-	}
-	out := make([][2]string, 0, len(tables))
-	for _, t := range tables {
-		schema, table, ok := strings.Cut(t, ".")
-		if !ok {
-			continue
-		}
-		out = append(out, [2]string{schema, table})
-	}
-	return out, nil
 }
 
 // holdTrackedForDrain takes, on the held node name, every table that CDC
@@ -613,7 +609,7 @@ func (m *MerkleTreeTask) holdTrackedForDrain(name string) (func(), error) {
 		release()
 		return nil, err
 	}
-	others, err := m.otherSessions(ctx, n, func(s session) bool { return s.claim != (claim{}) }, nil)
+	others, err := m.otherSessions(ctx, n, func(s session) bool { return s.claim != (claim{}) })
 	if err != nil {
 		release()
 		return nil, err
@@ -642,10 +638,18 @@ func releaseHeldNodes(h *held) {
 	}
 }
 
-// releaseNode gives back the held connection and closes the pool. The
-// claim of the command ends with its sessions.
+// releaseNode clears the claim of the command on the held connection,
+// gives the connection back and closes the pool. The server can show a
+// closed connection for a short time, so the claim is cleared first: a
+// command that comes next does not find it. If the claim cannot be
+// cleared, it ends with the session.
 func releaseNode(n *heldNode) {
 	if n.conn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		if err := queries.SetApplicationName(ctx, n.conn, ""); err != nil {
+			logger.Debug("node %s: clearing the claim: %v", n.name, err)
+		}
+		cancel()
 		n.conn.Release()
 		n.conn = nil
 	}

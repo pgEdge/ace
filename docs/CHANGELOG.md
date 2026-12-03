@@ -292,7 +292,8 @@ All notable changes to ACE will be captured in this document. This project follo
   drain of `mtree update` and `mtree table-diff` takes all tracked tables
   of a node for its time and is skipped on a node where another command
   holds a table. `mtree teardown` stops while any other mtree command
-  works on a node, also a first build of a table that has no tree yet.
+  works on a node, also a first build of a table that has no tree yet,
+  and every other mtree command stops while teardown runs.
   `mtree update` now opens its pools once for the whole run.
   `mtree teardown --force` (`force` in the HTTP API) removes the trees
   without this check. A pooler in transaction mode is not supported for

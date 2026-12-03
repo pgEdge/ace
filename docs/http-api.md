@@ -49,7 +49,7 @@ An mtree request whose table another ACE process holds gets `409 Conflict` at on
 ```json
 {
   "error": "table_busy",
-  "message": "table public.orders is busy on node n1: another ACE process works with the table (...); nothing was done. HINT: ...",
+  "message": "table public.orders is busy on node n1: another ACE process works with the table (...). HINT: ...",
   "node": "n1",
   "table": "public.orders",
   "holder": {
@@ -63,7 +63,7 @@ An mtree request whose table another ACE process holds gets `409 Conflict` at on
 }
 ```
 
-The `/mtree/build`, `/mtree/update`, `/mtree/diff`, `/mtree/teardown-table` and `/mtree/teardown` requests take their tables before they answer and keep them until the task ends.
+The `/mtree/build`, `/mtree/update`, `/mtree/diff` and `/mtree/teardown-table` requests take their tables before they answer and keep them until the task ends. A `/mtree/teardown` request without `force` checks before it answers that no other mtree command works on the nodes, and while its task runs other mtree commands stop.
 
 ## Task status
 
