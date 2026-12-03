@@ -214,6 +214,13 @@ All notable changes to ACE will be captured in this document. This project follo
   Added). Before, `mtree update` ran next to `mtree listen`. Stop
   `mtree listen` before you run them. `mtree table-diff` still runs next
   to `mtree listen` and compares the trees that it keeps.
+- **`mtree init` refuses a node where it already ran.** Before, it
+  dropped and created again the publication and the replication slot of
+  such a node and wrote an empty list of tracked tables, so every tree
+  of the node silently stopped getting changes. Now it stops with an
+  error before it changes any node of the command. Run `mtree teardown`
+  first to start change tracking again from nothing. Check scripts that
+  run `mtree init` more than once.
 - **An incomplete `mtree table-diff` exits with code `3`.** When the diff
   skips the CDC drain of a node, because `mtree listen` holds the table,
   another consumer holds the slot or another mtree command holds a

@@ -58,6 +58,8 @@ func testSplitFirstLeaf(t *testing.T, tableName string, extra, newLeaves int) {
 	require.NoError(t, mtreeTask.RunChecks(false))
 	require.NoError(t, mtreeTask.MtreeInit())
 	t.Cleanup(func() {
+		// The tree is built on n1 only, but MtreeInit set up both nodes.
+		mtreeTask.Nodes = env.ServiceN1 + "," + env.ServiceN2
 		if err := mtreeTask.MtreeTeardown(); err != nil {
 			t.Logf("MtreeTeardown cleanup: %v", err)
 		}
