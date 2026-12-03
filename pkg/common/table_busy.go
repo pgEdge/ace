@@ -53,7 +53,7 @@ func (e *TableBusyError) Error() string {
 	if e.Table == "" {
 		what = "a table"
 	}
-	msg := fmt.Sprintf("%s is busy on node %s: %v (%s); nothing was done",
+	msg := fmt.Sprintf("%s is busy on node %s: %v (%s)",
 		what, e.Node, ErrTableBusy, e.Holder)
 	if e.Holder != nil && e.Holder.BackendPID != 0 {
 		msg += fmt.Sprintf(". HINT: if that process hangs, stop it with "+

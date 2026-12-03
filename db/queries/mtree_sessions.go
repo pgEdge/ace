@@ -13,11 +13,13 @@ package queries
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"text/template"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // MtreeAppNamePrefix starts the application_name of every session of an
@@ -30,6 +32,7 @@ var mtreeSessionTemplates = struct {
 	SetApplicationName *template.Template
 	TableOID           *template.Template
 	TableOIDs          *template.Template
+	TreeTableOIDs      *template.Template
 }{
 	// application_name is visible for the sessions of all roles; the
 	// client address and the start time only for the sessions that the
@@ -48,6 +51,12 @@ var mtreeSessionTemplates = struct {
 		SELECT r.oid, t.name
 		FROM pg_catalog.unnest($1::text[]) AS t(name),
 			LATERAL (SELECT pg_catalog.to_regclass(t.name)::pg_catalog.oid AS oid) r
+		WHERE r.oid IS NOT NULL`)),
+	TreeTableOIDs: template.Must(template.New("treeTableOIDs").Funcs(aceTemplateFuncs).Parse(`
+		SELECT r.oid, m.schema_name || '.' || m.table_name
+		FROM {{aceSchema}}.ace_mtree_metadata m,
+			LATERAL (SELECT pg_catalog.to_regclass(pg_catalog.quote_ident(m.schema_name) || '.' ||
+				pg_catalog.quote_ident(m.table_name))::pg_catalog.oid AS oid) r
 		WHERE r.oid IS NOT NULL`)),
 }
 
@@ -164,4 +173,47 @@ func TableOIDs(ctx context.Context, db DBQuerier, tables [][2]string) (map[uint3
 		return nil, fmt.Errorf("query to find the tables failed: %w", err)
 	}
 	return out, nil
+}
+
+// TreeTableOIDs returns the tables that have a row in the metadata table
+// of the Merkle trees, by OID, with the qualified name of each. It returns
+// nothing if the metadata table or the schema of ACE does not exist.
+func TreeTableOIDs(ctx context.Context, db DBQuerier) (map[uint32]string, error) {
+	sql, err := RenderSQL(mtreeSessionTemplates.TreeTableOIDs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to render TreeTableOIDs SQL: %w", err)
+	}
+	out := make(map[uint32]string)
+	rows, err := db.Query(ctx, sql)
+	if err != nil {
+		if isMissingRelation(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("query to list the tables with a Merkle tree failed: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			oid  uint32
+			name string
+		)
+		if err := rows.Scan(&oid, &name); err != nil {
+			return nil, fmt.Errorf("failed to read the tables with a Merkle tree: %w", err)
+		}
+		out[oid] = name
+	}
+	if err := rows.Err(); err != nil {
+		if isMissingRelation(err) {
+			return map[uint32]string{}, nil
+		}
+		return nil, fmt.Errorf("query to list the tables with a Merkle tree failed: %w", err)
+	}
+	return out, nil
+}
+
+// isMissingRelation reports whether err is SQLSTATE 42P01 (undefined_table)
+// or 3F000 (invalid_schema_name).
+func isMissingRelation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "3F000")
 }

@@ -42,7 +42,7 @@ func TestTableBusyError(t *testing.T) {
 	msg := err.Error()
 	for _, want := range []string{
 		"public.t1", "node n1", "mtree update on host h1", "ACE 3.1.0",
-		"started 2026-12-03T10:00:00Z", "backend PID 1234", "nothing was done",
+		"started 2026-12-03T10:00:00Z", "backend PID 1234",
 		`"SELECT pg_terminate_backend(1234)" on node n1`,
 	} {
 		if !strings.Contains(msg, want) {
