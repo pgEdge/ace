@@ -645,6 +645,9 @@ func (m *MerkleTreeTask) leafOutOfOrderError(pos int64) error {
 		"and the last leaf, and only the last leaf, must have no end", pos, src)
 }
 
+// MtreeInit creates the schema of ACE, the publication and the replication
+// slot on every node of the task. It changes no node if init already ran
+// on one of them.
 func (m *MerkleTreeTask) MtreeInit() (err error) {
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeInit, nil)
 	defer func() {
@@ -817,6 +820,9 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 	return nil
 }
 
+// MtreeTeardown removes the schema of ACE, the publication and the
+// replication slot from every node of the task. Without Force, it first
+// makes sure that no other mtree command works on the nodes.
 func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeTeardown, nil)
 	defer func() {

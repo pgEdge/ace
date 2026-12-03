@@ -329,6 +329,8 @@ func TestConnectionStringKeepsNodeValues(t *testing.T) {
 	}
 }
 
+// TestApplyApplicationName checks that a name in the options takes the
+// place of the application_name of the configuration.
 func TestApplyApplicationName(t *testing.T) {
 	cfg, err := pgxpool.ParseConfig("host=localhost dbname=x application_name=ACE")
 	if err != nil {
