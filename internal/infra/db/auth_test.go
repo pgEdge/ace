@@ -328,3 +328,19 @@ func TestConnectionStringKeepsNodeValues(t *testing.T) {
 		t.Errorf("application_name %q", got)
 	}
 }
+
+func TestApplyApplicationName(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("host=localhost dbname=x application_name=ACE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyPostgresPoolConfig(cfg)
+	applyApplicationName(cfg, ConnectionOptions{})
+	if got := cfg.ConnConfig.RuntimeParams["application_name"]; got != "ACE" {
+		t.Fatalf("without a name in the options: application_name = %q, want ACE", got)
+	}
+	applyApplicationName(cfg, ConnectionOptions{ApplicationName: "ace mtree update 1f2e3d4c"})
+	if got := cfg.ConnConfig.RuntimeParams["application_name"]; got != "ace mtree update 1f2e3d4c" {
+		t.Fatalf("application_name = %q, want the name of the options", got)
+	}
+}

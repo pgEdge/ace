@@ -458,6 +458,15 @@ func SetupCLI(version string) *cli.Command {
 	}
 	mtreeUpdateFlags = append(mtreeUpdateFlags, commonFlags...)
 
+	mtreeTeardownFlags := []cli.Flag{
+		&cli.BoolFlag{
+			Name:  "force",
+			Usage: "Remove the trees even if other ACE commands work with them; these commands then fail",
+			Value: false,
+		},
+	}
+	mtreeTeardownFlags = append(mtreeTeardownFlags, commonFlags...)
+
 	mtreeDiffFlags := []cli.Flag{
 		&cli.Int64Flag{
 			Name:  "max-html-rows",
@@ -825,7 +834,7 @@ func SetupCLI(version string) *cli.Command {
 						Name:      "teardown",
 						Usage:     "Teardown Merkle tree replication for a cluster",
 						ArgsUsage: "[cluster]",
-						Flags:     commonFlags,
+						Flags:     mtreeTeardownFlags,
 						Action: func(_ context.Context, cmd *cli.Command) error {
 							if cmd.Args().Len() > 1 {
 								return fmt.Errorf("unexpected arguments for mtree teardown (usage: [cluster])")
@@ -1202,8 +1211,38 @@ func MtreeListenCLI(cmd *cli.Command) error {
 		cancel()
 	}()
 
+	// listen holds every tracked table while it runs, so that mtree update,
+	// build and teardown-table of such a table stop with a clear error.
+	if err := task.HoldTables(); err != nil {
+		return fmt.Errorf("mtree listen did not start: %w", err)
+	}
+	defer task.ReleaseTables()
+	// When the connection that holds the tables of a node is lost, the
+	// tables are no longer held, so the listeners stop.
+	var (
+		watch    sync.WaitGroup
+		watchErr error
+	)
+	watchCtx, stopWatch := context.WithCancel(appCtx)
+	watch.Add(1)
+	go func() {
+		defer watch.Done()
+		if err := task.WatchHeldConnections(watchCtx); err != nil {
+			logger.Error("%v; stopping the listeners", err)
+			watchErr = err
+			cancel()
+		}
+	}()
+	defer func() {
+		stopWatch()
+		watch.Wait()
+	}()
+
 	logger.Info("CDC listeners started. Press Ctrl+C to stop.")
-	if err := listenAll(appCtx, task.GetClusterNodes(), cdc.ListenForChanges); err != nil {
+	listenErr := listenAll(appCtx, task.GetClusterNodes(), cdc.ListenForChanges)
+	stopWatch()
+	watch.Wait()
+	if err := errors.Join(listenErr, watchErr); err != nil {
 		return fmt.Errorf("mtree listen stopped: %w", err)
 	}
 	logger.Info("All CDC listeners stopped.")
@@ -1253,6 +1292,7 @@ func MtreeTeardownCLI(cmd *cli.Command) error {
 	task.Nodes = cmd.String("nodes")
 	task.QuietMode = cmd.Bool("quiet")
 	task.Mode = "teardown"
+	task.Force = cmd.Bool("force")
 	task.Ctx = context.Background()
 
 	if err := task.MtreeTeardown(); err != nil {
@@ -1397,7 +1437,7 @@ func MtreeDiffCLI(cmd *cli.Command) error {
 		return fmt.Errorf("error during merkle tree diff: %w", err)
 	}
 
-	return nil
+	return task.IncompleteError()
 }
 
 // TableRerunCLI compares again the rows listed in a diff file. SIGINT or

@@ -65,20 +65,11 @@ Finally, you can use the diff file to initiate table repair with the ACE [table-
 
 !!! note
 
-    Running `mtree listen` can help keep trees current; every `mtree table-diff` also performs an on-demand update before comparing.
+    Running `mtree listen` keeps the trees current between runs; every `mtree table-diff` also performs an on-demand update before comparing.
 
-`mtree listen` and `mtree table-diff` / `mtree update` can run at the same time.
-Each node has a single replication slot shared across all of its Merkle trees,
-and PostgreSQL allows only one active consumer per slot. So whenever a diff or
-update finds a node's slot already held by another consumer — normally a running
-`mtree listen`, but also a concurrent `mtree table-diff`/`update` on the same
-node (even for a different table) — ACE skips that node's CDC catch-up and
-compares against the tree already maintained on that node. A warning is printed,
-the skipped nodes are listed in the diff summary (`cdc_skipped_nodes`), and the
-result is best-effort: it may omit changes newer than the last apply, so
-divergence can be under-reported. For a diff that is guaranteed current to the
-present moment, ensure no `mtree listen` or other mtree operation is holding the
-node's slot, then re-run so the diff can perform its own bounded CDC drain.
+While `mtree listen` runs, it holds every table that CDC tracks (see [One command at a time on a table](#one-command-at-a-time-on-a-table)). `mtree update`, `mtree build` and `mtree teardown-table` of such a table stop with an error. `mtree table-diff` still runs: on each node where `mtree listen` holds the table, it does not read the slot and compares the tree that `mtree listen` keeps. [One command at a time on a table](#one-command-at-a-time-on-a-table) says when its result is incomplete.
+
+Each node has a single replication slot shared across all of its Merkle trees, and PostgreSQL allows only one active consumer per slot. The bounded CDC drain of a node changes the trees of all tables that CDC tracks there, so the drain takes all these tables for its time. When another mtree command holds one of them, for example a build or an update of another table, or when another consumer holds the slot of the node, for example an `mtree listen` of an earlier ACE release, ACE skips the CDC catch-up of that node and compares against the tree already maintained on that node. A warning is printed, the skipped nodes are listed in the diff summary (`cdc_skipped_nodes`), and the result is best-effort: it may omit changes newer than the last apply, so divergence can be under-reported. Such a diff exits with code `3` (incomplete), and its task context in the HTTP API has `"incomplete": true`. Two diffs or updates of different tables that run at the same time on one node hold each other's table, so both skip the drain of that node and nothing reads the slot while they overlap. A diff that performs its own bounded CDC drain on every node is current up to the end of that drain; changes that the application writes later are not in it. To get such a diff, run mtree commands of one node one after another: make sure that no other mtree command runs on the node, then run the diff again. For a result that is also current at the end of the comparison, the application must not write to the table from the drain to the end of the diff.
 
 Because the replication slot is shared, the bounded CDC drain that runs before a
 diff or update processes the pending changes for **all** Merkle-tracked tables on
@@ -86,10 +77,41 @@ that node, not just the table named on the command line. For the other tables th
 only records which of their tree blocks are now stale (marks them dirty); it never
 recomputes their hashes. Each table's dirty blocks are rehashed when that table is
 next the target of an `mtree table-diff`, `mtree update`, or `mtree listen` apply,
-so a table-diff on one table may slightly speed up — never slow down or alter —
+so a table-diff on one table may slightly speed up, but never slow down or alter,
 a later diff of another table.
 
-When a single bounded drain encounters a very large number of row updates for one table (by default more than ~1% of its rows), ACE marks that table's whole Merkle tree dirty instead of tracking each update individually, and the next tree update for that table recomputes its leaf hashes in bulk — much faster for heavily-updated tables, with no effect on diff correctness (inserts and deletes are always tracked individually, so block structure maintenance is unaffected). This applies to any tracked table whose updates appear in the drained stream, including tables other than the one being diffed. Keeping `mtree listen` running still gives the best interactive `table-diff` latency, since the tree is then maintained continuously.
+When a single bounded drain encounters a very large number of row updates for one table (by default more than ~1% of its rows), ACE marks that table's whole Merkle tree dirty instead of tracking each update individually, and the next tree update for that table recomputes its leaf hashes in bulk. This is much faster for heavily-updated tables, with no effect on diff correctness (inserts and deletes are always tracked individually, so block structure maintenance is unaffected). This applies to any tracked table whose updates appear in the drained stream, including tables other than the one being diffed.
+
+### One command at a time on a table
+
+An mtree command takes its table on every node of the command before it does any work. `mtree build`, `mtree update`, `mtree table-diff` and `mtree teardown-table` take the table of the command. `mtree listen` takes every table that CDC tracks, also a table that CDC starts to track while it runs, and keeps them while it runs. The one exception is `mtree table-diff`: when it finds its table held by `mtree listen`, it goes on without the table on that node and gives a best-effort result with exit code `3` and `"incomplete": true` in its task context in the HTTP API. With `--skip-cdc` (`skip_update` in the HTTP API) the diff reads the slot on no node in any case, so a table held by `mtree listen` does not make its result incomplete. The CDC drain of `mtree update` and `mtree table-diff` takes all tracked tables of a node for its time, because it changes all their trees; if another command holds a table, the drain of that node is skipped.
+
+`mtree teardown` removes the trees of all tables, so it takes no single table: it stops if any other mtree command works on a node of the command, also one that has not taken its table yet, such as a first build that has just started.
+
+Apart from that exception, a second mtree command that comes to a table that another command holds does nothing. It stops at once with an error, whichever host or interface it comes from. The error names the node, the table and the holder: its command and the PID of its backend, and also its client address and start time when the role of ACE may see them. The exit code is `4`. The HTTP API answers `409 Conflict` with `"error": "table_busy"`. A later retry is the right action.
+
+```
+table public.orders is busy on node n1: another ACE process works with the table (mtree update on host 10.0.0.5, started 2026-12-03T10:00:00Z, backend PID 41377); nothing was done. HINT: if that process hangs, stop it with "SELECT pg_terminate_backend(41377)" on node n1
+```
+
+On each node, the command keeps one connection for its whole run, with `idle_session_timeout` turned off. The command shows what it takes in the `application_name` of this connection: `ace mtree <command> <claim> <tag>`, for example `ace mtree update 16384 1f2e3d4c`. The claim is the OID of the table, `*` for every table that CDC tracks (`mtree listen`, and the CDC drain for its time), or `-` for no table. The tag is new for each run, and the other connections of the command have the same name with the claim `-`. After it sets its claim, the command looks in `pg_stat_activity` for a session of another command whose claim meets its own. Two commands that start at the same time on one table both set their claims before they look, so at least one of them sees the other; both can stop, and a retry then works. The same connection runs the transaction that changes the tree, so it counts in `--max-connections`. When the command ends, it closes its connections, and its claims end with them. If the process of ACE dies, the server ends its sessions, and the claims end too: there is nothing to clean.
+
+The server can show the sessions of a command that just ended for a short time after the command closed them. A command that finds a session in its way looks again for up to two seconds before it stops.
+
+If a command takes the table on some nodes but finds it busy on another node, it releases what it took and stops. Commands never wait for each other, so two commands cannot wait for each other forever. Commands on different tables run at the same time.
+
+Limits:
+
+- Only ACE releases that show their claims are protected. An earlier release does not show them and does not check them.
+- mtree needs direct connections to the nodes. A pooler in transaction mode, for example PgBouncer with `pool_mode = transaction`, does not keep the session that shows the claim, and it cannot carry the replication connection that CDC uses.
+- The `application_name` of the mtree commands takes the place of `postgres.application_name` from `ace.yaml` for their connections.
+- A session of another program with an `application_name` that starts with `ace mtree ` can make an mtree command stop. Use another name for such programs.
+- `mtree teardown` does not stop an mtree command that connects to a node after the teardown looked at it. Such a command fails when the schema of ACE is gone.
+- The claims coordinate ACE commands only. They do not stop DDL of the user on the table while ACE works.
+- If the connection that shows the claim of `mtree listen` is lost, `mtree listen` stops with an error.
+- `table-diff`, `table-rerun`, `table-repair`, `repset-diff` and `schema-diff` do not take the table.
+
+`mtree teardown --force` removes the schema of ACE without taking the tables. Commands that work with a tree at that moment then fail.
 
 ### Building Merkle Trees in Parallel (for Very Large Tables)
 

@@ -93,8 +93,18 @@ type MerkleTreeTask struct {
 	CDCSkippedNodes []string
 	SkipDBUpdate    bool
 	Until           string
+	// Force makes mtree teardown remove the schema of ACE without a look
+	// for other mtree commands, so it does not stop when another command
+	// works on the node.
+	Force bool
 
 	untilTime *time.Time
+
+	// held is the set of nodes and tables that the command holds, or nil.
+	held *held
+	// sessionTag is the last word of the application_name of the sessions
+	// of the task.
+	sessionTag string
 
 	// refColTypes are the column types (format_type) of refNode, the first
 	// node that the checks read. The manifest of a diff result lists them.
@@ -769,6 +779,19 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
+	// Every table with a tree is taken on every node before any node is
+	// changed, so teardown does not remove a tree that another command
+	// works with. Force skips this.
+	if m.Force {
+		logger.Warn("mtree teardown --force: the trees are removed even if other ACE commands work with them")
+	} else {
+		release, holdErr := m.holdFor(cmdTeardown)
+		if holdErr != nil {
+			return holdErr
+		}
+		defer release()
+	}
+
 	for _, nodeInfo := range m.ClusterNodes {
 		if err = m.teardownOneNode(nodeInfo); err != nil {
 			return err
@@ -897,16 +920,26 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
+	release, err := m.holdFor(cmdTeardownTable)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	cfg := config.Get().MTree.CDC
 
 	for _, nodeInfo := range m.ClusterNodes {
 		logger.Info("Tearing down Merkle tree objects for table '%s' on node: %s", m.QualifiedTableName, nodeInfo["Name"])
 
-		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+		name := fmt.Sprint(nodeInfo["Name"])
+		pool, err := m.heldPool(name)
 		if err != nil {
-			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+			return err
 		}
-		defer pool.Close()
+		conn, err := m.heldConn(name)
+		if err != nil {
+			return err
+		}
 
 		isSimple, err := queries.GetSimplePrimaryKey(m.Ctx, pool, m.Schema, m.Table)
 		if err != nil {
@@ -917,7 +950,7 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 
 		m.removeFromPublication(pool, cfg.PublicationName, nodeInfo["Name"])
 
-		tx, err := pool.Begin(m.Ctx)
+		tx, err := conn.Begin(m.Ctx)
 		if err != nil {
 			return fmt.Errorf("failed to begin transaction on node %s: %w", nodeInfo["Name"], err)
 		}
@@ -1474,22 +1507,6 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	var blockRanges []types.BlockRange
 	var numBlocks int
 	cfg := config.Get().MTree.CDC
-	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
-
-	// Safety net for early returns. The connect loop closes pools
-	// itself on its error path, and the per-node build loop closes each
-	// node's pool via its inner deferred close, but neither covers
-	// pools belonging to nodes the build loop never reaches when an
-	// earlier iteration errors out. pgxpool.Pool.Close is idempotent
-	// (sync.Once internally), so the per-iteration closes still take
-	// effect promptly and this defer is a no-op for pools already closed.
-	defer func() {
-		for _, p := range pools {
-			if p != nil {
-				p.Close()
-			}
-		}
-	}()
 
 	// Per node: numWorkers connections for hashing, one for the tree
 	// transaction, and on the reference node more for the cutting workers.
@@ -1499,6 +1516,24 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	}
 	logger.Info("mtree build: %d hash workers per node, %d cutting workers, %d connections per node (host cpus=%d, max_cpu_ratio=%.2f, max_connections=%d)",
 		numWorkers, cutWorkers, poolSize, runtime.NumCPU(), m.MaxCpuRatio, m.MaxConnections)
+
+	// The pools of the build belong to the hold of the table: the release
+	// closes them. The connection that holds the table runs the tree
+	// transaction.
+	release, err := m.holdFor(cmdBuild)
+	if err != nil {
+		return err
+	}
+	defer release()
+	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
+	for _, nodeInfo := range m.ClusterNodes {
+		name := nodeInfo["Name"].(string)
+		pool, err := m.heldPool(name)
+		if err != nil {
+			return err
+		}
+		pools[name] = pool
+	}
 
 	if m.RangesFile != "" {
 		logger.Info("Reading block ranges from %s", m.RangesFile)
@@ -1515,14 +1550,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	}
 
 	for _, nodeInfo := range m.ClusterNodes {
-		pool, err := auth.GetSizedClusterNodeConnection(nodeInfo, auth.ConnectionOptions{PoolSize: poolSize})
-		if err != nil {
-			for _, p := range pools {
-				p.Close()
-			}
-			return fmt.Errorf("could not connect to node %s to get row estimate: %w", nodeInfo["Name"], err)
-		}
-		pools[nodeInfo["Name"].(string)] = pool
+		pool := pools[nodeInfo["Name"].(string)]
 
 		// ACE does not use a schema that mtree init did not create, and does
 		// not upgrade a metadata table of an earlier release. Check every
@@ -1582,16 +1610,10 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	}
 
 	if successfulEstimates == 0 {
-		for _, p := range pools {
-			p.Close()
-		}
 		return fmt.Errorf("could not determine a reference node; failed to get row estimates from all nodes")
 	}
 
 	if maxRows == 0 {
-		for _, p := range pools {
-			p.Close()
-		}
 		return fmt.Errorf("table %s has 0 rows on all nodes; add data before building a Merkle tree", m.QualifiedTableName)
 	}
 	refName := refNode["Name"].(string)
@@ -1777,22 +1799,16 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	mtreeTableName := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}.Sanitize()
 
 	for _, nodeInfo := range m.ClusterNodes {
-		// Per-iteration body in a closure so defer pool.Close and defer
-		// tx.Rollback fire at end-of-iteration in the correct LIFO order.
-		// Without this scoping, hitting any error inside the body called
-		// pool.Close while the tx still held a pooled conn — pool.Close
-		// blocks waiting for that conn to be released, but the deferred
-		// tx.Rollback that would release it cannot run until the function
-		// returns, which cannot happen while pool.Close is blocking. The
-		// process then hangs and the underlying error never surfaces.
+		// Per-iteration body in a closure so that defer tx.Rollback fires at
+		// the end of the iteration. The transaction runs on the connection
+		// that holds the table; the pools stay open until the release.
 		if err := func() error {
 			name := nodeInfo["Name"].(string)
 			logger.Info("Processing node: %s", name)
-			pool, ok := pools[name]
-			if !ok {
-				return fmt.Errorf("could not find node %s in pools", name)
+			conn, err := m.heldConn(name)
+			if err != nil {
+				return err
 			}
-			defer pool.Close()
 
 			// The leaves were hashed for the table as it was at the start. A
 			// change of the table since then would be recorded as a shape
@@ -1802,7 +1818,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 			// this read is seen by the next run, which compares the recorded
 			// shape with the table.
 			var shape queries.TableShape
-			err := m.readShape(pool, func(tx pgx.Tx) error {
+			err = m.readShape(conn, func(tx pgx.Tx) error {
 				var err error
 				shape, err = queries.GetTableShape(m.Ctx, tx, m.Schema, m.Table)
 				return err
@@ -1814,7 +1830,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 				return fmt.Errorf("%s changed on node %s during mtree build: %s; run mtree build again", m.QualifiedTableName, name, change)
 			}
 
-			tx, err := pool.Begin(m.Ctx)
+			tx, err := conn.Begin(m.Ctx)
 			if err != nil {
 				return fmt.Errorf("failed to begin transaction on node %s: %w", name, err)
 			}
@@ -1971,6 +1987,15 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}()
 	}
 
+	// The pools are opened once, when the table is taken, and stay open
+	// until the end. Inside mtree table-diff the diff has taken the table
+	// already, and the update uses its pools.
+	release, err := m.holdFor(cmdUpdate)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	// Pre-flight: read the tree's block size from metadata before any CDC
 	// work. Block size is fixed at build time, so reading it first is safe —
 	// and it doubles as an existence check: a table whose tree was never
@@ -1985,29 +2010,26 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	// undone: the table is then stored in another file.
 	columnsChangedOn := make(map[string]queries.TableShape)
 	for _, nodeInfo := range m.ClusterNodes {
-		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+		conn, err := m.heldConn(fmt.Sprint(nodeInfo["Name"]))
 		if err != nil {
-			return fmt.Errorf("error getting connection pool for node %s: %w", nodeInfo["Name"], err)
+			return err
 		}
 
 		// ACE does not use a schema that mtree init did not create, and does
 		// not upgrade a metadata table of an earlier release. The checks
 		// only read the catalog, so a refused node is not changed.
-		if _, err := m.checkAceSchema(pool, nodeInfo["Name"]); err != nil {
-			pool.Close()
+		if _, err := m.checkAceSchema(conn, nodeInfo["Name"]); err != nil {
 			return err
 		}
-		if err := queries.CheckMetadataTable(m.Ctx, pool); err != nil {
-			pool.Close()
+		if err := queries.CheckMetadataTable(m.Ctx, conn); err != nil {
 			if isMissingTreeErr(err) {
 				return m.missingTreeError(nodeInfo["Name"], err)
 			}
 			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
 		}
 
-		blockSize, err = queries.GetBlockSizeFromMetadata(m.Ctx, pool, m.Schema, m.Table)
+		blockSize, err = queries.GetBlockSizeFromMetadata(m.Ctx, conn, m.Schema, m.Table)
 		if err != nil {
-			pool.Close()
 			if isMissingTreeErr(err) {
 				return m.missingTreeError(nodeInfo["Name"], err)
 			}
@@ -2017,8 +2039,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		// Refuse a tree of another version before any CDC work and before
 		// any node is changed. A tree of another basis encoding is computed
 		// again below.
-		if err := m.checkHashVersion(pool, nodeInfo["Name"], true /* allowOtherBasis */); err != nil {
-			pool.Close()
+		if err := m.checkHashVersion(conn, nodeInfo["Name"], true /* allowOtherBasis */); err != nil {
 			return err
 		}
 		// Refuse a tree that no longer fits the table before any CDC work.
@@ -2033,20 +2054,17 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		// count changes for wrong leaves and compare stale trees. Only the
 		// next run sees the change and marks the tree as not valid.
 		nodeName := fmt.Sprint(nodeInfo["Name"])
-		cur, columnsChanged, err := m.checkTreeShape(pool, nodeName)
+		cur, columnsChanged, err := m.checkTreeShape(conn, nodeName)
 		if err != nil {
-			pool.Close()
 			return err
 		}
 		if columnsChanged {
 			columnsChangedOn[nodeName] = cur
 		}
-		if err := m.checkBoundTypes(pool, nodeInfo["Name"]); err != nil {
-			pool.Close()
+		if err := m.checkBoundTypes(conn, nodeInfo["Name"]); err != nil {
 			return err
 		}
 
-		pool.Close()
 		foundBlockSize = true
 	}
 
@@ -2086,20 +2104,56 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		var wg sync.WaitGroup
 		cdcErrs := make([]error, len(m.ClusterNodes))
 		skipped := make([]string, len(m.ClusterNodes))
+
+		// The drain of a node changes the trees of every table that CDC
+		// tracks there, so it takes these tables for the time of the drain.
+		// If another command holds one of them, the drain of that node is
+		// skipped, as for a busy slot.
+		var drainReleases []func()
+		releaseDrain := func() {
+			for _, r := range drainReleases {
+				r()
+			}
+			drainReleases = nil
+		}
+		defer releaseDrain()
 		for i, nodeInfo := range m.ClusterNodes {
+			name := fmt.Sprint(nodeInfo["Name"])
+			if m.underListen(name) {
+				// mtree listen reads the slot of the node and keeps its
+				// trees; the diff compares the tree that it keeps.
+				skipped[i] = name
+				continue
+			}
+			release, err := m.holdTrackedForDrain(name)
+			if errors.Is(err, utils.ErrTableBusy) {
+				logger.Warn("node %s: skipping the CDC drain and comparing against the already-maintained tree (best-effort), "+
+					"because the drain changes the trees of all tracked tables and %v", name, err)
+				skipped[i] = name
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			drainReleases = append(drainReleases, release)
+		}
+
+		for i, nodeInfo := range m.ClusterNodes {
+			if skipped[i] != "" {
+				continue
+			}
 			wg.Add(1)
 			go func(i int, nodeInfo map[string]any) {
 				defer wg.Done()
 				if err := cdc.UpdateFromCDC(ctx, nodeInfo); err != nil {
 					name := fmt.Sprintf("%v", nodeInfo["Name"])
-					// The slot is held by another active consumer -- typically a
-					// running `mtree listen`, but possibly a concurrent bounded mtree
-					// operation sharing this node's slot. Skip this node's CDC
-					// catch-up (best-effort) and compare against the already-maintained
-					// tree rather than failing the whole run.
+					// The slot is held by another active consumer, for
+					// example an 'mtree listen' of an earlier ACE. Skip this
+					// node's CDC catch-up (best-effort) and compare against the
+					// already-maintained tree rather than failing the whole run.
 					if errors.Is(err, cdc.ErrSlotBusy) {
 						logger.Warn("node %s: replication slot is held by another consumer "+
-							"(expected: 'mtree listen'); skipping this node's CDC drain and comparing "+
+							"(for example an 'mtree listen'); skipping this node's CDC drain and comparing "+
 							"against the already-maintained tree (best-effort). Recent changes may be "+
 							"omitted, so divergence can be under-reported. For a guaranteed-current "+
 							"diff, ensure no 'mtree listen' or other mtree operation is holding the "+
@@ -2112,6 +2166,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			}(i, nodeInfo)
 		}
 		wg.Wait()
+		releaseDrain()
 		for _, e := range cdcErrs {
 			if e != nil {
 				return e
@@ -2131,17 +2186,15 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 
 	for _, nodeInfo := range m.ClusterNodes {
 		fmt.Printf("\nUpdating Merkle tree on node: %s\n", nodeInfo["Name"])
-		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+		name := fmt.Sprint(nodeInfo["Name"])
+		pool, err := m.heldPool(name)
 		if err != nil {
-			return fmt.Errorf("error getting connection pool for node %s: %w", nodeInfo["Name"], err)
+			return err
 		}
-		defer pool.Close()
-
-		conn, err := pool.Acquire(m.Ctx)
+		conn, err := m.heldConn(name)
 		if err != nil {
-			return fmt.Errorf("failed to acquire connection: %w", err)
+			return err
 		}
-		defer conn.Release()
 
 		tx, err := conn.Begin(m.Ctx)
 		if err != nil {
@@ -2550,6 +2603,14 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 		return fmt.Errorf("mtree.diff.max_html_value_length in the config must be >= 0, got %d", cfg.MTree.Diff.MaxHTMLValueLength)
 	}
 
+	// The diff takes the table before the update, so that both run under
+	// one hold and on the same pools.
+	release, err := m.holdFor(cmdDiff)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if err = m.UpdateMtree(true); err != nil {
 		// A missing tree already carries a complete, actionable message;
 		// prefixing it with update-failure context only buries the fix.
@@ -2568,25 +2629,20 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	mtreeTableIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}
 	mtreeTableName := mtreeTableIdentifier.Sanitize()
 
-	// One pool per node for the whole diff. The traversal, the compare
-	// workers, and the stale-block refresh all draw from it, so the
-	// connections ACE holds on a node never exceed this pool's size. Before
-	// this, every compare worker and every node pair opened pools of its
-	// own, and --max-connections only bounded each of those separately.
-	// CompareRanges logs the worker count when it starts, so only the pool
-	// size is reported here.
-	poolSize := diffPoolSize(workerCount(runtime.NumCPU(), m.MaxCpuRatio, m.MaxConnections), m.MaxConnections)
-	logger.Info("Opening a pool of %d connection(s) per node", poolSize)
+	// One pool per node for the whole diff, opened when the table was
+	// taken. The traversal, the compare workers, and the stale-block refresh
+	// all draw from it, so the connections ACE holds on a node never exceed
+	// this pool's size. The connection that holds the table runs the
+	// transaction of the refresh. CompareRanges logs the worker count when it
+	// starts, so only the pool size is reported here.
+	if opts, err := m.poolOptions(cmdDiff); err == nil {
+		logger.Info("Using a pool of %d connection(s) per node", opts.PoolSize)
+	}
 	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
-	defer func() {
-		for _, pool := range pools {
-			pool.Close()
-		}
-	}()
 	for _, nodeInfo := range m.ClusterNodes {
-		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, auth.ConnectionOptions{PoolSize: poolSize})
+		pool, err := m.heldPool(nodeInfo["Name"].(string))
 		if err != nil {
-			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+			return err
 		}
 		pools[nodeInfo["Name"].(string)] = pool
 	}
@@ -2826,9 +2882,10 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	resultCtx["mismatched_pairs"] = m.DiffResult.Summary.DiffPairs()
 
 	if len(m.CDCSkippedNodes) > 0 {
+		resultCtx["incomplete"] = true
 		logger.Warn("diff completed in best-effort mode: the CDC drain was skipped for "+
-			"node(s) %v because the replication slot was held by another consumer "+
-			"(expected: 'mtree listen'). Recent changes on those node(s) may not be "+
+			"node(s) %v because mtree listen held the table, another consumer held the replication slot, "+
+			"or another mtree command held a tracked table. Recent changes on those node(s) may not be "+
 			"reflected, so divergence can be under-reported. Re-run with no concurrent "+
 			"'mtree listen' or other mtree operation holding the slot for a "+
 			"guaranteed-current diff.", m.CDCSkippedNodes)
@@ -2868,7 +2925,13 @@ func (m *MerkleTreeTask) refreshStaleLeaves(pool *pgxpool.Pool, nodeName any, po
 	mtreeTableIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}
 	mtreeTableName := mtreeTableIdentifier.Sanitize()
 
-	tx, err := pool.Begin(m.Ctx)
+	// The transaction runs on the connection that holds the table, so the
+	// hash workers have the rest of the pool.
+	conn, err := m.heldConn(fmt.Sprint(nodeName))
+	if err != nil {
+		return err
+	}
+	tx, err := conn.Begin(m.Ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}

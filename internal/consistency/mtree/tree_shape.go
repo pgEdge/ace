@@ -12,6 +12,7 @@
 package mtree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,10 +26,16 @@ import (
 // the table and must be built again.
 var ErrMtreeInvalid = errors.New("the Merkle tree is not valid")
 
-// readShape runs fn in a REPEATABLE READ transaction on pool, so that all
+// txStarter starts a transaction: a pool, or the connection that holds
+// the tables of the command.
+type txStarter interface {
+	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
+}
+
+// readShape runs fn in a REPEATABLE READ transaction on db, so that all
 // catalog reads of fn see one snapshot, and commits it if fn succeeds.
-func (m *MerkleTreeTask) readShape(pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
-	tx, err := pool.BeginTx(m.Ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+func (m *MerkleTreeTask) readShape(db txStarter, fn func(tx pgx.Tx) error) error {
+	tx, err := db.BeginTx(m.Ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
 	}
@@ -56,9 +63,9 @@ func (m *MerkleTreeTask) taskMismatch(shape queries.TableShape) string {
 // the shape of the table now, and whether the leaf hashes are stale because
 // the columns changed or the table was rewritten since the shape was
 // recorded.
-func (m *MerkleTreeTask) checkTreeShape(pool *pgxpool.Pool, nodeName string) (cur queries.TableShape, columnsChanged bool, err error) {
+func (m *MerkleTreeTask) checkTreeShape(db txStarter, nodeName string) (cur queries.TableShape, columnsChanged bool, err error) {
 	var invalid error
-	err = m.readShape(pool, func(tx pgx.Tx) error {
+	err = m.readShape(db, func(tx pgx.Tx) error {
 		st, err := queries.GetTreeState(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
 			if isMissingTreeErr(err) {

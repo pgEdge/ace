@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/pgedge/ace/internal/cli"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 )
@@ -29,6 +30,7 @@ import (
 var version = "3.0.0"
 
 func main() {
+	utils.ACEVersion = version
 	var cfgPath string
 	if !shouldSkipConfig(os.Args[1:]) {
 		potentialPaths := []string{}
