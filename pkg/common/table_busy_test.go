@@ -21,6 +21,8 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
+// TestTableBusyError checks the sentinel, the exit code and the message of
+// the error of a busy table.
 func TestTableBusyError(t *testing.T) {
 	holder := &types.TableHolder{
 		Host:       "h1",
@@ -51,6 +53,8 @@ func TestTableBusyError(t *testing.T) {
 	}
 }
 
+// TestTableBusyErrorUnknownHolder checks the message when nothing is
+// known about the holder.
 func TestTableBusyErrorUnknownHolder(t *testing.T) {
 	msg := (&TableBusyError{Node: "n2", Table: "public.t1"}).Error()
 	if !strings.Contains(msg, "an unknown process") {

@@ -30,6 +30,7 @@ type cdcState struct {
 	Tracked   []string
 }
 
+// cdcState returns the CDC state of the node of pool.
 func (h *holdEnv) cdcState(pool *pgxpool.Pool) cdcState {
 	h.t.Helper()
 	cfg := config.Cfg.MTree.CDC
@@ -44,6 +45,8 @@ func (h *holdEnv) cdcState(pool *pgxpool.Pool) cdcState {
 	return st
 }
 
+// schemaExists reports whether the schema of ACE exists on the node of
+// pool.
 func (h *holdEnv) schemaExists(pool *pgxpool.Pool) bool {
 	var ok bool
 	require.NoError(h.t, pool.QueryRow(h.ctx, "SELECT to_regnamespace($1) IS NOT NULL",

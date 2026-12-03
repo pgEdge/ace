@@ -23,6 +23,8 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
+// TestCommandOfMode checks the command of each mode that takes tables and
+// the name of the command.
 func TestCommandOfMode(t *testing.T) {
 	for mode, want := range map[string]string{
 		"build":          "mtree build",
@@ -68,6 +70,8 @@ func TestPoolOptionsHoldConnection(t *testing.T) {
 	}
 }
 
+// TestIncompleteError checks that a diff that skipped the changes of CDC
+// on some nodes gives exit code ExitIncomplete and names these nodes.
 func TestIncompleteError(t *testing.T) {
 	m := &MerkleTreeTask{}
 	if err := m.IncompleteError(); err != nil {
@@ -84,6 +88,8 @@ func TestIncompleteError(t *testing.T) {
 	}
 }
 
+// TestListenBusy checks that only a table held by mtree listen counts as
+// held by listen.
 func TestListenBusy(t *testing.T) {
 	listen := &utils.TableBusyError{Node: "n1", Table: "public.t", Holder: &types.TableHolder{Command: "mtree listen", BackendPID: 7}}
 	if listenBusy(fmt.Errorf("wrapped: %w", listen)) == nil {
@@ -98,6 +104,8 @@ func TestListenBusy(t *testing.T) {
 	}
 }
 
+// TestReleaseNothingHeld checks that a release with no held tables does
+// nothing and does not fail.
 func TestReleaseNothingHeld(t *testing.T) {
 	m := &MerkleTreeTask{}
 	m.ReleaseTables()
@@ -108,6 +116,8 @@ func TestReleaseNothingHeld(t *testing.T) {
 	release()
 }
 
+// TestSessionName checks that the application_name of a task fits in 63
+// bytes, reads back, and differs between two tasks.
 func TestSessionName(t *testing.T) {
 	m := &MerkleTreeTask{}
 	c := claim.Claim{OID: 4294967295, All: true}

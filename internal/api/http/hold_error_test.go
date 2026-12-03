@@ -25,6 +25,8 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
+// TestWriteHoldError checks the status and the body of the answer for a
+// busy table, for options that are not valid and for any other error.
 func TestWriteHoldError(t *testing.T) {
 	busy := fmt.Errorf("node n1: %w", &utils.TableBusyError{
 		Node:   "n1",

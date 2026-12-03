@@ -1204,11 +1204,12 @@ func holdMtreeTables(w http.ResponseWriter, task *mtree.MerkleTreeTask) bool {
 	return false
 }
 
-// writeHoldError writes the answer for an error of HoldTables: 409 Conflict
-// for a busy table, 400 Bad Request for options that are not valid, and
-// 500 Internal Server Error for any other failure, such as a node that ACE cannot reach. The answer of a
-// 500 has a fixed message: the error can hold details of the connection,
-// such as the host and the user, so only the log has it.
+// writeHoldError writes the answer for an error of the hold of the tables
+// of a task: 409 Conflict for a busy table, 400 Bad Request for options that
+// are not valid, and 500 Internal Server Error for any other failure, such
+// as a node that ACE cannot reach. The answer of a 500 has a fixed message:
+// the error can hold details of the connection, such as the host and the
+// user, so only the log has it.
 func writeHoldError(w http.ResponseWriter, err error) {
 	var busy *utils.TableBusyError
 	switch {

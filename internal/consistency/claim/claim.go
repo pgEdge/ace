@@ -14,12 +14,13 @@
 //
 // A command keeps one connection on each node for its whole run and shows
 // its claim in the application_name of that connection: "ace <command>
-// <claim> <tag>", for example "ace mtree update w16384 1f2e3d4c5b6a79880a1b2c3d".
-// The claim is "-" for no table, or a mode and a target. The mode is "w" on
-// a node where the command can change the table and "r" on a node where it
-// only reads it. The target is the OID of the table on the node, "*" for a
-// set of tables that the command defines, or the OID and "*" for both. The
-// tag is the same for all sessions of one run and differs between runs.
+// <claim> <tag>", for example "ace mtree update w16384
+// 1f2e3d4c5b6a79880a1b2c3d". The claim is "-" for no table, or a mode and a
+// target. The mode is "w" on a node where the command can change the table
+// and "r" on a node where it only reads it. The target is the OID of the
+// table on the node, "*" for a set of tables that the command defines, or
+// the OID and "*" for both. The tag is the same for all sessions of one run
+// and differs between runs.
 //
 // A command sets its claim first and then looks in pg_stat_activity for the
 // sessions of other commands. Two commands that start at the same time both

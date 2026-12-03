@@ -194,7 +194,7 @@ func (m *MerkleTreeTask) poolOptions(cmd command) (auth.ConnectionOptions, error
 }
 
 // HoldTables takes the tables of the command of m.Mode on every node of the
-// task and keeps them until ReleaseTables. A command that starts while its
+// task and keeps them until they are released. A command that starts while its
 // tables are held uses them and does not take them again. The HTTP API
 // calls it before it answers, so that a busy table gets an answer at once.
 // An error of the options wraps ErrInvalidTask, and a busy table is a
