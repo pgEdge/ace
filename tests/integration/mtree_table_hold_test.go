@@ -391,12 +391,18 @@ func TestMtreeTableHoldEndsWithSession(t *testing.T) {
 
 // TestMtreeTeardownOnCheckedConnections checks that mtree teardown removes
 // the schema of ACE through the connections of its check of other
-// commands. The cluster information changes after the check and names a
-// port of n1 where no server listens; teardown must still remove the
-// schema on the servers that it checked, and needs no other connection.
+// commands. The pool of the teardown has one connection on each node, the
+// one that shows its claim, so teardown must do all its work on it. The
+// cluster information also changes after the check and names a port of n1
+// where no server listens; teardown must still remove the schema on the
+// servers that it checked.
 func TestMtreeTeardownOnCheckedConnections(t *testing.T) {
 	h := newHoldEnv(t, "mtree_hold_moved")
 	td := h.task("mtree_hold_moved", "teardown")
+	td.MaxConnections = 1
+	ctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
+	defer cancel()
+	td.Ctx = ctx
 	require.NoError(t, td.HoldTables())
 	defer td.ReleaseTables()
 
