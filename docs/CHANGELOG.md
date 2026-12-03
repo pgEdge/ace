@@ -319,6 +319,21 @@ All notable changes to ACE will be captured in this document. This project follo
   a user table selects rows by the primary key, and the setting
   discourages the planner from using a sequential scan when an index scan
   of the key is available; it does not forbid one.
+- **CDC finds the leaf of a changed key with one index probe.** The tree
+  table of a Merkle tree has a new index on `(range_start, node_position)`
+  of its leaves, which `mtree build` creates. Before, each transaction that
+  CDC applied read all leaves of the tree, so on a large tree with many
+  small transactions `mtree update` and `mtree listen` could fall behind
+  the slot. Build the trees of an earlier ACE again to get the index. A
+  tree whose bound is too large for an index entry has no index; when
+  `mtree update` splits a leaf at such a bound, the tree loses the index.
+- `mtree build` checks that the leaves of the new tree follow each other:
+  each leaf must start where the leaf before it ends and not after its own
+  end, and the last leaf, and only the last leaf, must have no end. The
+  bounds are compared as values of the key type, in the collation of the
+  key. A `--ranges-file` with gaps, overlaps, decreasing bounds or a last
+  leaf with an end now stops the build with an error, before the table
+  joins the CDC publication.
 - **mtree commands stop when a primary key column has another collation
   on a node, and table-diff warns.** The collation decides the order of the
   key, and the blocks are key ranges. mtree builds its leaves and the

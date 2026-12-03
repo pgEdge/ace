@@ -623,6 +623,18 @@ func renumberBlockRanges(ranges []types.BlockRange) bool {
 	return changed
 }
 
+// leafOutOfOrderError reports the first leaf of a new tree that breaks the
+// order of the leaves.
+func (m *MerkleTreeTask) leafOutOfOrderError(pos int64) error {
+	src := ""
+	if m.RangesFile != "" {
+		src = fmt.Sprintf(" (the ranges come from %s)", m.RangesFile)
+	}
+	return fmt.Errorf("leaf %d of the new tree is out of order%s: "+
+		"each leaf must start where the leaf before it ends and not after its own end, "+
+		"and the last leaf, and only the last leaf, must have no end", pos, src)
+}
+
 func (m *MerkleTreeTask) MtreeInit() (err error) {
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeInit, nil)
 	defer func() {
@@ -1558,6 +1570,12 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		nodeNames = append(nodeNames, nodeInfo["Name"].(string))
 	}
 
+	if m.RangesFile != "" {
+		if err := m.checkRangesFile(pools[refName], refName, maxRows, blockRanges); err != nil {
+			return err
+		}
+	}
+
 	// Add the table to the publication on every node before any leaf is
 	// hashed. A later change is then in the leaf hash, in the CDC stream
 	// that mtree update reads, or in both; an earlier one could be in
@@ -1775,6 +1793,10 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 			err = m.buildParentNodes(tx)
 			if err != nil {
 				return fmt.Errorf("failed to build parent nodes on node %s: %w", name, err)
+			}
+
+			if err := m.createLeafIndex(tx, mtreeTableName); err != nil {
+				return fmt.Errorf("failed to create the leaf index on node %s: %w", name, err)
 			}
 
 			logger.Info("Merkle tree built successfully on %s", name)
@@ -2108,8 +2130,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 
 		if len(blocksToSplit) > 0 {
 			fmt.Printf("Found %d blocks that may need splitting\n", len(blocksToSplit))
-			_, err := m.splitBlocks(tx, m.nodeCastTypes(fmt.Sprint(nodeInfo["Name"])), blocksToSplit)
-			if err != nil {
+			if err := m.splitLeaves(tx, mtreeTableName, m.nodeCastTypes(fmt.Sprint(nodeInfo["Name"])), blocksToSplit); err != nil {
 				return err
 			}
 		}
@@ -2179,6 +2200,37 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	resultCtx["nodes_processed"] = len(m.ClusterNodes)
 
 	return nil
+}
+
+// splitLeaves cuts the leaves of blocksToSplit in the tree table mtreeTable.
+// A new bound can be too large for an entry of the leaf index, as at build.
+// The split then runs again without the index: the tree keeps the bound and
+// loses the index, and CDC finds the leaf of a key by a scan of the leaves.
+func (m *MerkleTreeTask) splitLeaves(tx pgx.Tx, mtreeTable string, castTypes map[string]string, blocksToSplit []types.BlockRange) error {
+	sp, err := tx.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin a savepoint: %w", err)
+	}
+	_, err = m.splitBlocks(sp, castTypes, blocksToSplit)
+	if err == nil {
+		return sp.Commit(m.Ctx)
+	}
+	if rbErr := sp.Rollback(m.Ctx); rbErr != nil {
+		return errors.Join(err, rbErr)
+	}
+	if !queries.IsIndexEntryTooLarge(err) {
+		return err
+	}
+	dropped, dropErr := queries.DropMtreeLeafIndex(m.Ctx, tx, mtreeTable)
+	if dropErr != nil {
+		return errors.Join(err, dropErr)
+	}
+	if !dropped {
+		return err
+	}
+	logger.Info("Merkle tree %s loses its leaf index because a new bound is too large for it, so CDC on this tree reads all leaves to find the leaf of a key: %v", mtreeTable, err)
+	_, err = m.splitBlocks(tx, castTypes, blocksToSplit)
+	return err
 }
 
 // splitBlocks cuts each leaf of blocksToSplit that holds more than the block
@@ -3094,10 +3146,43 @@ func (m *MerkleTreeTask) hashBlocksOnNodes(ctx context.Context, pools map[string
 }
 
 // insertBlockRanges adds the ranges of the leaves on a node with the cast
-// types castTypes.
+// types castTypes, and checks that the leaves follow each other. CDC takes
+// the leaf of a key as the leaf with the largest start that is not greater
+// than the key, which is the leaf that holds the key only when the leaves
+// follow each other. Ranges from a file are not checked anywhere else.
 func (m *MerkleTreeTask) insertBlockRanges(conn queries.DBQuerier, castTypes map[string]string, ranges []types.BlockRange) error {
 	mtreeTable := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}.Sanitize()
-	return queries.InsertBlockRanges(m.Ctx, conn, mtreeTable, m.Key, castTypes, ranges)
+	if err := queries.InsertBlockRanges(m.Ctx, conn, mtreeTable, m.Key, castTypes, ranges); err != nil {
+		return err
+	}
+	pos, found, err := queries.FindLeafOutOfOrder(m.Ctx, conn, mtreeTable)
+	if err != nil {
+		return err
+	}
+	if found {
+		return m.leafOutOfOrderError(pos)
+	}
+	return nil
+}
+
+// checkRangesFile checks, on the node nodeName, that the leaves from the
+// ranges file follow each other, before the table joins the publication. It
+// builds the leaves in a transaction that it rolls back, so a bad file
+// leaves the cluster as it was. All nodes have the same collation of the
+// key, so one node is enough.
+func (m *MerkleTreeTask) checkRangesFile(pool *pgxpool.Pool, nodeName string, totalRows int64, ranges []types.BlockRange) error {
+	tx, err := pool.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction on node %s: %w", nodeName, err)
+	}
+	defer tx.Rollback(m.Ctx)
+	if err := m.createMtreeObjects(tx, totalRows, len(ranges)); err != nil {
+		return fmt.Errorf("failed to create mtree objects on node %s: %w", nodeName, err)
+	}
+	if err := m.insertBlockRanges(tx, m.nodeCastTypes(nodeName), ranges); err != nil {
+		return fmt.Errorf("failed to check the ranges of %s on node %s: %w", m.RangesFile, nodeName, err)
+	}
+	return nil
 }
 
 // createMtreeObjects writes the metadata row of the tree in tx, with the
@@ -3297,4 +3382,26 @@ func (m *MerkleTreeTask) wantBoundColumns(db queries.DBQuerier) ([]boundColumn, 
 		cols = append(cols, boundColumn{treeTable, col, keyColumn, rangeType})
 	}
 	return cols, nil
+}
+
+// createLeafIndex gives the new tree table mtreeTable, in tx, the leaf index
+// that lets CDC find the leaf of a key with one probe. A tree with a bound
+// too large for an index entry gets no index; CDC then finds the same leaf
+// by a scan of the leaves, only slower. The index is created after the
+// leaves, so a large bound cannot stop the build.
+func (m *MerkleTreeTask) createLeafIndex(tx pgx.Tx, mtreeTable string) error {
+	sp, err := tx.Begin(m.Ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin a savepoint: %w", err)
+	}
+	defer sp.Rollback(m.Ctx)
+	err = queries.CreateMtreeLeafIndex(m.Ctx, sp, mtreeTable)
+	if errors.Is(err, queries.ErrNoLeafIndex) {
+		logger.Info("Merkle tree %s gets no leaf index, so CDC on this tree reads all leaves to find the leaf of a key: %v", mtreeTable, err)
+		return sp.Rollback(m.Ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return sp.Commit(m.Ctx)
 }

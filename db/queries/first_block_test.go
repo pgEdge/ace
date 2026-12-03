@@ -60,7 +60,7 @@ func TestFirstBlockTemplatesHaveNoLowerBound(t *testing.T) {
 		want string
 	}{
 		{"UpdateMtreeCounters", SQLTemplates.UpdateMtreeCounters,
-			base(updateCountersData), "mt.node_position = 0 OR"},
+			base(updateCountersData), "LIMIT 1), 0) AS node_position"},
 		{"FindBlocksToMerge/simple", SQLTemplates.FindBlocksToMerge,
 			base(map[string]any{"SimplePrimaryKey": true, "Key": simpleKey}), "WHEN t1.node_position = 0"},
 		{"FindBlocksToMerge/composite", SQLTemplates.FindBlocksToMerge,
