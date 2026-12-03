@@ -2,6 +2,8 @@
 
 Builds a Merkle tree for a table on all nodes (after `mtree init`).
 
+The command holds the table while it runs. If another ACE command holds it, the command does nothing and stops with exit code `4` (see [One command at a time on a table](index.md#one-command-at-a-time-on-a-table)).
+
 **Usage**
 
 ```

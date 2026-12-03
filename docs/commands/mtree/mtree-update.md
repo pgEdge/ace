@@ -2,6 +2,8 @@
 
 Manually applies changes to a table’s Merkle tree (also supports rebalancing).
 
+The command holds the table while it runs. If another ACE command holds it, the command does nothing and stops with exit code `4` (see [One command at a time on a table](index.md#one-command-at-a-time-on-a-table)).
+
 **Usage**
 ```
 ./ace mtree update [flags] [cluster_name] <schema.table_name>

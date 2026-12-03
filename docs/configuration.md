@@ -24,7 +24,7 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 |---|---|
 | postgres --> statement_timeout | **Equivalent to Postgres `statement_timeout`.** Aborts any query that exceeds the specified time (ms). `0` disables and is the default. Set a non-zero value to guard long-running operations. |
 | postgres --> connection_timeout | **Equivalent to Postgres `connect_timeout`.** Max wait to connect (s). `0` = wait indefinitely. **Default: 10** |
-| postgres --> application_name | Value reported in `application_name`. **Default: "ACE"** |
+| postgres --> application_name | Value reported in `application_name`. The connections of mtree commands use `ace mtree <command> <claim> <tag>` instead, so that other mtree commands can find them (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)). **Default: "ACE"** |
 | postgres --> tcp_keepalives_idle | TCP keepalive idle time (s). **Default: 30** |
 | postgres --> tcp_keepalives_interval | TCP keepalive interval (s). **Default: 10** |
 | postgres --> tcp_keepalives_count | Number of keepalive probes before drop. **Default: 5** |

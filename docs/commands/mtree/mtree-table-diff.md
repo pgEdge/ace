@@ -3,15 +3,14 @@
 Compares Merkle trees of a table across nodes to find inconsistencies.  
 By default, updates trees first using CDC.
 
-If a node's replication slot is already held by another consumer — normally a
-running `mtree listen`, but also a concurrent `table-diff`/`update` on the same
-node (the slot is shared across all of a node's Merkle trees) — `table-diff`
-skips the CDC drain for that node (printing a warning) and compares against the
-already-maintained tree instead of failing. The comparison is best-effort and
+The command holds the table while it runs, and stops with exit code `4` if another ACE command holds it (see [One command at a time on a table](index.md#one-command-at-a-time-on-a-table)). A running `mtree listen` is the exception: on each node where it holds the table, `table-diff` does not read the slot and compares the tree that `mtree listen` keeps.
+
+The CDC drain of a node changes the trees of all tables that CDC tracks there (the slot is shared across all of a node's Merkle trees). If another mtree command holds one of these tables, for example a build or an update of another table, or if another consumer holds the slot, for example an `mtree listen` of an earlier ACE release, `table-diff` skips the CDC drain for that node (printing a warning) and compares against the already-maintained tree instead of failing. Whenever the drain of a node is skipped, `table-diff` exits with code `3` (incomplete). The comparison is best-effort and
 may omit the most recent changes on those nodes, so divergence can be
 under-reported; the skipped nodes are listed in the diff summary
-(`cdc_skipped_nodes`). Ensure no `mtree listen` or other mtree operation is
-holding the node's slot, then re-run, if you need a guaranteed-current drain.
+(`cdc_skipped_nodes`). If you need the drain, make sure that no other mtree
+command runs on the node, so that none holds a tracked table or the slot of
+the node, then re-run.
 
 **Usage**
 

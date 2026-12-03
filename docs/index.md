@@ -39,7 +39,7 @@ In an eventually consistent multi-master system, nodes may potentially diverge d
 - **Problem:** Very large tables make full scans impractical.
 - **Approach:** Use [Merkle trees](commands/mtree/index.md):
   - Initialize (`mtree init`) and build the tree (`mtree build`) once for each table, then use `mtree table-diff` for faster comparisons.
-  - Optionally keep trees current with `mtree listen` for real-time tree updates, and save time during `mtree table-diff`.
+  - Optionally keep trees current with `mtree listen` for real-time tree updates. `mtree table-diff` then compares the trees that it keeps and exits with code `3` (incomplete); stop `mtree listen` for a diff that is current to the present moment.
 
 ## Simplifying ACE Operations
 
