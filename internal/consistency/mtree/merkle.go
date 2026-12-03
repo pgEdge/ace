@@ -827,9 +827,10 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	// Every table with a tree is taken on every node before any node is
-	// changed, so teardown does not remove a tree that another command
-	// works with. Force skips this.
+	// Before any node is changed, teardown makes sure that no other mtree
+	// command works on the nodes, so it does not remove a tree that another
+	// command works with, and it keeps the nodes for its whole run. Force
+	// skips this.
 	if m.Force {
 		logger.Warn("mtree teardown --force: the trees are removed even if other ACE commands work with them")
 	} else {
@@ -857,11 +858,23 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 // the drop hit a schema that was not checked.
 func (m *MerkleTreeTask) teardownOneNode(nodeInfo map[string]any) error {
 	nodeName := nodeInfo["Name"]
-	pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
-	if err != nil {
-		return fmt.Errorf("failed to get connection pool for node %s: %w", nodeName, err)
+	// After the check of other commands, teardown uses the pool of that
+	// check, so the drop goes to the server that was checked, also if the
+	// cluster information changed in the meantime. A node that the check
+	// did not see is not changed.
+	var pool *pgxpool.Pool
+	var err error
+	if m.held != nil {
+		if pool, err = m.heldPool(fmt.Sprint(nodeName)); err != nil {
+			return fmt.Errorf("teardown did not check node %s for other mtree commands: %w", nodeName, err)
+		}
+	} else {
+		pool, err = auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+		if err != nil {
+			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeName, err)
+		}
+		defer pool.Close()
 	}
-	defer pool.Close()
 
 	exists, err := m.checkAceSchema(pool, nodeName)
 	if err != nil {
@@ -1951,6 +1964,9 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			return err
 		}
 	}
+	// A task can run more than once; the nodes of an earlier run do not
+	// count.
+	m.CDCSkippedNodes = nil
 
 	var (
 		recorder *taskstore.Recorder
