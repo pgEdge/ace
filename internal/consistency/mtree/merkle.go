@@ -657,12 +657,49 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 
 	cfg := config.Get().MTree.CDC
 
+	// A node where init already ran keeps its trees, its publication, its
+	// slot and the list of tracked tables. Every node is checked before
+	// any node is changed. A schema that init did not create is reported
+	// first: it needs the user to act before any init.
+	var initialised error
+	for _, nodeInfo := range m.ClusterNodes {
+		exists, err := m.nodeHasAceSchema(nodeInfo)
+		if err != nil {
+			return err
+		}
+		if exists && initialised == nil {
+			initialised = m.alreadyInitialisedError(nodeInfo["Name"])
+		}
+	}
+	if initialised != nil {
+		return initialised
+	}
 	for _, nodeInfo := range m.ClusterNodes {
 		if err := m.initOneNode(nodeInfo, cfg.PublicationName, cfg.SlotName); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// nodeHasAceSchema reports whether the schema of ACE exists on the node. A
+// schema that mtree init did not create is an error. It only reads the
+// catalog.
+func (m *MerkleTreeTask) nodeHasAceSchema(nodeInfo map[string]any) (bool, error) {
+	pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
+	if err != nil {
+		return false, fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+	}
+	defer pool.Close()
+	return m.checkAceSchema(pool, nodeInfo["Name"])
+}
+
+// alreadyInitialisedError is the error of mtree init on a node that has the
+// schema of ACE.
+func (m *MerkleTreeTask) alreadyInitialisedError(nodeName any) error {
+	return fmt.Errorf("node %s: the schema %s exists: %w; nothing was changed. "+
+		"HINT: to start change tracking again from nothing, run 'mtree teardown' first; it removes all trees of the node",
+		nodeName, pgx.Identifier{m.aceSchema()}.Sanitize(), ErrAlreadyInitialised)
 }
 
 // initOneNode runs MtreeInit on a single node in three phases:
@@ -677,8 +714,9 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 //  3. Phase C (tx 2): persist slot/start_lsn/pub_commit_lsn into
 //     ace_cdc_metadata.
 //
-// Before phase A, the schema of ACE is created if it does not exist. A
-// schema that exists but that mtree init did not create is an error.
+// Before phase A, the schema of ACE is created. A schema that exists is an
+// error: either mtree init already ran on the node, or mtree init did not
+// create it.
 //
 // Each iteration runs inside this function so deferred Close/Rollback
 // calls fire per-node rather than at MtreeInit return.
@@ -695,15 +733,25 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 	if err != nil {
 		return err
 	}
-	if !exists {
-		// One transaction: no one sees the schema before it has the mark
-		// and before other roles lose their privileges on it.
-		err := pgx.BeginFunc(m.Ctx, pool, func(tx pgx.Tx) error {
-			return queries.CreateAceSchema(m.Ctx, tx, m.aceSchema())
-		})
-		if err != nil {
-			return fmt.Errorf("failed to create schema %s on node %s: %w", m.aceSchema(), nodeInfo["Name"], err)
-		}
+	if exists {
+		return m.alreadyInitialisedError(nodeInfo["Name"])
+	}
+	// One transaction: no one sees the schema before it has the mark and
+	// before other roles lose their privileges on it. Another mtree init
+	// that runs at the same time on the node makes the schema first, and
+	// CREATE SCHEMA here fails: with a duplicate schema if the other init
+	// committed before, or with a unique violation on the index of schema
+	// names if it committed while CREATE SCHEMA waited for it.
+	err = pgx.BeginFunc(m.Ctx, pool, func(tx pgx.Tx) error {
+		return queries.CreateAceSchema(m.Ctx, tx, m.aceSchema())
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == duplicateSchema ||
+		(pgErr.Code == uniqueViolation && pgErr.ConstraintName == schemaNameIndex)) {
+		return m.alreadyInitialisedError(nodeInfo["Name"])
+	}
+	if err != nil {
+		return fmt.Errorf("failed to create schema %s on node %s: %w", m.aceSchema(), nodeInfo["Name"], err)
 	}
 
 	var pubCommitLSN string
