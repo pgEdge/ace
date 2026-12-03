@@ -13,19 +13,27 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgedge/ace/db/queries"
+	"github.com/pgedge/ace/internal/consistency/claim"
 	"github.com/pgedge/ace/internal/consistency/mtree"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
+	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// mtreeAppName starts the application_name of every session of an mtree
+// command.
+const mtreeAppName = claim.Prefix + "mtree "
 
 // holdEnv is a table with a Merkle tree on n1 and n2 for the tests of the
 // hold of a table by an mtree command.
@@ -103,8 +111,8 @@ func (h *holdEnv) claims(pool *pgxpool.Pool, table string) int {
 	var n int
 	q := `SELECT count(*) FROM pg_stat_activity
 		WHERE datname = current_database() AND starts_with(application_name, $1)
-			AND split_part(application_name, ' ', 4) IN (to_regclass($2)::oid::text, to_regclass($2)::oid::text || '*')`
-	args := []any{queries.MtreeAppNamePrefix, pgx.Identifier{testSchema, table}.Sanitize()}
+			AND split_part(application_name, ' ', 4) IN ('w' || to_regclass($2)::oid::text, 'w' || to_regclass($2)::oid::text || '*')`
+	args := []any{mtreeAppName, pgx.Identifier{testSchema, table}.Sanitize()}
 	if table == "" {
 		q = `SELECT count(*) FROM pg_stat_activity
 			WHERE datname = current_database() AND starts_with(application_name, $1)
@@ -121,12 +129,12 @@ func (h *holdEnv) claimPID(pool *pgxpool.Pool, table string) int {
 	var pid int
 	q := `SELECT pid FROM pg_stat_activity
 		WHERE datname = current_database() AND starts_with(application_name, $1)
-			AND split_part(application_name, ' ', 4) = to_regclass($2)::oid::text`
-	args := []any{queries.MtreeAppNamePrefix, pgx.Identifier{testSchema, table}.Sanitize()}
+			AND split_part(application_name, ' ', 4) = 'w' || to_regclass($2)::oid::text`
+	args := []any{mtreeAppName, pgx.Identifier{testSchema, table}.Sanitize()}
 	if table == "" {
 		q = `SELECT pid FROM pg_stat_activity
 			WHERE datname = current_database() AND starts_with(application_name, $1)
-				AND split_part(application_name, ' ', 4) = '*'`
+				AND split_part(application_name, ' ', 4) = 'w*'`
 		args = args[:1]
 	}
 	require.NoError(h.t, pool.QueryRow(h.ctx, q, args...).Scan(&pid))
@@ -143,8 +151,8 @@ func (h *holdEnv) requireClaims(table string, want int) {
 			var n int
 			err := pool.QueryRow(h.ctx, `SELECT count(*) FROM pg_stat_activity
 				WHERE datname = current_database() AND starts_with(application_name, $1)
-					AND split_part(application_name, ' ', 4) IN (to_regclass($2)::oid::text, to_regclass($2)::oid::text || '*')`,
-				queries.MtreeAppNamePrefix, pgx.Identifier{testSchema, table}.Sanitize()).Scan(&n)
+					AND split_part(application_name, ' ', 4) IN ('w' || to_regclass($2)::oid::text, 'w' || to_regclass($2)::oid::text || '*')`,
+				mtreeAppName, pgx.Identifier{testSchema, table}.Sanitize()).Scan(&n)
 			return err == nil && n == want
 		}, 5*time.Second, 100*time.Millisecond, "want %d sessions that claim %s", want, table)
 	}
@@ -271,7 +279,7 @@ func TestMtreeTableHold(t *testing.T) {
 		h := h.with(t)
 		// A session of an mtree command that claims no table yet, as at
 		// the very start of a command. It does not stop an update.
-		pid := h.otherSession(h.env.N1Pool, queries.MtreeAppNamePrefix+"build - starting")
+		pid := h.otherSession(h.env.N1Pool, mtreeAppName+"build - starting")
 		busy := requireBusy(t, h.task("mtree_hold_a", "teardown").MtreeTeardown(), n1, "mtree build")
 		assert.Equal(t, pid, busy.Holder.BackendPID)
 		require.NoError(t, h.checked("mtree_hold_a", "update").UpdateMtree(true))
@@ -281,7 +289,7 @@ func TestMtreeTableHold(t *testing.T) {
 		h := h.with(t)
 		// A teardown that runs on n1 and claims no table. A command that
 		// comes after its look at the node stops too, also a first build.
-		pid := h.otherSession(h.env.N1Pool, queries.MtreeAppNamePrefix+"teardown - other")
+		pid := h.otherSession(h.env.N1Pool, mtreeAppName+"teardown - other")
 		busy := requireBusy(t, h.checked("mtree_hold_a", "update").UpdateMtree(true), n1, "mtree teardown")
 		assert.Equal(t, pid, busy.Holder.BackendPID)
 		name := pgx.Identifier{testSchema, "mtree_hold_late"}.Sanitize()
@@ -301,7 +309,7 @@ func TestMtreeTableHold(t *testing.T) {
 	t.Run("BusyOnOneNode", func(t *testing.T) {
 		h := h.with(t)
 		// Another process holds the table on n2 only.
-		name := fmt.Sprintf("%supdate %d other", queries.MtreeAppNamePrefix, h.oid(h.env.N2Pool, "mtree_hold_a"))
+		name := fmt.Sprintf("%supdate w%d other", mtreeAppName, h.oid(h.env.N2Pool, "mtree_hold_a"))
 		pid := h.otherSession(h.env.N2Pool, name)
 		busy := requireBusy(t, h.checked("mtree_hold_a", "update").UpdateMtree(true), n2, "mtree update")
 		assert.Equal(t, pid, busy.Holder.BackendPID)
@@ -378,6 +386,42 @@ func TestMtreeTableHoldEndsWithSession(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Minute):
 		t.Fatal("the release of a holder whose session ended hangs")
+	}
+}
+
+// TestMtreeTeardownOnCheckedConnections checks that mtree teardown removes
+// the schema of ACE through the connections of its check of other
+// commands. The cluster information changes after the check and names a
+// port of n1 where no server listens; teardown must still remove the
+// schema on the servers that it checked, and needs no other connection.
+func TestMtreeTeardownOnCheckedConnections(t *testing.T) {
+	h := newHoldEnv(t, "mtree_hold_moved")
+	td := h.task("mtree_hold_moved", "teardown")
+	require.NoError(t, td.HoldTables())
+	defer td.ReleaseTables()
+
+	data, err := os.ReadFile(td.ClusterName + ".json")
+	require.NoError(t, err)
+	var cluster types.ClusterConfig
+	require.NoError(t, json.Unmarshal(data, &cluster))
+	moved := false
+	for i := range cluster.NodeGroups {
+		if cluster.NodeGroups[i].Name == h.env.ServiceN1 {
+			cluster.NodeGroups[i].Port = "1"
+			moved = true
+		}
+	}
+	require.True(t, moved)
+	cluster.ClusterName = "mtree_hold_moved"
+	data, err = json.Marshal(cluster)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cluster.ClusterName+".json", data, 0o644))
+	t.Cleanup(func() { _ = os.Remove(cluster.ClusterName + ".json") })
+	td.ClusterName = cluster.ClusterName
+
+	require.NoError(t, td.MtreeTeardown())
+	for _, pool := range h.pools {
+		assert.False(t, schemaExists(t, h.ctx, pool, config.Cfg.MTree.Schema))
 	}
 }
 
