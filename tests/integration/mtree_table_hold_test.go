@@ -306,6 +306,28 @@ func TestMtreeTableHold(t *testing.T) {
 		requireBusy(t, build.HoldTables(), n1, "mtree teardown")
 	})
 
+	t.Run("FirstBuildStopsAfterTeardownCheck", func(t *testing.T) {
+		h := h.with(t)
+		// A real teardown that passed its check of other commands and has
+		// not removed anything yet. A first build that comes now stops, and
+		// so does an update of a table with a tree.
+		td := h.task("mtree_hold_a", "teardown")
+		require.NoError(t, td.HoldTables())
+		defer td.ReleaseTables()
+		name := pgx.Identifier{testSchema, "mtree_hold_after"}.Sanitize()
+		for _, pool := range h.pools {
+			execOK(t, h.ctx, pool, "CREATE TABLE IF NOT EXISTS "+name+" (id INT PRIMARY KEY, v TEXT)") // nosemgrep
+			execOK(t, h.ctx, pool, "INSERT INTO "+name+" VALUES (1, 'v')")                             // nosemgrep
+		}
+		defer func() {
+			for _, pool := range h.pools {
+				execOK(t, h.ctx, pool, "DROP TABLE IF EXISTS "+name) // nosemgrep
+			}
+		}()
+		requireBusy(t, h.checked("mtree_hold_after", "build").BuildMtree(), n1, "mtree teardown")
+		requireBusy(t, h.checked("mtree_hold_a", "update").UpdateMtree(true), n1, "mtree teardown")
+	})
+
 	t.Run("BusyOnOneNode", func(t *testing.T) {
 		h := h.with(t)
 		// Another process holds the table on n2 only.
