@@ -189,6 +189,20 @@ All notable changes to ACE will be captured in this document. This project follo
   comes to `bidirectional` through another rule or a default action stops
   the repair with an error.
 
+- **`mtree listen` holds the tables that CDC tracks.** While it runs,
+  `mtree update`, `mtree build` and `mtree teardown-table` of such a table
+  stop with exit code `4` (see "One command at a time on a table" in
+  Added). Before, `mtree update` ran next to `mtree listen`. Stop
+  `mtree listen` before you run them. `mtree table-diff` still runs next
+  to `mtree listen` and compares the trees that it keeps.
+- **An incomplete `mtree table-diff` exits with code `3`.** When the diff
+  skips the CDC drain of a node, because `mtree listen` holds the table,
+  another consumer holds the slot or another mtree command holds a
+  tracked table, it compares the tree as it is, and its result can miss
+  recent changes. Before, it exited with `0`. Now it exits with `3`
+  (incomplete), and its task context in the HTTP API has
+  `"incomplete": true`. Check scripts that read the exit code.
+
 ### Upgrading
 - **Build every Merkle tree again.** ACE does not upgrade Merkle trees
   of an earlier major version or their metadata table (see
@@ -230,6 +244,33 @@ All notable changes to ACE will be captured in this document. This project follo
   writes a warning. Remove it from your commands, jobs and settings file.
 
 ### Added
+- **One command at a time on a table.** An mtree command takes its table
+  on every node of the command before it does any work: `mtree build`,
+  `mtree update`, `mtree table-diff` and `mtree teardown-table` take the
+  table of the command, and `mtree listen` takes every table that CDC
+  tracks. A second mtree command on a table that another one holds, from
+  any host, does nothing and stops at once. The one exception is
+  `mtree table-diff` of a table that `mtree listen` holds: it compares
+  the tree that `mtree listen` keeps ("One command at a time on a table"
+  in the mtree documentation says when its result is incomplete). The
+  error names the node, the table and the holder (command, backend PID,
+  and client address and start time when the role of ACE may see them)
+  and says how to stop a holder that hangs. The exit code is `4`, the
+  HTTP API answers `409 Conflict` with `"error": "table_busy"` before it
+  starts a task, and Go callers can check `ErrTableBusy` with
+  `errors.Is`. A command shows the table that it takes in the
+  `application_name` of a connection that it keeps for its whole run,
+  `ace mtree <command> <claim> <tag>`, and looks in `pg_stat_activity`
+  for another command that claims the same table. The claim ends with the
+  session, so a command of a process that died holds nothing. The CDC
+  drain of `mtree update` and `mtree table-diff` takes all tracked tables
+  of a node for its time and is skipped on a node where another command
+  holds a table. `mtree teardown` stops while any other mtree command
+  works on a node, also a first build of a table that has no tree yet.
+  `mtree update` now opens its pools once for the whole run.
+  `mtree teardown --force` (`force` in the HTTP API) removes the trees
+  without this check. A pooler in transaction mode is not supported for
+  mtree commands.
 - **Diff result directory.** `table-diff` and `mtree table-diff` (and the
   per-table runs of `repset-diff` and `schema-diff`) write the differing
   rows to disk while they compare the blocks, into a directory

@@ -42,7 +42,28 @@ For certificate generation, PostgreSQL SSL setup, and role mapping examples, see
 }
 ```
 
-Typical error codes: `400`, `401`, `404`, `405`, `500`.
+Typical error codes: `400`, `401`, `404`, `405`, `409`, `500`.
+
+An mtree request whose table another ACE process holds gets `409 Conflict` at once, and no task starts (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)). The one exception is `/mtree/diff` of a table that `mtree listen` holds: the task starts, as that section describes. The answer names the node, the table and the holder: its command and backend PID, and its client address (`host`) and start time when the role of ACE may see them. For `/mtree/teardown`, `table` is empty:
+
+```json
+{
+  "error": "table_busy",
+  "message": "table public.orders is busy on node n1: another ACE process works with the table (...); nothing was done. HINT: ...",
+  "node": "n1",
+  "table": "public.orders",
+  "holder": {
+    "host": "ace-01",
+    "ace_version": "3.1.0",
+    "command": "mtree update",
+    "arguments": {"task_id": "...", "invoked_by": "api"},
+    "started_at": "2026-12-03T10:00:00Z",
+    "backend_pid": 41377
+  }
+}
+```
+
+The `/mtree/build`, `/mtree/update`, `/mtree/diff`, `/mtree/teardown-table` and `/mtree/teardown` requests take their tables before they answer and keep them until the task ends.
 
 ## Task status
 
@@ -241,7 +262,11 @@ Request body:
 
 Stops CDC and drops the publication, the replication slot and the schema of ACE with all its objects on every selected node, as `mtree teardown` does.
 
-Request body: same as `/mtree/init`.
+Request body: same as `/mtree/init`, and:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `force` | bool | no | Remove the trees without the look for other mtree commands, even if they work on the nodes. Defaults to `false`. |
 
 ### POST /api/v1/mtree/teardown-table
 

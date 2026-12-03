@@ -205,12 +205,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/MtreeClusterRequest"
+              $ref: "#/components/schemas/MtreeTeardownRequest"
       responses:
         "202":
           $ref: "#/components/responses/TaskAccepted"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/TableBusy"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "405":
@@ -232,6 +234,8 @@ paths:
           $ref: "#/components/responses/TaskAccepted"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/TableBusy"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "405":
@@ -253,6 +257,8 @@ paths:
           $ref: "#/components/responses/TaskAccepted"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/TableBusy"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "405":
@@ -274,6 +280,8 @@ paths:
           $ref: "#/components/responses/TaskAccepted"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/TableBusy"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "405":
@@ -295,6 +303,8 @@ paths:
           $ref: "#/components/responses/TaskAccepted"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/TableBusy"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "405":
@@ -368,6 +378,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+    TableBusy:
+      description: Another ACE process works with the table; nothing was done. A /mtree/diff request of a table that mtree listen holds does not get this answer; its task starts (see "One command at a time on a table" in the mtree documentation).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TableBusyResponse"
     InternalServerError:
       description: Internal server error.
       content:
@@ -381,6 +397,37 @@ components:
       properties:
         error:
           type: string
+    TableBusyResponse:
+      type: object
+      required: [error, message, node, table]
+      properties:
+        error:
+          type: string
+          enum: [table_busy]
+        message:
+          type: string
+        node:
+          type: string
+        table:
+          type: string
+        holder:
+          type: object
+          description: The ACE command that holds the table, from its session in pg_stat_activity. host is the client address of the session. Parts that are not known, or that the role of ACE may not see, are left out.
+          properties:
+            host:
+              type: string
+            ace_version:
+              type: string
+            command:
+              type: string
+            arguments:
+              type: object
+              additionalProperties: true
+            started_at:
+              type: string
+              format: date-time
+            backend_pid:
+              type: integer
     TaskSubmissionResponse:
       type: object
       required: [task_id, status]
@@ -643,6 +690,20 @@ components:
           $ref: "#/components/schemas/Nodes"
         quiet:
           type: boolean
+    MtreeTeardownRequest:
+      type: object
+      properties:
+        cluster:
+          type: string
+        dbname:
+          type: string
+        nodes:
+          $ref: "#/components/schemas/Nodes"
+        quiet:
+          type: boolean
+        force:
+          type: boolean
+          description: Remove the trees without the look for other mtree commands, even if they work on the nodes.
     MtreeTableRequest:
       type: object
       required: [table]
