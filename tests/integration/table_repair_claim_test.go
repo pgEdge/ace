@@ -15,7 +15,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -161,6 +164,58 @@ func TestTableRepairClaim(t *testing.T) {
 			require.NoError(t, task.Run(false))
 		})
 		require.Equal(t, []int{pid}, repairClaims(t, ctx, env.N2Pool, table))
+	})
+
+	t.Run("dry_run_with_plan_keeps_sessions", func(t *testing.T) {
+		diffFile := prepare(t)
+		// A dry run with a repair plan compares values on the nodes when
+		// it runs, on the connections that it kept since its preparation.
+		plan := `
+version: 1
+tables:
+  ` + table + `:
+    default_action: { type: keep_n1 }
+    rules:
+      - name: delete_extras_on_n2
+        diff_type: [missing_on_n1]
+        action: { type: delete }
+      - name: insert_missing_on_n2
+        diff_type: [missing_on_n2]
+        action:
+          type: apply_from
+          from: n1
+          mode: insert
+      - name: prefer_changed_email_from_n2
+        diff_type: [row_mismatch]
+        columns_changed: [email]
+        when: "NOT (n2.email = n1.email)"
+        action: { type: keep_n2 }
+`
+		planPath := filepath.Join(t.TempDir(), "repair.yaml")
+		require.NoError(t, os.WriteFile(planPath, []byte(plan), 0o644))
+		// New sessions of the role of ACE end after one second without a
+		// query. The repair must turn this off in each session that it
+		// keeps, as soon as it opens it, also in a dry run.
+		for _, pool := range []*pgxpool.Pool{env.N1Pool, env.N2Pool} {
+			_, err := pool.Exec(ctx, "ALTER ROLE CURRENT_USER SET idle_session_timeout = '1s'")
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, err := pool.Exec(context.Background(), "ALTER ROLE CURRENT_USER RESET idle_session_timeout")
+				assert.NoError(t, err)
+			})
+		}
+
+		task := env.newTableRepairTask("", table, diffFile)
+		task.RepairPlanPath = planPath
+		task.DryRun = true
+		t.Cleanup(task.Close)
+		require.NoError(t, task.ValidateAndPrepare())
+		// Longer than the timeout of the role: the server would end a
+		// session of the repair that still had it.
+		time.Sleep(2 * time.Second)
+		captureOutput(t, func() {
+			require.NoError(t, task.Run(true))
+		})
 	})
 
 	t.Run("released_after_run", func(t *testing.T) {
