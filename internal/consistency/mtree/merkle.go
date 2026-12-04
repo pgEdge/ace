@@ -2222,9 +2222,10 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 				if err := cdc.UpdateFromCDC(ctx, nodeInfo); err != nil {
 					name := fmt.Sprintf("%v", nodeInfo["Name"])
 					// The slot is held by another active consumer, for
-					// example an 'mtree listen' of an earlier ACE. Skip this
-					// node's CDC catch-up (best-effort) and compare against the
-					// already-maintained tree rather than failing the whole run.
+					// example an 'mtree listen' of an earlier ACE. Skip
+					// the CDC catch-up of this node (best effort) and
+					// compare the tree as it is, rather than failing the
+					// whole run.
 					if errors.Is(err, cdc.ErrSlotBusy) {
 						logger.Warn("node %s: replication slot is held by another consumer "+
 							"(for example an 'mtree listen'); skipping this node's CDC drain and comparing "+
