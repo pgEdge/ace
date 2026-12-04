@@ -1476,7 +1476,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	cfg := config.Get().MTree.CDC
 	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
 
-	// Safety net for early returns. The row-estimate loop closes pools
+	// Safety net for early returns. The connect loop closes pools
 	// itself on its error path, and the per-node build loop closes each
 	// node's pool via its inner deferred close, but neither covers
 	// pools belonging to nodes the build loop never reaches when an
@@ -1514,10 +1514,6 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		}
 	}
 
-	logger.Info("Getting row estimates from all nodes...")
-	var maxRows int64
-	var refNode map[string]any
-	successfulEstimates := 0
 	for _, nodeInfo := range m.ClusterNodes {
 		pool, err := auth.GetSizedClusterNodeConnection(nodeInfo, auth.ConnectionOptions{PoolSize: poolSize})
 		if err != nil {
@@ -1538,7 +1534,37 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		if err := queries.CheckMetadataTable(m.Ctx, pool); err != nil && !isMissingTreeErr(err) {
 			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
 		}
+		if m.Analyse {
+			ok, err := queries.CanAnalyzeTable(m.Ctx, pool, m.Schema, m.Table)
+			if err != nil {
+				return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
+			}
+			if !ok {
+				return fmt.Errorf("node %s: the role of ACE may not run ANALYZE on %s; the server would skip the table",
+					nodeInfo["Name"], m.QualifiedTableName)
+			}
+		}
+	}
 
+	// The row estimates below read the statistics of the table, so ANALYZE
+	// runs first. The user asked for fresh statistics: a failure on any
+	// node stops the build.
+	if m.Analyse {
+		for _, nodeInfo := range m.ClusterNodes {
+			name := nodeInfo["Name"].(string)
+			logger.Info("Running ANALYZE on %s on node %s", m.QualifiedTableName, name)
+			if err := queries.AnalyzeTable(m.Ctx, pools[name], m.Schema, m.Table); err != nil {
+				return fmt.Errorf("node %s: %w", name, err)
+			}
+		}
+	}
+
+	logger.Info("Getting row estimates from all nodes...")
+	var maxRows int64
+	var refNode map[string]any
+	successfulEstimates := 0
+	for _, nodeInfo := range m.ClusterNodes {
+		pool := pools[nodeInfo["Name"].(string)]
 		count, err := queries.GetRowCountEstimate(m.Ctx, pool, m.Schema, m.Table)
 		if err != nil {
 			logger.Warn("Warning: Could not get row estimate from node %s: %v", nodeInfo["Name"], err)

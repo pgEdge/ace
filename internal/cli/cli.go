@@ -392,7 +392,7 @@ func SetupCLI(version string) *cli.Command {
 		&cli.BoolFlag{
 			Name:    "analyse",
 			Aliases: []string{"a"},
-			Usage:   "Run ANALYZE on the table",
+			Usage:   "Run ANALYZE on the table on every node before the build",
 			Value:   false,
 		},
 		&cli.BoolFlag{

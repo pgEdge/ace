@@ -273,7 +273,7 @@ Request body:
 | `max_cpu_ratio` | float | no | Defaults to `0.5`. |
 | `max_connections` | int | no | Max DB connections per node (at least 3). Defaults to `mtree.max_connections`, or derived from `max_cpu_ratio`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
-| `analyse` | bool | no | Analyze table statistics. |
+| `analyse` | bool | no | Run `ANALYZE` on the table on every node before the build. A failure stops the build. |
 | `recreate_objects` | bool | no | Drop/recreate Merkle tree objects. |
 | `write_ranges` | bool | no | Persist computed ranges. |
 | `ranges_file` | string | no | File path for reading/writing ranges. |

@@ -115,6 +115,8 @@ type Templates struct {
 	CreateCDCMetadataTable           *template.Template
 	UpdateCDCMetadata                *template.Template
 	AlterPublicationAddTable         *template.Template
+	AnalyzeTable                     *template.Template
+	CanAnalyzeTable                  *template.Template
 	CreatePublication                *template.Template
 	CreateReplicationSlot            *template.Template
 	DropPublication                  *template.Template
@@ -191,6 +193,32 @@ var SQLTemplates = Templates{
 
 	AlterPublicationAddTable: template.Must(template.New("alterPublicationAddTable").Parse(`
 		ALTER PUBLICATION {{.PublicationName}} ADD TABLE {{.TableName}}
+	`)),
+
+	AnalyzeTable: template.Must(template.New("analyzeTable").Parse(`
+		ANALYZE {{.TableName}}
+	`)),
+
+	// The rule of the server for ANALYZE. A role that does not pass it gets
+	// a WARNING, and the server skips the table without an error. The owner
+	// of the database may analyze every table that is not shared. From
+	// PostgreSQL 17 a role needs the MAINTAIN privilege on the table; before
+	// 17 it needs to be the owner of the table. A superuser passes both.
+	CanAnalyzeTable: template.Must(template.New("canAnalyzeTable").Parse(`
+		SELECT
+			pg_catalog.pg_has_role(d.datdba, 'USAGE')
+			OR CASE
+				WHEN pg_catalog.current_setting('server_version_num')::int >= 170000
+				THEN pg_catalog.has_table_privilege(c.oid, 'MAINTAIN')
+				ELSE pg_catalog.pg_has_role(c.relowner, 'USAGE')
+			END
+		FROM
+			pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
+		WHERE
+			n.nspname = $1
+			AND c.relname = $2
 	`)),
 
 	// ONLY: without it, PostgreSQL drops the inheritance children too and
