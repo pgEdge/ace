@@ -684,6 +684,7 @@ components:
           type: boolean
         analyse:
           type: boolean
+          description: Run ANALYZE on the table on every node before the build. A failure stops the build.
         recreate_objects:
           type: boolean
         write_ranges:
