@@ -38,6 +38,9 @@ type ConnectionOptions struct {
 	// connection frees a slot on the server, and another client can take it
 	// before the pool opens the connection again.
 	KeepOpen bool
+	// ApplicationName, if set, is the application_name of every connection
+	// of the pool, in place of the one in the settings file.
+	ApplicationName string
 }
 
 // keepOpenLifetime is the connection lifetime and idle time of a KeepOpen
@@ -184,6 +187,7 @@ func toConnectionString(node map[string]any, dbName string) string {
 	return connStr
 }
 
+// GetClusterNodeConnection opens a pool to node with the options opts.
 func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts ConnectionOptions) (*pgxpool.Pool, error) {
 	connStr := toConnectionString(node, opts.DBName)
 	config, err := pgxpool.ParseConfig(connStr)
@@ -192,6 +196,7 @@ func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts Con
 	}
 	applyConnectionOptions(config, opts)
 	applyPostgresPoolConfig(config)
+	applyApplicationName(config, opts)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
@@ -199,6 +204,8 @@ func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts Con
 	return pool, nil
 }
 
+// GetSizedClusterNodeConnection opens a pool to node with the options
+// opts and no context of a request.
 func GetSizedClusterNodeConnection(node map[string]any, opts ConnectionOptions) (*pgxpool.Pool, error) {
 	connStr := toConnectionString(node, opts.DBName)
 	config, err := pgxpool.ParseConfig(connStr)
@@ -207,6 +214,7 @@ func GetSizedClusterNodeConnection(node map[string]any, opts ConnectionOptions) 
 	}
 	applyConnectionOptions(config, opts)
 	applyPostgresPoolConfig(config)
+	applyApplicationName(config, opts)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
@@ -635,6 +643,16 @@ func ensureRuntimeParams(params map[string]string) map[string]string {
 		return make(map[string]string)
 	}
 	return params
+}
+
+// applyApplicationName sets the application_name of opts on the config of a
+// pool. It runs after the settings of the settings file, so that it wins.
+func applyApplicationName(cfg *pgxpool.Config, opts ConnectionOptions) {
+	if cfg == nil || cfg.ConnConfig == nil || opts.ApplicationName == "" {
+		return
+	}
+	cfg.ConnConfig.RuntimeParams = ensureRuntimeParams(cfg.ConnConfig.RuntimeParams)
+	cfg.ConnConfig.RuntimeParams["application_name"] = opts.ApplicationName
 }
 
 func applyConnectionOptions(cfg *pgxpool.Config, opts ConnectionOptions) {

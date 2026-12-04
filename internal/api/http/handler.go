@@ -12,9 +12,11 @@ import (
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/mtree"
 	"github.com/pgedge/ace/internal/consistency/repair"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 type tableDiffRequest struct {
@@ -107,6 +109,24 @@ type mtreeClusterRequest struct {
 	DBName  string   `json:"dbname"`
 	Nodes   []string `json:"nodes"`
 	Quiet   bool     `json:"quiet"`
+}
+
+type mtreeTeardownRequest struct {
+	Cluster string   `json:"cluster"`
+	DBName  string   `json:"dbname"`
+	Nodes   []string `json:"nodes"`
+	Quiet   bool     `json:"quiet"`
+	Force   bool     `json:"force"`
+}
+
+// tableBusyResponse is the answer when another ACE process works with the
+// table of a command.
+type tableBusyResponse struct {
+	Error   string             `json:"error"`
+	Message string             `json:"message"`
+	Node    string             `json:"node"`
+	Table   string             `json:"table"`
+	Holder  *types.TableHolder `json:"holder,omitempty"`
 }
 
 type mtreeTableRequest struct {
@@ -459,7 +479,15 @@ func (s *APIServer) handleTableRepair(w http.ResponseWriter, r *http.Request) {
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
 
+	// The preparation takes the table on the nodes, so a table that
+	// another repair works with gets 409 Conflict at once. The task keeps
+	// the connections that hold the table until it ends.
 	if err := task.ValidateAndPrepare(); err != nil {
+		var busy *utils.TableBusyError
+		if errors.As(err, &busy) {
+			writeHoldError(w, err)
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -468,6 +496,7 @@ func (s *APIServer) handleTableRepair(w http.ResponseWriter, r *http.Request) {
 		task.Ctx = ctx
 		return task.Run(true)
 	}); err != nil {
+		task.Close()
 		logger.Error("failed to enqueue table-repair task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return
@@ -793,7 +822,7 @@ func (s *APIServer) handleMtreeTeardown(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var req mtreeClusterRequest
+	var req mtreeTeardownRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
@@ -818,6 +847,7 @@ func (s *APIServer) handleMtreeTeardown(w http.ResponseWriter, r *http.Request) 
 	task.Nodes = s.resolveNodes(req.Nodes)
 	task.QuietMode = req.Quiet
 	task.Mode = "teardown"
+	task.Force = req.Force
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
 	task.InvokeMethod = "api"
@@ -825,10 +855,16 @@ func (s *APIServer) handleMtreeTeardown(w http.ResponseWriter, r *http.Request) 
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
 
+	if !task.Force && !holdMtreeTables(w, task) {
+		return
+	}
+
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+		defer task.ReleaseTables()
 		task.Ctx = ctx
 		return task.MtreeTeardown()
 	}); err != nil {
+		task.ReleaseTables()
 		logger.Error("failed to enqueue mtree teardown task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return
@@ -889,10 +925,16 @@ func (s *APIServer) handleMtreeTeardownTable(w http.ResponseWriter, r *http.Requ
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
 
+	if !holdMtreeTables(w, task) {
+		return
+	}
+
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+		defer task.ReleaseTables()
 		task.Ctx = ctx
 		return task.MtreeTeardownTable()
 	}); err != nil {
+		task.ReleaseTables()
 		logger.Error("failed to enqueue mtree teardown-table task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return
@@ -970,10 +1012,16 @@ func (s *APIServer) handleMtreeBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !holdMtreeTables(w, task) {
+		return
+	}
+
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+		defer task.ReleaseTables()
 		task.Ctx = ctx
 		return task.BuildMtree()
 	}); err != nil {
+		task.ReleaseTables()
 		logger.Error("failed to enqueue mtree build task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return
@@ -1046,10 +1094,16 @@ func (s *APIServer) handleMtreeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !holdMtreeTables(w, task) {
+		return
+	}
+
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+		defer task.ReleaseTables()
 		task.Ctx = ctx
 		return task.UpdateMtree(true)
 	}); err != nil {
+		task.ReleaseTables()
 		logger.Error("failed to enqueue mtree update task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return
@@ -1126,10 +1180,16 @@ func (s *APIServer) handleMtreeDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !holdMtreeTables(w, task) {
+		return
+	}
+
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+		defer task.ReleaseTables()
 		task.Ctx = ctx
 		return task.DiffMtree()
 	}); err != nil {
+		task.ReleaseTables()
 		logger.Error("failed to enqueue mtree diff task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return
@@ -1139,6 +1199,44 @@ func (s *APIServer) handleMtreeDiff(w http.ResponseWriter, r *http.Request) {
 		TaskID: task.TaskID,
 		Status: "QUEUED",
 	})
+}
+
+// holdMtreeTables takes the tables of an mtree task before the API answers,
+// so that a table that another ACE process works with gets 409 Conflict at
+// once. It writes the answer and returns false if the task cannot start.
+// The task releases the tables when it ends.
+func holdMtreeTables(w http.ResponseWriter, task *mtree.MerkleTreeTask) bool {
+	err := task.HoldTables()
+	if err == nil {
+		return true
+	}
+	writeHoldError(w, err)
+	return false
+}
+
+// writeHoldError writes the answer for an error of the hold of the tables
+// of a task: 409 Conflict for a busy table, 400 Bad Request for options that
+// are not valid, and 500 Internal Server Error for any other failure, such
+// as a node that ACE cannot reach. The answer of a 500 has a fixed message:
+// the error can hold details of the connection, such as the host and the
+// user, so only the log has it.
+func writeHoldError(w http.ResponseWriter, err error) {
+	var busy *utils.TableBusyError
+	switch {
+	case errors.As(err, &busy):
+		writeJSON(w, http.StatusConflict, tableBusyResponse{
+			Error:   "table_busy",
+			Message: busy.Error(),
+			Node:    busy.Node,
+			Table:   busy.Table,
+			Holder:  busy.Holder,
+		})
+	case errors.Is(err, mtree.ErrInvalidTask):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		logger.Error("failed to take the tables of an mtree task: %v", err)
+		writeError(w, http.StatusInternalServerError, "unable to take the tables of the mtree task")
+	}
 }
 
 func (s *APIServer) resolveMtreeBlockSize(requested int) int {
