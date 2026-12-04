@@ -81,6 +81,21 @@ Repair reads the entries of each node pair from the diff result. An entry is one
 
 Run `table-diff` again after a failed repair. The new diff shows only the rows that are still different, with their current state. A failed row is not in it if the nodes became equal in another way, for example if the row that appeared on the target after the first diff has the same values as the source. For the full list of failed rows, use `failed_rows` in the report of `--generate-report`. The log lists at most 20 keys for each failed command.
 
+## One repair of a table at a time
+
+Before it changes anything, `table-repair` takes the table on every node of the repair, in the same way as the mtree commands (see [One command at a time on a table](../mtree/index.md#one-command-at-a-time-on-a-table)). A second `table-repair` of the same table stops at once, changes nothing and exits with the code 4. Its error names the node and the repair in the way: its backend PID, and its client address and the start of its session when the role of ACE may see them. If that repair hangs, stop it with `SELECT pg_terminate_backend(<pid>)` on the node. The HTTP API answers `409 Conflict` with `"error": "table_busy"`.
+
+- On each node, the repair keeps one connection for its whole run and shows its claim in the `application_name` of that connection: `ace table-repair <claim> <tag>`. The claim is `w<oid>` on a node where the repair can change rows and `r<oid>` on its source of truth, which it only reads; the OID is the OID of the table on the node. After it shows its claim, the repair looks in `pg_stat_activity` for another repair with a claim on the same table. Two claims are in the way of each other if at least one of them is `w`: several repairs can use the same source of truth at the same time, but a repair cannot change rows on a node where another repair reads or changes them. With a repair plan, `--bidirectional` or `--fix-nulls`, every claim is `w`.
+- Two repairs that start at the same time both show their claims before they look, so at least one of them sees the other, and both can stop. Run the repair again.
+- `--dry-run` changes nothing and takes nothing.
+- Every node of the repair must be ready before the repair starts. If ACE cannot connect to a node of the diff, or the node is not in `--nodes`, the repair stops with an error before it changes anything.
+- The connection that shows the claim on a node also runs all the work of the repair on that node. ACE turns off `idle_session_timeout` in this session. If the session ends while the repair works on another node, the repair stops with an error before it changes anything on that node.
+- When the repair ends or fails, it clears its claims and closes its connections. If its process is killed, the server ends its sessions, and the claims end with them. Nothing is stored on the nodes, and nothing is left to clean.
+- The claim coordinates repairs of ACE only. It does not stop applications or Spock from changing the table. A repair and an mtree command of the same table do not stop each other: the change tracking of the tree gets the changes of the repair like any other change.
+- With `--preserve-origin`, only one session at a time can use a replication origin on a node. Two repairs that use the same origin on one node conflict also when their tables differ, and the second one fails with an error that names the PID of the other session.
+- A connection pooler in transaction mode (for example PgBouncer with `pool_mode = transaction`) does not keep a session, so the claim does not work through it. Connect ACE to the nodes directly or through a pooler in session mode.
+- An earlier ACE does not show a claim. Each row operation of a repair still must change exactly one row: a row that another process deleted, inserted or gave another key gives a failed row. A parallel change of a column outside the key is not detected: the repair overwrites it. With `--fix-nulls`, a column is changed only while it is still NULL, so such a change gives a failed row.
+
 ## Sample Output
 
 ```

@@ -106,6 +106,8 @@ paths:
           $ref: "#/components/responses/TaskAccepted"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/TableBusy"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "405":
