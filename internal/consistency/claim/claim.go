@@ -29,6 +29,12 @@
 // when the process of ACE dies. A command clears its claim before it closes
 // the connection, because the server can show a closed session for a short
 // time.
+//
+// A claim needs a server session that stays with the connection of the
+// command: a direct connection or a pooler in session mode. A pooler in
+// transaction mode can run the next query of the command on another server
+// session, so the claim can show on a session of another client or go away
+// while the command runs.
 package claim
 
 import (

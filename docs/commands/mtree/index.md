@@ -103,7 +103,7 @@ If a command takes the table on some nodes but finds it busy on another node, it
 Limits:
 
 - Only ACE releases that show their claims are protected. An earlier release does not show them and does not check them.
-- mtree needs direct connections to the nodes. A pooler in transaction mode, for example PgBouncer with `pool_mode = transaction`, does not keep the session that shows the claim, and it cannot carry the replication connection that CDC uses.
+- mtree needs a direct connection to each node, or a pooler in session mode that also carries the replication connection of CDC. A pooler in transaction mode, for example PgBouncer with `pool_mode = transaction`, does not keep the session that shows the claim: the name can show on another server connection, or go away, while the command runs.
 - The `application_name` of the mtree commands takes the place of `postgres.application_name` from `ace.yaml` for their connections.
 - A session of another program with an `application_name` that starts with `ace mtree ` can make an mtree command stop. Use another name for such programs.
 - The claims coordinate ACE commands only. They do not stop DDL of the user on the table while ACE works.
