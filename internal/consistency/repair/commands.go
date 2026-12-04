@@ -307,10 +307,10 @@ func (t *TableRepairTask) keyOf(row map[string]any) map[string]any {
 // returns the rows that were applied.
 //
 // An error that does not come from a row (the connection, the session or
-// transaction setup, the replication origin) stops applyRows: it returns the
-// rows applied so far and the error, and does not record the other rows as
-// failed.
-func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]any, colTypes map[string]string, origins map[string]*rowOriginInfo) ([]map[string]any, error) {
+// transaction setup, the replication origin) stops
+// applyRows: it returns the rows applied so far and the error, and does not
+// record the other rows as failed.
+func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]any, colTypes map[string]string, origins map[string]*rowOriginInfo) (applied []map[string]any, err error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -318,29 +318,24 @@ func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]
 		t.commandSeq = make(map[string]int)
 	}
 
-	pool, ok := t.Pools[node]
-	if !ok || pool == nil {
-		return nil, fmt.Errorf("no connection pool for node %s", node)
-	}
-	conn, err := pool.Acquire(t.Ctx)
+	conn, err := t.connOf(node)
 	if err != nil {
-		return nil, fmt.Errorf("cannot get a connection to node %s: %w", node, err)
+		return nil, err
 	}
 	sessionOrigin := ""
 	defer func() {
-		if sessionOrigin != "" {
-			// A connection that keeps a replication origin would give this
-			// origin to the next user of the pool, so it is closed instead
-			// of being returned as it is.
-			if err := queries.ResetReplicationOriginSession(t.Ctx, conn); err != nil {
-				logger.Warn("failed to reset the replication origin session on %s, the connection is closed: %v", node, err)
-				_ = conn.Conn().Close(t.Ctx)
-			}
+		if sessionOrigin == "" {
+			return
 		}
-		conn.Release()
+		// The connection shows the claim of the repair and serves the next
+		// commands, so it stays open. A replication origin that stays set
+		// up in its session would go to those commands, so the repair
+		// stops instead.
+		if resetErr := queries.ResetReplicationOriginSession(t.Ctx, conn); resetErr != nil && err == nil {
+			err = fmt.Errorf("%s on %s: cannot reset the replication origin session: %w", op, node, resetErr)
+		}
 	}()
 
-	var applied []map[string]any
 	groups := groupUpsertsByOrigin(rows, origins, len(origins) > 0)
 	for _, bk := range sortedOriginKeys(groups) {
 		group := groups[bk]

@@ -270,6 +270,17 @@ All notable changes to ACE will be captured in this document. This project follo
   writes a warning. Remove it from your commands, jobs and settings file.
 
 ### Added
+- **One `table-repair` of a table at a time.** Before it changes anything,
+  `table-repair` takes the table on every node of the repair, in the same
+  way as the mtree commands: it shows a claim in the `application_name` of
+  a connection that it keeps for its whole run, `r` on a source of truth
+  that it only reads and `w` on the other nodes. A second repair of the
+  same table stops at once, changes nothing and exits with the code 4; its
+  error names the repair in the way. The HTTP API answers `409 Conflict`
+  with `"error": "table_busy"`. `--dry-run` takes nothing. A repair now
+  keeps one session on each node from the start to the end, and stops
+  before it changes anything if a node of the diff is not reachable;
+  before, it skipped such a node with a warning and connected to it later.
 - **One command at a time on a table.** An mtree command takes its table
   on every node of the command before it does any work: `mtree build`,
   `mtree update`, `mtree table-diff` and `mtree teardown-table` take the

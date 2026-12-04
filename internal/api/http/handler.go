@@ -122,7 +122,7 @@ type mtreeTeardownRequest struct {
 }
 
 // tableBusyResponse is the answer when another ACE process works with the
-// table of an mtree command.
+// table of a command.
 type tableBusyResponse struct {
 	Error   string             `json:"error"`
 	Message string             `json:"message"`
@@ -487,7 +487,15 @@ func (s *APIServer) handleTableRepair(w http.ResponseWriter, r *http.Request) {
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
 
+	// The preparation takes the table on the nodes, so a table that
+	// another repair works with gets 409 Conflict at once. The task keeps
+	// the connections that hold the table until it ends.
 	if err := task.ValidateAndPrepare(); err != nil {
+		var busy *utils.TableBusyError
+		if errors.As(err, &busy) {
+			writeHoldError(w, err)
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -496,6 +504,7 @@ func (s *APIServer) handleTableRepair(w http.ResponseWriter, r *http.Request) {
 		task.Ctx = ctx
 		return task.Run(true)
 	}); err != nil {
+		task.Close()
 		logger.Error("failed to enqueue table-repair task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
 		return

@@ -185,6 +185,7 @@ Notes:
 - The client certificate CN must map to a DB role that can run `SET ROLE` and perform required DML.
 - Preserve-origin maintains microsecond-precision timestamps for each repaired row, ensuring accurate temporal ordering in recovery scenarios.
 - Each row operation must change exactly one row, and a failed row rolls back its command of up to 1000 rows. If any row was not applied, the task status is `FAILED`; the repair report (`generate_report`) lists the failed rows. See [How repair applies the changes](commands/repair/table-repair.md#how-repair-applies-the-changes).
+- The request takes the table on the nodes of the repair before it answers, and the task keeps it until it ends. If another repair works with the table on one of these nodes, the answer is `409 Conflict` with `"error": "table_busy"`, as for the mtree requests above, and no task starts (see [One repair of a table at a time](commands/repair/table-repair.md#one-repair-of-a-table-at-a-time)).
 
 ### POST /api/v1/spock-diff
 

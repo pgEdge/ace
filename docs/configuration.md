@@ -24,7 +24,7 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 |---|---|
 | postgres --> statement_timeout | **Equivalent to Postgres `statement_timeout`.** Aborts any query that exceeds the specified time (ms). `0` disables and is the default. Set a non-zero value to guard long-running operations. |
 | postgres --> connection_timeout | **Equivalent to Postgres `connect_timeout`.** Max wait to connect (s). `0` = wait indefinitely. **Default: 10** |
-| postgres --> application_name | Value reported in `application_name`. The connections that an mtree command opens to work with its tables use `ace mtree <command> <claim> <tag>` instead, so that other mtree commands can find them; the connections of CDC keep this value (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)). **Default: "ACE"** |
+| postgres --> application_name | Value reported in `application_name`. The connections that an mtree command opens to work with its tables use `ace mtree <command> <claim> <tag>` instead, so that other mtree commands can find them, and the connections of `table-repair` use `ace table-repair <claim> <tag>` (see [One repair of a table at a time](commands/repair/table-repair.md#one-repair-of-a-table-at-a-time)); the connections of CDC keep this value (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)). **Default: "ACE"** |
 | postgres --> tcp_keepalives_idle | TCP keepalive idle time (s). **Default: 30** |
 | postgres --> tcp_keepalives_interval | TCP keepalive interval (s). **Default: 10** |
 | postgres --> tcp_keepalives_count | Number of keepalive probes before drop. **Default: 5** |

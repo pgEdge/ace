@@ -25,8 +25,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nodeFailureTask returns a task without node info and connection pools, so
-// that repair cannot start on any node. On n1/n2, n1 has keys 1 and 2, n2 has
+// nodeFailureTask returns a task without connections to the nodes, so that
+// repair cannot start on any node. On n1/n2, n1 has keys 1 and 2, n2 has
 // keys 2 (with another value) and 3.
 func nodeFailureTask() *TableRepairTask {
 	row := func(id int, v string) types.OrderedMap {
@@ -53,7 +53,7 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 		task := nodeFailureTask()
 		task.SourceOfTruth = "n1"
 		err := task.runUnidirectionalRepair(time.Now())
-		require.ErrorContains(t, err, "no node info for n2")
+		require.ErrorContains(t, err, "no connection to node n2")
 		require.Equal(t, "FAILED", task.TaskStatus)
 		require.Empty(t, task.FailedOps)
 	})
@@ -61,7 +61,7 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 		task := nodeFailureTask()
 		task.Bidirectional = true
 		err := task.runBidirectionalRepair()
-		require.ErrorContains(t, err, "no connection pool for node n1")
+		require.ErrorContains(t, err, "no connection to node n1")
 		require.Equal(t, "FAILED", task.TaskStatus)
 		require.Empty(t, task.FailedOps)
 	})
@@ -71,7 +71,7 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 		task.Cols = []string{"id", "v"}
 		task.diff.pairs[0].entries[1].row1 = types.OrderedMap{{Key: "id", Value: 2}, {Key: "v", Value: nil}}
 		err := task.runFixNulls(time.Now())
-		require.ErrorContains(t, err, "no node info for n1")
+		require.ErrorContains(t, err, "no connection to node n1")
 		require.Equal(t, "FAILED", task.TaskStatus)
 		require.Empty(t, task.FailedOps)
 	})
