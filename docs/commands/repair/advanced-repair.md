@@ -50,7 +50,7 @@ Repair plans (and `table-repair` in general) only act on the rows captured in th
 
 ```bash
 ./ace table-repair <cluster> <schema.table> \
-  --diff-file=public_customers_diffs-20251210.json \
+  --diff-file=public_customers_diffs-20251210 \
   --repair-plan=repair.yaml \
   --dry-run  # optional
 ```

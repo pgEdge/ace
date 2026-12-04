@@ -22,7 +22,7 @@ ACE (Active Consistency Engine) helps keep nodes in a pgEdge Distributed Postgre
 
 **Start safe, then add options.** 
 
-  - Begin with `--output json` and `--quiet`/`-q` off; add `--output html` for human review. 
+  - Begin with `--quiet`/`-q` off; add `--output html` for human review, or `--output json` for a script. 
   
   - Use `--dry-run`/`-y` when performing repairs.
 

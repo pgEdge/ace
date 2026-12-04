@@ -6,11 +6,11 @@ This section documents the ACE (Active Consistency Engine) CLI commands. Be sure
 
 | Command                         | Description                                                                                               |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| [diff-report](diff/diff-report.md)   | Builds the HTML report of a finished diff from its result directory, without a database connection.       |
+| [diff-report](diff/diff-report.md)   | Builds the HTML or JSON report of a finished diff from its result directory, without a database connection. |
 | [repset-diff](diff/repset-diff.md)   | Runs table-diff on every table in a specified replication set and aggregates results.                     |
 | [schema-diff](diff/schema-diff.md)   | Compares objects (and optionally data via per-table diffs) across nodes for an entire schema.             |
 | [spock-diff](diff/spock-diff.md)     | Compares Spock metadata/state across nodes to find configuration divergences.                             |
-| [table-diff](diff/table-diff.md)     | Compares a single table across cluster nodes and writes a diff report (JSON/HTML/CSV).                    |
+| [table-diff](diff/table-diff.md)     | Compares a single table across cluster nodes and writes a diff result directory; a JSON or HTML report is optional. |
 | [table-repair](repair/table-repair.md) | Applies fixes from a diff file using a chosen source-of-truth node; supports dry-run, upsert/insert-only, and `--fix-nulls` for NULL-only drifts. |
 | [table-rerun](diff/table-rerun.md)   | Re-runs a previous diff from a saved file to verify that inconsistencies were resolved.                   |
 

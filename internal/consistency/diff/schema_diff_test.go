@@ -266,17 +266,15 @@ func TestParseSkipList_EmptyTableAfterSchema(t *testing.T) {
 }
 
 // TestValidate_StructureModeRejectsExplicitHTMLOutput verifies that
-// --output=html is rejected for --compare=structure when the user actually
-// passed --output: structure mode has no per-table diff files to render as
-// html, only findings.
+// --output=html is rejected for --compare=structure: structure mode has no
+// per-table diff files to render as html, only findings.
 func TestValidate_StructureModeRejectsExplicitHTMLOutput(t *testing.T) {
 	cmd := &SchemaDiffCmd{
-		ClusterName:    "c1",
-		SchemaName:     "public",
-		Nodes:          "n1,n2",
-		Compare:        CompareStructure,
-		Output:         "html",
-		OutputExplicit: true,
+		ClusterName: "c1",
+		SchemaName:  "public",
+		Nodes:       "n1,n2",
+		Compare:     CompareStructure,
+		Output:      "html",
 	}
 	err := cmd.Validate()
 	if err == nil {
@@ -287,40 +285,35 @@ func TestValidate_StructureModeRejectsExplicitHTMLOutput(t *testing.T) {
 	}
 }
 
-// TestValidate_StructureModeRejectsAnyExplicitNonJSONOutput verifies the
-// guard is not special-cased to "html" alone: any explicit value other than
-// "json" is rejected, matching the docs' claim that structure mode only
-// accepts json.
+// TestValidate_StructureModeRejectsAnyExplicitNonJSONOutput verifies that
+// a value that is not none, json or html is rejected too.
 func TestValidate_StructureModeRejectsAnyExplicitNonJSONOutput(t *testing.T) {
 	cmd := &SchemaDiffCmd{
-		ClusterName:    "c1",
-		SchemaName:     "public",
-		Nodes:          "n1,n2",
-		Compare:        CompareStructure,
-		Output:         "xml",
-		OutputExplicit: true,
+		ClusterName: "c1",
+		SchemaName:  "public",
+		Nodes:       "n1,n2",
+		Compare:     CompareStructure,
+		Output:      "xml",
 	}
 	err := cmd.Validate()
 	if err == nil {
 		t.Fatal("expected an error for --output=xml with --compare=structure, got nil")
 	}
-	if !strings.Contains(err.Error(), "not supported with --compare=structure") {
-		t.Errorf("error = %q, want it to mention --compare=structure", err.Error())
+	if !strings.Contains(err.Error(), "invalid output") {
+		t.Errorf("error = %q, want it to mention the invalid output", err.Error())
 	}
 }
 
-// TestValidate_StructureModeAllowsDefaultOutputValue verifies the guard only
-// fires when the user actually passed --output: the flag's own default value
-// reaching Output with OutputExplicit left false must not trip it, or every
-// --compare=structure run that never mentions --output would fail.
+// TestValidate_StructureModeAllowsDefaultOutputValue verifies that a run
+// that does not pass --output is accepted: the default is none, which
+// prints the text report.
 func TestValidate_StructureModeAllowsDefaultOutputValue(t *testing.T) {
 	cmd := &SchemaDiffCmd{
 		ClusterName: "c1",
 		SchemaName:  "public",
 		Nodes:       "n1,n2",
 		Compare:     CompareStructure,
-		Output:      "html", // the flag's default value, not user-chosen here
-		// OutputExplicit intentionally left false.
+		Output:      "", // --output not given
 	}
 	if err := cmd.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -331,12 +324,11 @@ func TestValidate_StructureModeAllowsDefaultOutputValue(t *testing.T) {
 // explicit value structure mode does support.
 func TestValidate_StructureModeAllowsExplicitJSONOutput(t *testing.T) {
 	cmd := &SchemaDiffCmd{
-		ClusterName:    "c1",
-		SchemaName:     "public",
-		Nodes:          "n1,n2",
-		Compare:        CompareStructure,
-		Output:         "json",
-		OutputExplicit: true,
+		ClusterName: "c1",
+		SchemaName:  "public",
+		Nodes:       "n1,n2",
+		Compare:     CompareStructure,
+		Output:      "json",
 	}
 	if err := cmd.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -348,12 +340,11 @@ func TestValidate_StructureModeAllowsExplicitJSONOutput(t *testing.T) {
 // always accepted --output=html and must keep doing so.
 func TestValidate_DataModeIgnoresOutputCompareGuard(t *testing.T) {
 	cmd := &SchemaDiffCmd{
-		ClusterName:    "c1",
-		SchemaName:     "public",
-		Nodes:          "n1,n2",
-		Compare:        CompareData,
-		Output:         "html",
-		OutputExplicit: true,
+		ClusterName: "c1",
+		SchemaName:  "public",
+		Nodes:       "n1,n2",
+		Compare:     CompareData,
+		Output:      "html",
 	}
 	if err := cmd.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)

@@ -46,7 +46,6 @@ Key idea: scope the diff to `node_origin = n1` and fence at the last trusted com
      --nodes n2,n3 \
      --against-origin n1 \
      --until 2025-12-12T16:00:00Z \
-     --output json \
      mycluster public.customers
    ```
    - `--against-origin n1` limits rows to those whose `node_origin` is `n1`.
@@ -54,10 +53,10 @@ Key idea: scope the diff to `node_origin = n1` and fence at the last trusted com
    - The diff summary records `only_origin`, `only_origin_resolved`, `until`, `table_filter`, and `effective_filter`.
 
 2) **Recover with `table-repair`**  
-   Use the diff file produced above. In recovery-mode, ACE **by default** probes survivors for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and auto-picks the survivor with the highest LSN as source of truth. Ties or missing LSNs require an explicit `--source-of-truth`.
+   Use the diff result directory produced above. In recovery-mode, ACE **by default** probes survivors for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and auto-picks the survivor with the highest LSN as source of truth. Ties or missing LSNs require an explicit `--source-of-truth`.
    ```sh
    ./ace table-repair \
-     --diff-file=public_customers_diffs-20251212160000.json \
+     --diff-file=public_customers_diffs-20251212160000 \
      --nodes n2,n3 \
      --recovery-mode \
      mycluster public.customers
@@ -70,7 +69,7 @@ Key idea: scope the diff to `node_origin = n1` and fence at the last trusted com
    If you want to override SoT explicitly:
    ```sh
    ./ace table-repair \
-     --diff-file=public_customers_diffs-20251212160000.json \
+     --diff-file=public_customers_diffs-20251212160000 \
      --nodes n2,n3 \
      --recovery-mode \
      --source-of-truth n2 \
@@ -80,7 +79,7 @@ Key idea: scope the diff to `node_origin = n1` and fence at the last trusted com
    Optional: apply a plan (e.g., upsert-only) in recovery-mode:
    ```sh
    ./ace table-repair \
-     --diff-file=public_customers_diffs-20251212160000.json \
+     --diff-file=public_customers_diffs-20251212160000 \
      --nodes n2,n3 \
      --recovery-mode \
     --repair-plan=plan.yaml \
@@ -92,7 +91,6 @@ Key idea: scope the diff to `node_origin = n1` and fence at the last trusted com
    ```sh
    ./ace table-diff \
      --nodes n2,n3 \
-     --output json \
      mycluster public.customers
    ```
 

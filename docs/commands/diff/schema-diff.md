@@ -28,7 +28,7 @@ table instead of its data or its mere presence.
 | `--block-size <int>` | `-b` | Rows per block when diffing tables. Default `100000`. |
 | `--concurrency-factor <float>` | `-c` | CPU ratio for the comparison of the blocks that differ (0.0–4.0); the number of hash workers comes from `--max-connections`. Default `0.5`. |
 | `--compare-unit-size <int>` | `-u` | Deprecated: no longer used. ACE accepts it and writes a warning. |
-| `--output <json\|html>` | `-o` | Per-table diff report format. Default `json`. With `--compare=structure`, only `json` is accepted, and it only takes effect when given by hand (see below). |
+| `--output <none\|json\|html>` | `-o` | The report to write next to the result directory of each table: `none`, `json` or `html`. Default `none`. With `--compare=structure`, `json` prints the findings as JSON and `html` is refused (see below). |
 | `--slicer <auto\|cutter\|sample>` |  | How to cut each table into blocks; see `table-diff`. | `table_diff.slicer`, or `auto` |
 | `--override-block-size` | `-B` | Allow block sizes outside `ace.yaml` guardrails. |
 | `--block-timeout <int>` |  | Time limit in seconds for one query on one block of a table. `0` means no limit. | `table_diff.block_timeout`, or `60` |
@@ -114,17 +114,14 @@ process exits with the code of the single worst rank found in the whole run:
 A table missing on some nodes is reported first, on its own, before the
 per-table findings. It also counts toward the `64` exit code.
 
-**Getting a JSON report.** Pass `--output=json` on the command line to get a
-structured report (schema name, node names, missing tables, and each finding)
-instead of the plain-text report shown above. The flag must be given by hand:
-running the command with no `--output` at all still prints text, even though
-`json` is `--output`'s own default value for every other schema-diff mode. If
-this mode did not check for that, every run would print JSON by default, even
-one that never named `--output`.
+**Getting a JSON report.** Pass `--output=json` to get a structured report
+(schema name, node names, missing tables, and each finding) instead of the
+plain-text report shown above. Without `--output`, or with `--output=none`,
+the command prints text.
 
 **Not yet supported with this mode:**
 
-- `--schedule` — rejected with a clear error. Use a loop around the command
+- `--schedule`: rejected with a clear error. Use a loop around the command
   instead, or use `--compare=data`, which does support scheduling.
-- `--output=html` — rejected when given by hand, since this mode has no
-  per-table diff files to turn into HTML, only a list of findings.
+- `--output=html`: rejected, since this mode has no per-table diff files
+  to turn into HTML, only a list of findings.

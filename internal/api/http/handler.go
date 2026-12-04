@@ -12,6 +12,7 @@ import (
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/mtree"
 	"github.com/pgedge/ace/internal/consistency/repair"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
@@ -29,6 +30,7 @@ type tableDiffRequest struct {
 	MaxConnections    int      `json:"max_connections"`
 	Slicer            string   `json:"slicer"`
 	TableFilter       string   `json:"table_filter"`
+	Output            string   `json:"output"`
 	OverrideBlockSize bool     `json:"override_block_size"`
 	Quiet             bool     `json:"quiet"`
 }
@@ -38,6 +40,7 @@ type tableRerunRequest struct {
 	DiffFile string   `json:"diff_file"`
 	DBName   string   `json:"dbname"`
 	Nodes    []string `json:"nodes"`
+	Output   string   `json:"output"`
 	Quiet    bool     `json:"quiet"`
 }
 
@@ -223,7 +226,7 @@ func (s *APIServer) handleTableDiff(w http.ResponseWriter, r *http.Request) {
 	task.MaxDiffRows = s.resolveMaxDiffRows(cfg, req.MaxDiffRows)
 	task.MaxConnections = req.MaxConnections
 	task.Slicer = strings.TrimSpace(req.Slicer)
-	task.Output = "json"
+	task.Output = strings.TrimSpace(req.Output)
 	task.Nodes = s.resolveNodes(req.Nodes)
 	task.TableFilter = strings.TrimSpace(req.TableFilter)
 	task.OverrideBlockSize = req.OverrideBlockSize
@@ -357,6 +360,11 @@ func (s *APIServer) handleTableRerun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "diff_file is required")
 		return
 	}
+	output, err := utils.NormalizeDiffOutput(req.Output)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	clientInfo, ok := getClientInfo(r.Context())
 	if !ok || strings.TrimSpace(clientInfo.role) == "" {
@@ -368,6 +376,7 @@ func (s *APIServer) handleTableRerun(w http.ResponseWriter, r *http.Request) {
 	task.Mode = "rerun"
 	task.ClusterName = cluster
 	task.DiffFilePath = diffFile
+	task.Output = output
 	task.DBName = strings.TrimSpace(req.DBName)
 	task.Nodes = s.resolveNodes(req.Nodes)
 	task.QuietMode = req.Quiet
@@ -594,9 +603,6 @@ func (s *APIServer) handleSchemaDiff(w http.ResponseWriter, r *http.Request) {
 	task.MaxConnections = req.MaxConnections
 	task.Slicer = strings.TrimSpace(req.Slicer)
 	task.Output = strings.TrimSpace(req.Output)
-	if task.Output == "" {
-		task.Output = "json"
-	}
 	task.OverrideBlockSize = req.OverrideBlockSize
 	task.Ctx = r.Context()
 	task.SkipDBUpdate = false
@@ -678,9 +684,6 @@ func (s *APIServer) handleRepsetDiff(w http.ResponseWriter, r *http.Request) {
 	task.MaxConnections = req.MaxConnections
 	task.Slicer = strings.TrimSpace(req.Slicer)
 	task.Output = strings.TrimSpace(req.Output)
-	if task.Output == "" {
-		task.Output = "json"
-	}
 	task.OverrideBlockSize = req.OverrideBlockSize
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
@@ -1105,9 +1108,6 @@ func (s *APIServer) handleMtreeDiff(w http.ResponseWriter, r *http.Request) {
 	task.MaxCpuRatio = s.resolveMtreeMaxCPURatio(req.MaxCPURatio)
 	task.MaxConnections = req.MaxConnections
 	task.Output = strings.TrimSpace(req.Output)
-	if task.Output == "" {
-		task.Output = "json"
-	}
 	task.NoCDC = req.SkipUpdate
 	task.Mode = "diff"
 	task.Ctx = r.Context()

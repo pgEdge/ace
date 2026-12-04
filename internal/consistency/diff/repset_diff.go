@@ -295,6 +295,11 @@ func (c *RepsetDiffCmd) Validate() error {
 	if _, err := configuredSlicer(c.Slicer, cfg); err != nil {
 		return err
 	}
+	output, err := utils.NormalizeDiffOutput(c.Output)
+	if err != nil {
+		return err
+	}
+	c.Output = output
 	return nil
 }
 

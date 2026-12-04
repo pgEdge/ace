@@ -101,8 +101,9 @@ func TestDiffResultIsNotWorldReadable(t *testing.T) {
 			assertOwnerOnly(t, filepath.Join(paths.Dir, "n1_n2"))
 			assertOwnerOnly(t, filepath.Join(paths.Dir, "n1_n2", DiffBlockName(0, 0)))
 			assertOwnerOnly(t, filepath.Join(paths.Dir, DiffResultManifestName))
-			assertOwnerOnly(t, paths.JSON)
-			if format == "html" {
+			if format == "json" {
+				assertOwnerOnly(t, paths.JSON)
+			} else {
 				assertOwnerOnly(t, paths.HTML)
 			}
 		})

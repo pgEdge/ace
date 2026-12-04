@@ -72,14 +72,14 @@ Returns the current task status. Status values are: `PENDING`, `RUNNING`, `COMPL
 
 Notes:
 
-- `task_context` is task-specific and may include summaries, counts, or error details. For a diff that found differences it includes `diff_result_dir`, the path of the result directory on the server.
+- `task_context` is task-specific and may include summaries, counts, or error details. For a `table-diff` or `table-rerun` that found differences it includes `diff_result_dir`, the path of the result directory on the server. An `mtree table-diff` also includes `diff_file`, with the same path. A `spock-diff` includes `diff_file`, the path of its own output file.
 - Diff and report files are written on the server filesystem; the HTTP API does not expose file download endpoints.
 
 ## Endpoints
 
 ### POST /api/v1/table-diff
 
-Compares a table between nodes and generates a JSON diff report.
+Compares a table between nodes. If the tables differ, writes a diff result directory on the server; a JSON or HTML report is optional (`output`).
 
 Request body:
 
@@ -96,12 +96,12 @@ Request body:
 | `max_connections` | int | no | Connections per node for each `table-diff` task; a value that is set is a strict limit for the whole task. `0` or missing takes, in this order, `max_connections.nodes.<cluster>.<node>` or `max_connections.default` from `ace.yaml`, then `table_diff.max_connections`; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more. |
 | `slicer` | string | no | How to cut a table into blocks: `auto`, `cutter` or `sample`. Defaults to `table_diff.slicer` or `auto`. |
 | `table_filter` | string | no | SQL `WHERE` predicate (without `WHERE`). |
+| `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
 | `quiet` | bool | no | Suppress progress output. |
 
 Notes:
 
-- API forces `output=json`; HTML output is not exposed via HTTP.
 - `--against-origin` and `--until` are not available via HTTP.
 
 Example:
@@ -130,6 +130,7 @@ Request body:
 | `diff_file` | string | yes | Path of the diff result directory, or of the JSON report next to it, on the server filesystem. |
 | `dbname` | string | no | Overrides DB name from config. |
 | `nodes` | array[string] | no | Defaults to `"all"`. |
+| `output` | string | no | Report to write next to the new result directory: `none` (default), `json` or `html`. |
 | `quiet` | bool | no | Suppress output. |
 
 ### POST /api/v1/table-repair
@@ -197,7 +198,7 @@ Request body:
 | `compare_unit_size` | int | no | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `max_connections` | int | no | Connections per node for each `table-diff` task; a value that is set is a strict limit for the whole task. `0` or missing takes, in this order, `max_connections.nodes.<cluster>.<node>` or `max_connections.default` from `ace.yaml`, then `table_diff.max_connections`; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more. |
 | `slicer` | string | no | How to cut a table into blocks: `auto`, `cutter` or `sample`. Defaults to `table_diff.slicer` or `auto`. |
-| `output` | string | no | `json` (default) or `html`. |
+| `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
 | `quiet` | bool | no | Suppress output. |
 
@@ -220,7 +221,7 @@ Request body:
 | `compare_unit_size` | int | no | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `max_connections` | int | no | Connections per node for each `table-diff` task; a value that is set is a strict limit for the whole task. `0` or missing takes, in this order, `max_connections.nodes.<cluster>.<node>` or `max_connections.default` from `ace.yaml`, then `table_diff.max_connections`; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more. |
 | `slicer` | string | no | How to cut a table into blocks: `auto`, `cutter` or `sample`. Defaults to `table_diff.slicer` or `auto`. |
-| `output` | string | no | `json` (default) or `html`. |
+| `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
 | `quiet` | bool | no | Suppress output. |
 
@@ -310,6 +311,6 @@ Request body:
 | `nodes` | array[string] | no | Defaults to `"all"`. |
 | `max_cpu_ratio` | float | no | Defaults to `0.5`. |
 | `max_connections` | int | no | Max DB connections per node (at least 2). Defaults to `mtree.max_connections`, or derived from `max_cpu_ratio`. |
-| `output` | string | no | `json` (default) or `html`. |
+| `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `skip_update` | bool | no | Skip CDC/update step. |
 | `quiet` | bool | no | Suppress output. |
