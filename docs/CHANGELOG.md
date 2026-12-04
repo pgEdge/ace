@@ -412,6 +412,15 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`mtree build --analyse` did not run `ANALYZE`.** The option of the
+  CLI and the `analyse` field of the HTTP API had no effect, so the build
+  took the row estimates from the statistics the table already had.
+  Now the build runs `ANALYZE` on the table on every node before it
+  reads the row estimates. Before it changes any node, the build checks
+  on every node that the role of ACE may analyze the table, because the
+  server skips such a table with only a warning. If the check or
+  `ANALYZE` fails on a node, the build stops with an error that names
+  the node.
 - **mtree compared keys with the leaf bounds in the collation of the
   database.** The leaves are cut in the order of the key column, but the
   bound columns of the tree had the default collation. For a key column

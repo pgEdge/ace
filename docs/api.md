@@ -303,7 +303,7 @@ Builds a Merkle tree for a specific table on all nodes in the cluster. This comm
 | `--max-cpu-ratio`       | `-m`  | Share of this host's CPUs to use as parallel workers per node         | 0.5     |
 | `--max-connections`     | `-M`  | Maximum database connections per node, at least 3 (0 = `mtree.max_connections`, else derived from ratio) | 0 |
 | `--override-block-size` | `-B`  | Skip block size check and allow potentially unsafe block sizes        | false   |
-| `--analyse`             | `-a`  | Run `ANALYZE` on the table before building the tree                   | false   |
+| `--analyse`             | `-a`  | Run `ANALYZE` on the table on every node before building the tree     | false   |
 | `--recreate-objects`    | `-R`  | Drop and recreate Merkle tree objects if they already exist           | false   |
 | `--write-ranges`        | `-w`  | Write the calculated block ranges to a JSON file                      | false   |
 | `--ranges-file`         | `-k`  | Path to a file with pre-computed block ranges to use for the build    |         |

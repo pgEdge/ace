@@ -2396,6 +2396,40 @@ func AlterPublicationAddTable(ctx context.Context, db DBQuerier, publicationName
 	return nil
 }
 
+// AnalyzeTable runs ANALYZE on schema.table.
+func AnalyzeTable(ctx context.Context, db DBQuerier, schema, table string) error {
+	data := map[string]interface{}{
+		"TableName": pgx.Identifier{schema, table}.Sanitize(),
+	}
+	sql, err := RenderSQL(SQLTemplates.AnalyzeTable, data)
+	if err != nil {
+		return fmt.Errorf("failed to render AnalyzeTable SQL: %w", err)
+	}
+
+	if _, err := db.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("ANALYZE of %s.%s failed: %w", schema, table, err)
+	}
+
+	return nil
+}
+
+// CanAnalyzeTable reports whether the current role may run ANALYZE on
+// schema.table. ANALYZE itself does not fail for a role that may not
+// analyze the table: the server writes a WARNING and skips the table.
+func CanAnalyzeTable(ctx context.Context, db DBQuerier, schema, table string) (bool, error) {
+	sql, err := RenderSQL(SQLTemplates.CanAnalyzeTable, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to render CanAnalyzeTable SQL: %w", err)
+	}
+
+	var ok bool
+	if err := db.QueryRow(ctx, sql, schema, table).Scan(&ok); err != nil {
+		return false, fmt.Errorf("query to check the ANALYZE privilege on %s.%s failed: %w", schema, table, err)
+	}
+
+	return ok, nil
+}
+
 func DropPublication(ctx context.Context, db DBQuerier, publicationName string) error {
 	data := map[string]interface{}{
 		"PublicationName": publicationName,

@@ -1553,6 +1553,53 @@ func TestBuildMtreeAvoidsRedundantDDL(t *testing.T) {
 		"BuildMtree must not CREATE OR REPLACE bytea_xor (races with Spock DDL apply)")
 }
 
+// TestBuildMtreeAnalyse checks that a build with the analyse option runs
+// ANALYZE on the table on every node. Autovacuum is off for the table, so
+// only the build can set last_analyze.
+func TestBuildMtreeAnalyse(t *testing.T) {
+	ctx := context.Background()
+	tableName := "customers_mtree_analyse"
+	qualifiedTableName := fmt.Sprintf("%s.%s", testSchema, tableName)
+	ident := pgx.Identifier{testSchema, tableName}.Sanitize()
+	pools := []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool}
+
+	lastAnalyzeSet := func(pool *pgxpool.Pool) bool {
+		var set bool
+		err := pool.QueryRow(ctx,
+			`SELECT last_analyze IS NOT NULL FROM pg_stat_user_tables
+			 WHERE schemaname = $1 AND relname = $2`, testSchema, tableName).Scan(&set)
+		require.NoError(t, err)
+		return set
+	}
+
+	t.Cleanup(func() { dropCDCTestTable(t, tableName) })
+	for _, pool := range pools {
+		require.NoError(t, createTestTable(ctx, pool, testSchema, tableName))
+		_, err := pool.Exec(ctx, "ALTER TABLE "+ident+" SET (autovacuum_enabled = false)") // nosemgrep
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, "INSERT INTO "+ident+" SELECT * FROM "+ // nosemgrep
+			pgx.Identifier{testSchema, "customers"}.Sanitize())
+		require.NoError(t, err)
+		require.False(t, lastAnalyzeSet(pool), "the new table must not be analyzed yet")
+	}
+
+	mtreeTask := newTestMerkleTreeTask(t, qualifiedTableName, []string{serviceN1, serviceN2})
+	mtreeTask.Analyse = true
+	require.NoError(t, mtreeTask.RunChecks(false))
+	require.NoError(t, mtreeTask.MtreeInit())
+	t.Cleanup(func() {
+		if err := mtreeTask.MtreeTeardown(); err != nil {
+			t.Errorf("MtreeTeardown failed during cleanup: %v", err)
+		}
+	})
+
+	require.NoError(t, mtreeTask.BuildMtree())
+
+	for i, pool := range pools {
+		assert.True(t, lastAnalyzeSet(pool), "node %d: build with analyse must run ANALYZE", i+1)
+	}
+}
+
 func scanString(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, args ...any) string {
 	t.Helper()
 	var s string
