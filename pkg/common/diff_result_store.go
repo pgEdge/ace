@@ -21,8 +21,8 @@ import (
 )
 
 // StoreDiffOutput writes the rows of a diff that is held in memory as a
-// result directory at base, with the JSON report and, if o.Format is "html",
-// the HTML report next to it. It is meant for tools and tests that have such
+// result directory at base, with the report that o.Format asks for next to
+// it. It is meant for tools and tests that have such
 // a diff. The rows of the two nodes of a pair are matched by primary key: a
 // key on both nodes is a changed entry. The entries of a pair keep the order
 // of the input: the rows of the first node, then the rows found only on the

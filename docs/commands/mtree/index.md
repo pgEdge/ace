@@ -55,7 +55,7 @@ If change tracking stops with an error about the replica identity of a change (`
 
 Because Merkle mode is designed for very large tables, ACE uses probabilistic estimates (row counts, primary key ranges, etc.). For best results, ensure your table has fresh statistics with the Postgres `ANALYZE` command. You can pass `--analyse=true` during build, but on very large tables you may prefer to run `ANALYZE` manually at a more convenient time.
 
-Then, invoke ACE to compare Merkle trees across nodes and write a diff report (and optional HTML):
+Then, invoke ACE to compare Merkle trees across nodes and write the diff result directory (add `--output json` or `--output html` for a report):
 
 `./ace mtree table-diff cluster_name schema.table_name`
 

@@ -19,8 +19,8 @@ This command compares the data in the specified table across nodes in a cluster 
 | `--block-size <int>` | `-b` | Rows processed per comparison block. Default `100000`. Honours `ace.yaml` limits unless `--override-block-size` is set. |
 | `--concurrency-factor <float>` | `-c` | CPU ratio for the comparison of the blocks that differ (0.0–4.0, e.g. 0.5 uses half of available CPUs); the number of hash workers comes from `--max-connections`. Default `0.5`. |
 | `--compare-unit-size <int>` | `-u` | Deprecated: no longer used. ACE accepts it and writes a warning. |
-| `--output <json\|html>` | `-o` | Report format. Default `json`. The result directory and the JSON report are always written; with `html` the HTML report is added. All of them share the same timestamped prefix. |
-| `--max-html-rows <int>` |  | Maximum number of rows for each node pair in the HTML report. Default `0`, which means `table_diff.max_html_rows` from `ace.yaml`, or `10000` when that is not set either. There is no setting for "no limit"; set a large number instead. The JSON report contains every row that the diff collected. When `max_diff_rows` stops the diff before every block is compared, the summary of the report has `diff_row_limit_reached`, and more differences may exist. |
+| `--output <none\|json\|html>` | `-o` | The report to write next to the result directory: `none` writes no report, `json` the JSON report, `html` the HTML report. Default `none`. A diff that finds differences always writes the result directory, and a report can be built from it later with [diff-report](diff-report.md); a diff that finds none writes nothing. |
+| `--max-html-rows <int>` |  | Maximum number of rows for each node pair in the HTML report. Default `0`, which means `table_diff.max_html_rows` from `ace.yaml`, or `10000` when that is not set either. There is no setting for "no limit"; set a large number instead. The result directory and the JSON report contain every row that the diff collected. When `max_diff_rows` stops the diff before every block is compared, the summary of the report has `diff_row_limit_reached`, and more differences may exist. |
 | `--max-html-value-length <int>` |  | The number of characters of a value that the HTML report shows; a longer value is cut at the right side. Key values are never cut. Default `0`, which means `table_diff.max_html_value_length` from `ace.yaml`, or `1024`. |
 | `--nodes <list>` | `-n` | Comma-separated node list or `all`. Up to three-way diffs are supported. |
 | `--table-filter <WHERE>` | `-F` | Optional SQL `WHERE` clause applied on every node before hashing. |
@@ -38,7 +38,7 @@ This command compares the data in the specified table across nodes in a cluster 
 
 ## Example
 
-Compare a table across all nodes and write a JSON report (add `--output html` to emit both JSON and HTML using the same `<schema>_<table>_diffs-<timestamp>` prefix):
+Compare a table across all nodes and write the result directory `<schema>_<table>_diffs-<timestamp>/` (add `--output json` or `--output html` to write a report with the same name next to it):
 
 ```sh
 ./ace table-diff acctg public.customers_large
@@ -60,7 +60,8 @@ Analysing mismatches: 2 / 2 [===================================================
 2025/07/22 12:03:53 WARN ✘ TABLES DO NOT MATCH
 2025/07/22 12:03:53 WARN Found 99 differences between n1/n2
 2025/07/22 12:03:53 WARN Found 99 differences between n2/n3
-2025/07/22 12:03:53 INFO Diff written to public_customers_large_diffs-20250722120353 (JSON report: public_customers_large_diffs-20250722120353.json)
+2025/07/22 12:03:53 INFO Diff written to public_customers_large_diffs-20250722120353
+2025/07/22 12:03:53 INFO No report was written. To build the JSON report, run: ace diff-report --diff-file public_customers_large_diffs-20250722120353 --format json
 ```
 
 ## Sample Output (no differences)
@@ -135,7 +136,8 @@ ace table-diff my-cluster public._events \
       row missing on one node. Each row takes several kilobytes of markup, so
       a report with hundreds of thousands of rows is too large for a browser.
       When the diff has more rows, the report says so at the top and in each
-      node pair section, and the full list stays in the JSON file. The
+      node pair section, and the full list stays in the result directory
+      (`ace diff-report --format json` builds the JSON report from it). The
       report shows the blocks of the table in key order, and the rows of a
       block sorted by the text of the key, with all kinds of differences
       together. The last block shown can be cut.
@@ -183,7 +185,7 @@ enumeration early:
 
 ### The diff result
 
-When `table-diff` finds differences, it writes a result directory `<schema>_<table>_diffs-<timestamp>/` next to the JSON report, with one file for each compared block that has differences. The JSON report is built from it. A run that fails, times out or is stopped writes no result. See [diff-report](diff-report.md) for the layout. `repset-diff` and `schema-diff` write one result for each table.
+When `table-diff` finds differences, it writes a result directory `<schema>_<table>_diffs-<timestamp>/`, with one file for each compared block that has differences. The report that `--output` asks for is built from it at the end of the run. A run that fails, times out or is stopped writes no result. See [diff-report](diff-report.md) for the layout. `repset-diff` and `schema-diff` write one result for each table.
 
 ### Recovery-focused options
 

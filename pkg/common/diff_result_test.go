@@ -79,7 +79,7 @@ func TestDiffResultJSONReport(t *testing.T) {
 		require.NoError(t, b.Add(DiffKindNode1Only, testRow(5, "c"), nil, testHash(5), nil))
 	})
 
-	paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{})
+	paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{Format: DiffOutputJSON})
 	require.NoError(t, err)
 	require.DirExists(t, paths.Dir)
 	require.Equal(t, paths.Dir+".json", paths.JSON)
@@ -133,14 +133,103 @@ func TestDiffResultJSONReport(t *testing.T) {
 	require.ErrorContains(t, err, "has 1 block files")
 	require.NoError(t, os.Rename(files[1]+".lost", files[1]))
 
-	// No temporary file is left next to the result.
-	entries, err := os.ReadDir(filepath.Dir(paths.Dir))
+	// No temporary file is left next to the result or in it.
+	require.ElementsMatch(t, []string{filepath.Base(paths.Dir), filepath.Base(paths.JSON)}, dirNames(t, filepath.Dir(paths.Dir)))
+	require.ElementsMatch(t, []string{DiffResultManifestName, "n1_n2", "n3_n2"}, dirNames(t, paths.Dir))
+
+	// The same report is built again from the finished result, and it
+	// replaces the report that is there.
+	require.NoError(t, os.WriteFile(paths.JSON, []byte("old"), 0o600))
+	again, err := WriteJSONDiffReport(context.Background(), r)
+	require.NoError(t, err)
+	require.Equal(t, paths.JSON, again)
+	data2, err := os.ReadFile(again)
+	require.NoError(t, err)
+	require.Equal(t, string(data), string(data2))
+	require.ElementsMatch(t, []string{filepath.Base(paths.Dir), filepath.Base(paths.JSON)}, dirNames(t, filepath.Dir(paths.Dir)))
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	require.ElementsMatch(t, []string{filepath.Base(paths.Dir), filepath.Base(paths.JSON)}, names)
+	return names
+}
+
+// Without a report format, a run writes only the result directory, and the
+// readers of a result take it as complete.
+func TestDiffResultNoReport(t *testing.T) {
+	for _, format := range []string{"", DiffOutputNone} {
+		w := newTestWriter(t)
+		addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {
+			require.NoError(t, b.Add(DiffKindNode1Only, testRow(1, "a"), nil, testHash(1), nil))
+		})
+		paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{Format: format})
+		require.NoError(t, err)
+		require.Equal(t, DiffReportPaths{Dir: paths.Dir}, paths)
+		require.Equal(t, []string{filepath.Base(paths.Dir)}, dirNames(t, filepath.Dir(paths.Dir)))
+		r, err := OpenDiffResult(paths.Dir)
+		require.NoError(t, err)
+		require.Len(t, r.Manifest.Pairs, 1)
+	}
+}
+
+// A report that cannot be written does not cancel the result: the run ends
+// without an error, and the result directory is complete.
+func TestDiffResultReportFailure(t *testing.T) {
+	w := newTestWriter(t)
+	addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {
+		require.NoError(t, b.Add(DiffKindNode1Only, testRow(1, "a"), nil, testHash(1), nil))
+	})
+	// A directory with a file in it takes the path of the HTML report, so
+	// the rename of the report fails.
+	require.NoError(t, os.MkdirAll(filepath.Join(w.base+".html", "x"), 0o700))
+	paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{Format: DiffOutputHTML})
+	require.NoError(t, err)
+	require.Equal(t, DiffReportPaths{Dir: w.base}, paths)
+	_, err = OpenDiffResult(paths.Dir)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{filepath.Base(paths.Dir), filepath.Base(paths.Dir) + ".html"}, dirNames(t, filepath.Dir(paths.Dir)))
+
+	// The same for the JSON report built from the result.
+	r, err := OpenDiffResult(paths.Dir)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(paths.Dir+".json", "x"), 0o700))
+	_, err = WriteJSONDiffReport(context.Background(), r)
+	require.Error(t, err)
+	require.ElementsMatch(t, []string{filepath.Base(paths.Dir), filepath.Base(paths.Dir) + ".html", filepath.Base(paths.Dir) + ".json"},
+		dirNames(t, filepath.Dir(paths.Dir)), "no temporary file is left")
+}
+
+// A new result does not take a name whose JSON report is there, so that
+// it never replaces the report of another result.
+func TestDiffResultNameOfReportTaken(t *testing.T) {
+	w := newTestWriter(t)
+	addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {
+		require.NoError(t, b.Add(DiffKindNode1Only, testRow(1, "a"), nil, testHash(1), nil))
+	})
+	base := w.base
+	require.NoError(t, os.WriteFile(base+".json", []byte("other"), 0o600))
+	paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{Format: DiffOutputJSON})
+	require.NoError(t, err)
+	require.Equal(t, base+"_2", paths.Dir)
+	data, err := os.ReadFile(base + ".json")
+	require.NoError(t, err)
+	require.Equal(t, "other", string(data))
+}
+
+func TestNormalizeDiffOutput(t *testing.T) {
+	for in, want := range map[string]string{"": "none", "none": "none", " JSON ": "json", "Html": "html"} {
+		got, err := NormalizeDiffOutput(in)
+		require.NoError(t, err, in)
+		require.Equal(t, want, got, in)
+	}
+	_, err := NormalizeDiffOutput("csv")
+	require.ErrorContains(t, err, "none, json or html")
 }
 
 // A run with no entries writes nothing.
@@ -225,32 +314,39 @@ func TestOpenDiffResultNeedsManifest(t *testing.T) {
 	require.Error(t, err)
 }
 
-// A run that stopped after the rename of the directory and before the JSON
-// report was published leaves a directory with a manifest. It is not a
-// complete result.
-func TestOpenDiffResultNeedsJSONReport(t *testing.T) {
+// A run that stopped after it wrote the manifest and before the rename of
+// the directory leaves a directory with a manifest under its temporary
+// name. It is not a complete result.
+func TestOpenDiffResultRefusesTemporaryName(t *testing.T) {
 	w := newTestWriter(t)
 	addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {
 		require.NoError(t, b.Add(DiffKindNode1Only, testRow(1, "a"), nil, testHash(1), nil))
 	})
 	paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{})
 	require.NoError(t, err)
-	_, err = OpenDiffResult(paths.Dir)
-	require.NoError(t, err)
-
-	// The JSON report is not published yet.
-	tmpReport := filepath.Join(paths.Dir, reportTmpName)
-	require.NoError(t, os.Rename(paths.JSON, tmpReport))
-	_, err = OpenDiffResult(paths.Dir)
+	tmp := paths.Dir + tmpDirMark + "123"
+	require.NoError(t, os.Rename(paths.Dir, tmp))
+	_, err = OpenDiffResult(tmp)
 	require.ErrorContains(t, err, "not a complete diff result")
-
-	require.NoError(t, os.Rename(tmpReport, paths.JSON))
-	_, err = OpenDiffResult(paths.JSON)
-	require.NoError(t, err)
 }
 
-// The JSON report is looked for next to the directory also when the path
-// names the directory as "." or ends with "/." or "/".
+// A result of an earlier version has a JSON report next to the directory.
+// The report names the result as before.
+func TestOpenDiffResultByJSONReport(t *testing.T) {
+	w := newTestWriter(t)
+	addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {
+		require.NoError(t, b.Add(DiffKindNode1Only, testRow(1, "a"), nil, testHash(1), nil))
+	})
+	paths, err := w.Finish(context.Background(), testManifest(), DiffReportOptions{Format: DiffOutputJSON})
+	require.NoError(t, err)
+	r, err := OpenDiffResult(paths.JSON)
+	require.NoError(t, err)
+	require.Equal(t, paths.Dir, r.Dir)
+}
+
+// The real name of the directory is found also when the path names the
+// directory as "." or ends with "/." or "/". The reports are found next to
+// the directory by this name.
 func TestOpenDiffResultDotPath(t *testing.T) {
 	w := newTestWriter(t)
 	addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {

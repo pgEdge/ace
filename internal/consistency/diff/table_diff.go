@@ -91,6 +91,8 @@ type TableDiffTask struct {
 	// slicerChoice is the way the current run cuts the table.
 	slicerChoice *slicer.Choice
 
+	// DiffFilePath is the result directory that a run wrote, or empty if
+	// the run found no differences. A rerun reads its input from it.
 	DiffFilePath string
 
 	InvokeMethod string
@@ -536,6 +538,42 @@ func (t *TableDiffTask) refColTypes() map[string]string {
 	return t.ColTypes[keys[0]]
 }
 
+// checkReportOptions checks the report options of the task and fills in the
+// values that are not set: the output from its default, and the limits of
+// the HTML report from the table_diff section of cfg.
+func (t *TableDiffTask) checkReportOptions(cfg *config.Config) error {
+	output, err := utils.NormalizeDiffOutput(t.Output)
+	if err != nil {
+		return err
+	}
+	t.Output = output
+
+	var limits config.DiffConfig
+	if cfg != nil {
+		limits = cfg.TableDiff
+	}
+	if t.MaxHTMLRows < 0 {
+		return fmt.Errorf("max_html_rows must be >= 0")
+	}
+	if limits.MaxHTMLRows < 0 {
+		return fmt.Errorf("table_diff.max_html_rows in the config must be >= 0, got %d", limits.MaxHTMLRows)
+	}
+	if t.MaxHTMLRows == 0 && limits.MaxHTMLRows > 0 {
+		t.MaxHTMLRows = limits.MaxHTMLRows
+	}
+
+	if t.MaxHTMLValueLength < 0 {
+		return fmt.Errorf("max_html_value_length must be >= 0")
+	}
+	if limits.MaxHTMLValueLength < 0 {
+		return fmt.Errorf("table_diff.max_html_value_length in the config must be >= 0, got %d", limits.MaxHTMLValueLength)
+	}
+	if t.MaxHTMLValueLength == 0 && limits.MaxHTMLValueLength > 0 {
+		t.MaxHTMLValueLength = limits.MaxHTMLValueLength
+	}
+	return nil
+}
+
 // Validate checks the arguments of the task, fills the values that the
 // task does not set from ace.yaml, and loads the cluster information.
 func (t *TableDiffTask) Validate() error {
@@ -573,32 +611,12 @@ func (t *TableDiffTask) Validate() error {
 		t.MaxDiffRows = cfg.TableDiff.MaxDiffRows
 	}
 
-	if t.MaxHTMLRows < 0 {
-		return fmt.Errorf("max_html_rows must be >= 0")
-	}
-	if cfg.TableDiff.MaxHTMLRows < 0 {
-		return fmt.Errorf("table_diff.max_html_rows in the config must be >= 0, got %d", cfg.TableDiff.MaxHTMLRows)
-	}
-	if t.MaxHTMLRows == 0 && cfg.TableDiff.MaxHTMLRows > 0 {
-		t.MaxHTMLRows = cfg.TableDiff.MaxHTMLRows
-	}
-
-	if t.MaxHTMLValueLength < 0 {
-		return fmt.Errorf("max_html_value_length must be >= 0")
-	}
-	if cfg.TableDiff.MaxHTMLValueLength < 0 {
-		return fmt.Errorf("table_diff.max_html_value_length in the config must be >= 0, got %d", cfg.TableDiff.MaxHTMLValueLength)
-	}
-	if t.MaxHTMLValueLength == 0 && cfg.TableDiff.MaxHTMLValueLength > 0 {
-		t.MaxHTMLValueLength = cfg.TableDiff.MaxHTMLValueLength
+	if err := t.checkReportOptions(cfg); err != nil {
+		return err
 	}
 
 	if t.ConcurrencyFactor > 4.0 || t.ConcurrencyFactor <= 0 {
 		return fmt.Errorf("invalid value range for concurrency_factor, must be > 0 and <= 4.0")
-	}
-
-	if t.Output != "json" && t.Output != "html" {
-		return fmt.Errorf("table-diff currently supports only json and html output formats")
 	}
 
 	if trimmed := strings.TrimSpace(t.Until); trimmed != "" {
@@ -1684,8 +1702,8 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 		MaxHTMLRows:        t.MaxHTMLRows,
 		MaxHTMLValueLength: t.MaxHTMLValueLength,
 	})
-	if paths.JSON != "" {
-		t.DiffFilePath = paths.JSON
+	if paths.Dir != "" {
+		t.DiffFilePath = paths.Dir
 		t.DiffResultDir = paths.Dir
 	}
 	return err

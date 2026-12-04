@@ -218,14 +218,14 @@ func TestHTMLReportTruncated(t *testing.T) {
 
 	for _, want := range []string{
 		"This report shows 30 of 40 rows",
-		"public_t_diffs-20260101000000.json",
+		"The full diff is in <code>public_t_diffs-20260101000000</code>",
 		"Its default action is <code>skip</code>",
 		"Rows Shown in Report",
 		"30 of 40 rows shown",
 		"Not shown: 5 missing in n2, 5 missing in n1.",
 		"table-repair skips the other rows",
 		"they stay different",
-		"ace diff-report --diff-file public_t_diffs-20260101000000.json --max-html-rows N",
+		"ace diff-report --diff-file public_t_diffs-20260101000000 --max-html-rows N",
 		"10 more rows are not shown (5 missing in n2, 5 missing in n1)",
 		"Default: insert from n1",
 		`data-truncated="true"`,
@@ -242,7 +242,7 @@ func TestHTMLReportTruncated(t *testing.T) {
 		t.Errorf("embedded rows: got %v, want %v", got, want)
 	}
 	info := data.HTMLReport
-	if !info.Truncated || info.MaxRows != 30 || info.DiffFile != "public_t_diffs-20260101000000.json" {
+	if !info.Truncated || info.MaxRows != 30 || info.DiffFile != "public_t_diffs-20260101000000" {
 		t.Errorf("report_info: got %+v", info)
 	}
 	if len(info.Pairs) != 1 || info.Pairs[0] != (htmlPairInfo{Pair: "n1/n2", Shown: 30, Total: 40}) {

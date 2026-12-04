@@ -37,8 +37,14 @@ import (
 const DiffResultFormatVersion = 1
 
 // DiffResultManifestName is the name of the manifest in a result directory.
-// The manifest is written last, so a directory with a manifest is complete.
+// The manifest is written last, and only then does the directory get its
+// final name. So a directory with a final name and a manifest is complete.
 const DiffResultManifestName = "manifest.json"
+
+// tmpDirMark is a part of the name of a result directory while it is
+// written. The base name of a result has no dots, so a final name never
+// has it.
+const tmpDirMark = ".tmp-"
 
 // The kinds of an entry of a block file. Node 1 and node 2 are the nodes of
 // the pair, as the manifest names them.
@@ -180,7 +186,7 @@ func (w *DiffResultWriter) pairLocked(pairKey, node1, node2 string) (*DiffResult
 		return p, nil
 	}
 	if w.tmp == "" {
-		tmp, err := os.MkdirTemp(filepath.Dir(w.base), filepath.Base(w.base)+".tmp-")
+		tmp, err := os.MkdirTemp(filepath.Dir(w.base), filepath.Base(w.base)+tmpDirMark)
 		if err != nil {
 			return nil, fmt.Errorf("create the diff result directory: %w", err)
 		}
@@ -432,16 +438,43 @@ func (w *DiffResultWriter) Abort() {
 	}
 }
 
-// DiffReportPaths are the files of a finished diff result.
+// The values of the --output option of the diff commands. A diff run always
+// writes its result directory; the value names the report that the run
+// writes next to it.
+const (
+	DiffOutputNone = "none"
+	DiffOutputJSON = "json"
+	DiffOutputHTML = "html"
+)
+
+// NormalizeDiffOutput checks a value of the --output option of a diff
+// command and returns it in lower case. An empty value means
+// DiffOutputNone.
+func NormalizeDiffOutput(s string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(s))
+	switch v {
+	case "":
+		return DiffOutputNone, nil
+	case DiffOutputNone, DiffOutputJSON, DiffOutputHTML:
+		return v, nil
+	}
+	return "", fmt.Errorf("invalid output %q: use %s, %s or %s",
+		s, DiffOutputNone, DiffOutputJSON, DiffOutputHTML)
+}
+
+// DiffReportPaths are the files of a finished diff result. JSON and HTML
+// are empty when the run did not write that report.
 type DiffReportPaths struct {
 	Dir  string
 	JSON string
 	HTML string
 }
 
-// DiffReportOptions control the reports written at the end of a diff run.
+// DiffReportOptions control the report written at the end of a diff run.
 type DiffReportOptions struct {
-	// Format is the output format of the run; "html" adds the HTML report.
+	// Format is the report to write next to the result directory:
+	// DiffOutputJSON, DiffOutputHTML, or DiffOutputNone (or empty) for no
+	// report.
 	Format string
 	// MaxHTMLRows and MaxHTMLValueLength limit the HTML report; a value of 0
 	// or less means the default.
@@ -449,15 +482,16 @@ type DiffReportOptions struct {
 	MaxHTMLValueLength int64
 }
 
-// Finish completes the result: it writes the manifest and the JSON report,
-// and gives the directory and the report their final names. The writer fills
-// in the format versions, the pairs and the integer key flag of m. With no
-// entries it writes nothing and returns empty paths. Every block must be
-// closed before Finish. On an error nothing is left on disk.
+// Finish completes the result: it writes the manifest and gives the
+// directory its final name. The writer fills in the format versions, the
+// pairs and the integer key flag of m. With no entries it writes nothing
+// and returns empty paths. Every block must be closed before Finish. On an
+// error nothing is left on disk.
 //
-// When o.Format is "html", the HTML report is written last. The result is
-// complete at that point, so a failure of the HTML report is only a
-// warning: the result stays, and the report can be built again from it.
+// After that, the report that o.Format asks for is written next to the
+// directory, as a separate step. The result is complete at that point, so a
+// failure of the report is only a warning: the result stays, and the report
+// can be built again from it.
 func (w *DiffResultWriter) Finish(ctx context.Context, m DiffResultManifest, o DiffReportOptions) (DiffReportPaths, error) {
 	w.mu.Lock()
 	if w.finished {
@@ -486,7 +520,7 @@ func (w *DiffResultWriter) Finish(ctx context.Context, m DiffResultManifest, o D
 		return DiffReportPaths{}, nil
 	}
 
-	paths, err := w.finish(ctx, tmp, m)
+	dir, err := w.publish(ctx, tmp, m)
 	if err != nil {
 		os.RemoveAll(tmp)
 		return DiffReportPaths{}, err
@@ -496,77 +530,73 @@ func (w *DiffResultWriter) Finish(ctx context.Context, m DiffResultManifest, o D
 	for _, p := range m.Pairs {
 		logger.Warn("Found %d differences between %s", p.Total(), p.Pair)
 	}
-	logger.Info("Diff written to %s (JSON report: %s)", paths.Dir, paths.JSON)
+	logger.Info("Diff written to %s", dir)
 
-	if strings.EqualFold(o.Format, "html") {
-		r := &StoredDiff{Dir: paths.Dir, Manifest: m}
+	paths := DiffReportPaths{Dir: dir}
+	r := &StoredDiff{Dir: dir, Manifest: m}
+	switch strings.ToLower(o.Format) {
+	case DiffOutputJSON:
+		jsonPath, err := WriteJSONDiffReport(ctx, r)
+		if err != nil {
+			logger.Warn("the JSON report was not written: %v; the diff result %s is complete, "+
+				"build the report with: ace diff-report --diff-file %s --format json", err, dir, dir)
+			return paths, nil
+		}
+		paths.JSON = jsonPath
+		logger.Info("JSON diff report written to %s", jsonPath)
+	case DiffOutputHTML:
 		htmlPath, err := WriteHTMLDiffReport(ctx, r, o.MaxHTMLRows, o.MaxHTMLValueLength)
 		if err != nil {
 			logger.Warn("the HTML report was not written: %v; the diff result %s is complete, "+
-				"build the report with: ace diff-report --diff-file %s", err, paths.Dir, paths.Dir)
+				"build the report with: ace diff-report --diff-file %s", err, dir, dir)
 			return paths, nil
 		}
 		paths.HTML = htmlPath
 		logger.Info("HTML diff report written to %s", htmlPath)
+	default:
+		logger.Info("No report was written. To build the JSON report, run: ace diff-report --diff-file %s --format json", dir)
 	}
 	return paths, nil
 }
 
-// reportTmpName is the name of the JSON report inside the result directory
-// while it is written.
-const reportTmpName = "report.json.tmp"
-
-func (w *DiffResultWriter) finish(ctx context.Context, tmp string, m DiffResultManifest) (DiffReportPaths, error) {
+// publish writes the manifest into the temporary directory tmp and gives
+// the directory its final name, which it returns.
+func (w *DiffResultWriter) publish(ctx context.Context, tmp string, m DiffResultManifest) (string, error) {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return DiffReportPaths{}, fmt.Errorf("encode the diff result manifest: %w", err)
+		return "", fmt.Errorf("encode the diff result manifest: %w", err)
 	}
 	if err := WriteFileSecure(filepath.Join(tmp, DiffResultManifestName), append(data, '\n')); err != nil {
-		return DiffReportPaths{}, fmt.Errorf("write the diff result manifest: %w", err)
+		return "", fmt.Errorf("write the diff result manifest: %w", err)
 	}
-
-	// Every temporary file is inside the temporary directory, so one
-	// RemoveAll cleans up after an error.
-	if err := writeDiffJSON(ctx, &StoredDiff{Dir: tmp, Manifest: m}, filepath.Join(tmp, reportTmpName)); err != nil {
-		return DiffReportPaths{}, err
-	}
-	// A run that was stopped while the report was written publishes
-	// nothing.
+	// A run that was stopped publishes nothing.
 	if err := ctx.Err(); err != nil {
-		return DiffReportPaths{}, err
+		return "", err
 	}
 
 	// Two runs on the same table in the same second get the same name, also
 	// in two processes. The later run gets a number at the end. A rename
 	// does not replace a directory that has files, so when two processes
 	// take the same free name at the same time, one of them gets an error
-	// and takes the next name.
+	// and takes the next name. A name is taken only when the name of the
+	// JSON report is free too, so that a report of this result never
+	// replaces the report of another result.
 	base := w.base
 	for i := 2; ; i++ {
 		if !pathExists(w.base) && !pathExists(w.base+".json") {
 			err := os.Rename(tmp, w.base)
 			if err == nil {
-				break
+				return w.base, nil
 			}
 			if !pathExists(w.base) {
-				return DiffReportPaths{}, fmt.Errorf("rename the diff result directory to %s: %w", w.base, err)
+				return "", fmt.Errorf("rename the diff result directory to %s: %w", w.base, err)
 			}
 		}
 		if i > 1000 {
-			return DiffReportPaths{}, fmt.Errorf("no free name for the diff result %s", base)
+			return "", fmt.Errorf("no free name for the diff result %s", base)
 		}
 		w.base = fmt.Sprintf("%s_%d", base, i)
 	}
-	// The run that owns the directory owns the name of the JSON report too:
-	// every run takes a name only when both are free, and only one rename of
-	// the directory can succeed. So a rename of the report cannot replace the
-	// report of another run.
-	jsonPath := w.base + ".json"
-	if err := os.Rename(filepath.Join(w.base, reportTmpName), jsonPath); err != nil {
-		os.RemoveAll(w.base)
-		return DiffReportPaths{}, fmt.Errorf("create the diff report %s: %w", jsonPath, err)
-	}
-	return DiffReportPaths{Dir: w.base, JSON: jsonPath}, nil
 }
 
 func pathExists(path string) bool {
@@ -602,16 +632,15 @@ func OpenDiffResult(path string) (*StoredDiff, error) {
 	if !st.IsDir() {
 		return nil, fmt.Errorf("%s is not a diff result directory", dir)
 	}
+	// The manifest is written last, and only then does the directory get its
+	// final name. A run that stopped before the rename leaves a directory
+	// under its temporary name, which can already have a manifest.
+	if strings.Contains(filepath.Base(dir), tmpDirMark) {
+		return nil, fmt.Errorf("%s is not a complete diff result: the run stopped before it published the result", dir)
+	}
 	data, err := os.ReadFile(filepath.Join(dir, DiffResultManifestName))
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a complete diff result: %w", dir, err)
-	}
-	// The directory is renamed before the JSON report is published next to
-	// it. A run that stopped between the two steps leaves a directory with a
-	// manifest, but no JSON report.
-	if pathExists(filepath.Join(dir, reportTmpName)) || !pathExists(dir+".json") {
-		return nil, fmt.Errorf("%s is not a complete diff result: the run stopped before it published %s.json",
-			dir, dir)
 	}
 	var m DiffResultManifest
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -697,8 +726,10 @@ type spool struct {
 	arr jsonArray
 }
 
-func newSpool(dir string) (*spool, error) {
-	f, err := os.CreateTemp(dir, ".spool-*")
+// newSpool creates the temporary file of a spool in dir. Its name starts
+// with prefix.
+func newSpool(dir, prefix string) (*spool, error) {
+	f, err := os.CreateTemp(dir, prefix+".spool-*")
 	if err != nil {
 		return nil, fmt.Errorf("create a temporary file for the diff report: %w", err)
 	}
@@ -726,28 +757,64 @@ func (s *spool) remove() {
 	os.Remove(s.f.Name())
 }
 
-// writeDiffJSON writes the JSON report of a result to path: the same
-// content as a report of format version 1, compact, with every row on a
-// line of its own. For each pair, the rows of each node come in block
-// order, and the row hashes of each node follow in the same order.
-func writeDiffJSON(ctx context.Context, r *StoredDiff, path string) (err error) {
-	f, err := CreateFileSecure(path)
+// WriteJSONDiffReport writes the JSON report of a diff result next to the
+// result directory, with the same base name and the extension .json, and
+// returns its path. A report that is already there is replaced. The report
+// has the same content as a report of format version 1, compact, with
+// every row on a line of its own. For each pair, the rows of each node come
+// in block order, and the row hashes of each node follow in the same order.
+func WriteJSONDiffReport(ctx context.Context, r *StoredDiff) (jsonPath string, err error) {
+	path := r.Dir + ".json"
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	// Each run has its own temporary file, so two runs on one result do not
+	// write into the same file.
+	f, err := os.CreateTemp(dir, name+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("failed to create diffs file: %w", err)
+		return "", fmt.Errorf("failed to create JSON diff report: %w", err)
 	}
+	tmp := f.Name()
+	if err := f.Chmod(SecureFileMode); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return "", fmt.Errorf("restrict permissions on %s: %w", tmp, err)
+	}
+	// A report cut off in the middle is not valid JSON, so do not leave one
+	// behind.
 	defer func() {
-		if cerr := f.Close(); err == nil && cerr != nil {
-			err = fmt.Errorf("failed to close diffs file: %w", cerr)
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
 		}
 	}()
-	out := bufio.NewWriterSize(f, 1024*1024)
+
+	if err = writeDiffJSON(ctx, r, f, dir, name); err != nil {
+		return "", err
+	}
+	if err = f.Close(); err != nil {
+		return "", fmt.Errorf("failed to close JSON diff report: %w", err)
+	}
+	// A canceled run must not replace a report that is already there.
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return "", fmt.Errorf("failed to rename JSON diff report: %w", err)
+	}
+	return path, nil
+}
+
+// writeDiffJSON writes the JSON report of a result to w. The temporary
+// files of the report go into spoolDir, with names that start with
+// spoolPrefix.
+func writeDiffJSON(ctx context.Context, r *StoredDiff, w io.Writer, spoolDir, spoolPrefix string) error {
+	out := bufio.NewWriterSize(w, 1024*1024)
 	fmt.Fprintf(out, `{"format_version":%d,"diffs":{`, r.Manifest.RowFormatVersion)
 	for i, p := range r.Manifest.Pairs {
 		if i > 0 {
 			out.WriteByte(',')
 		}
 		out.WriteByte('\n')
-		if err := writePairJSON(ctx, r, p, out); err != nil {
+		if err := writePairJSON(ctx, r, p, out, spoolDir, spoolPrefix); err != nil {
 			return err
 		}
 	}
@@ -767,8 +834,9 @@ func writeDiffJSON(ctx context.Context, r *StoredDiff, path string) (err error) 
 // writePairJSON writes `"pair":{"rows":{...},"row_hashes":{...}}` for one
 // pair. The nodes of the pair are written sorted by name. The block files
 // are read once: the rows of the first node go straight to out, the other
-// three arrays to temporary files that are copied in at the end.
-func writePairJSON(ctx context.Context, r *StoredDiff, p DiffResultPair, out *bufio.Writer) error {
+// three arrays to temporary files in spoolDir that are copied in at the
+// end.
+func writePairJSON(ctx context.Context, r *StoredDiff, p DiffResultPair, out *bufio.Writer, spoolDir, spoolPrefix string) error {
 	files, err := r.BlockFiles(p)
 	if err != nil {
 		return err
@@ -779,9 +847,8 @@ func writePairJSON(ctx context.Context, r *StoredDiff, p DiffResultPair, out *bu
 		first, second = second, first
 	}
 
-	// The temporary files go into the result directory, which is still
-	// under its temporary name, so that an error leaves nothing behind.
-	dir := r.Dir
+	// The temporary files go next to the report, not into the result
+	// directory: the result does not change after the run.
 	var spools []*spool
 	defer func() {
 		for _, s := range spools {
@@ -789,7 +856,7 @@ func writePairJSON(ctx context.Context, r *StoredDiff, p DiffResultPair, out *bu
 		}
 	}()
 	mk := func() (*spool, error) {
-		s, err := newSpool(dir)
+		s, err := newSpool(spoolDir, spoolPrefix)
 		if err == nil {
 			spools = append(spools, s)
 		}

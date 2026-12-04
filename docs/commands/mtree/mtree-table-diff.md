@@ -37,7 +37,7 @@ makes it compute all leaf hashes of that node again. See
 | `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
 | `--max-cpu-ratio` | `-m` | Share of this host's CPUs to use as parallel workers per node | `0.5` |
 | `--max-connections` | `-M` | Maximum database connections per node (`0` = use `mtree.max_connections`, else derive from `--max-cpu-ratio`) | `0` |
-| `--output` | `-o` | `json` or `html` | `json` |
+| `--output` | `-o` | The report to write next to the result directory: `none`, `json` or `html` | `none` |
 | `--max-html-rows` |  | Max rows per node pair in the HTML report (`0` = use `mtree.diff.max_html_rows`, or `10000`) | `0` |
 | `--max-html-value-length` |  | Max characters of a value in the HTML report (`0` = use `mtree.diff.max_html_value_length`, or `1024`) | `0` |
 | `--skip-cdc` | `-U` | Skip CDC processing (only rehash and compare) | `false` |
@@ -53,9 +53,9 @@ makes it compute all leaf hashes of that node again. See
 
 **Notes**
 
-- When the diff finds differences, it writes a result directory and the JSON report with matching names; `--output html` adds the HTML report. The HTML report can be built again from the result directory with [diff-report](../diff/diff-report.md).
+- When the diff finds differences, it writes a result directory; `--output json` or `--output html` adds a report with a matching name. A report can be built later from the result directory with [diff-report](../diff/diff-report.md).
 - The HTML report shows at most `max_html_rows` rows for each node pair
-  (`mtree.diff.max_html_rows`, default `10000`). The JSON report contains
+  (`mtree.diff.max_html_rows`, default `10000`). The result contains
   every row that the diff collected; when `max_diff_rows` stops the diff
   early, its summary has `diff_row_limit_reached`, and more differences may
   exist. When the HTML report is truncated, it says so, and a

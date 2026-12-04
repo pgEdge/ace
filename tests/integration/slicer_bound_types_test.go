@@ -144,7 +144,7 @@ func slicerBoundDiffNs(t *testing.T, qualified, method string) (string, []int) {
 	require.NoError(t, task.RunChecks(false))
 	require.NoError(t, task.ExecuteTask())
 	if task.DiffFilePath != "" {
-		t.Cleanup(func() { removeFile(t, task.DiffFilePath) })
+		t.Cleanup(func() { removeDiffResult(t, task.DiffFilePath) })
 	}
 
 	seen := map[int]struct{}{}
