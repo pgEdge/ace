@@ -109,7 +109,7 @@ Limits:
 - The claims coordinate ACE commands only. They do not stop DDL of the user on the table while ACE works.
 - End the backend of a holder with `pg_terminate_backend` only when its process hangs. A command whose backend was ended can still finish a step on its other connections, for example a CDC drain, while another command already works with the same trees.
 - If the connection that shows the claim of `mtree listen` is lost, `mtree listen` stops with an error.
-- `table-diff`, `table-rerun`, `table-repair`, `repset-diff` and `schema-diff` do not take the table.
+- `table-diff`, `table-rerun`, `repset-diff` and `schema-diff` do not take the table. `table-repair` takes it with claims of its own (see [One repair of a table at a time](../repair/table-repair.md#one-repair-of-a-table-at-a-time)); the mtree commands and `table-repair` do not look at the claims of each other.
 
 `mtree teardown --force` removes the schema of ACE without taking the tables. Commands that work with a tree at that moment then fail.
 
