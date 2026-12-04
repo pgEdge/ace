@@ -649,8 +649,7 @@ func WriteHTMLDiffReport(ctx context.Context, r *StoredDiff, maxRows, maxValueLe
 		}
 	}()
 
-	diffFile := filepath.Base(r.Dir) + ".json"
-	if err = renderHTMLDiffReport(ctx, f, r, diffFile, maxRows, maxValueLen); err != nil {
+	if err = renderHTMLDiffReport(ctx, f, r, filepath.Base(r.Dir), maxRows, maxValueLen); err != nil {
 		return "", err
 	}
 	if err = f.Close(); err != nil {
@@ -690,7 +689,7 @@ func (b *htmlBlockWriter) block(name string, data any) {
 }
 
 // renderHTMLDiffReport writes the report to out. diffFile is the name of the
-// JSON report, which the page refers to for the full diff.
+// result directory, which the page refers to for the full diff.
 //
 // The report goes out block by block through a buffered writer. The shown
 // rows of every pair are held in memory, with their values cut to

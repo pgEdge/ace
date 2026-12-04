@@ -86,14 +86,10 @@ type SchemaDiffCmd struct {
 	RunTimeout      *int
 	BlockSize       int
 	CompareUnitSize int
-	Output          string
-	// OutputExplicit records whether the user actually passed --output, as
-	// opposed to it carrying the flag's own default. --compare=structure
-	// needs this distinction because "json" is that default: without it,
-	// every run - including one that never mentioned --output - would look
-	// like a request for the JSON rendering, silently changing what an
-	// interactive run prints. See schemaStructureDiff.
-	OutputExplicit    bool
+	// Output is the report to write next to the result of each table:
+	// none, json or html. With --compare=structure, json prints the
+	// findings as JSON instead of text, and html is refused.
+	Output            string
 	TableFilter       string
 	OverrideBlockSize bool
 	// Slicer is the way to cut each table into blocks: auto, cutter or
@@ -224,7 +220,12 @@ func (c *SchemaDiffCmd) Validate() error {
 	if err := c.resolveCompareMode(); err != nil {
 		return err
 	}
-	if c.Compare == CompareStructure && c.OutputExplicit && !strings.EqualFold(c.Output, "json") {
+	output, err := utils.NormalizeDiffOutput(c.Output)
+	if err != nil {
+		return err
+	}
+	c.Output = output
+	if c.Compare == CompareStructure && c.Output == utils.DiffOutputHTML {
 		return fmt.Errorf("--output=%s is not supported with --compare=structure: structure mode has no per-table diff files to render, only findings - use --output=json or omit --output", c.Output)
 	}
 
@@ -558,10 +559,7 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 //
 // --output=json switches what is printed from the prose report to a
 // StructureDiffReport, for a script that wants the findings structured
-// rather than parsed out of text. This only happens when --output was
-// actually given (task.OutputExplicit): "json" is that flag's own default
-// value, so without this guard every run - including one that never
-// mentioned --output - would silently switch its default console output.
+// rather than parsed out of text.
 type StructureDiffReport struct {
 	Schema        string                      `json:"schema"`
 	Nodes         []string                    `json:"nodes"`
@@ -727,7 +725,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 		}
 	}
 
-	if task.OutputExplicit && strings.EqualFold(task.Output, "json") {
+	if strings.EqualFold(task.Output, utils.DiffOutputJSON) {
 		nodeNames := make([]string, len(conns))
 		for i, c := range conns {
 			nodeNames[i] = c.name
@@ -1017,7 +1015,6 @@ func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd 
 	clone.RunTimeout = task.RunTimeout
 	clone.CompareUnitSize = task.CompareUnitSize
 	clone.Output = task.Output
-	clone.OutputExplicit = task.OutputExplicit
 	clone.TableFilter = task.TableFilter
 	clone.OverrideBlockSize = task.OverrideBlockSize
 	clone.Slicer = task.Slicer

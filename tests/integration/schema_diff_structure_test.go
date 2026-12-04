@@ -375,10 +375,7 @@ func captureStdout(t *testing.T, fn func()) string {
 
 // TestSchemaDiffStructure_JSONOutput checks --output=json end-to-end: it
 // must be valid JSON carrying the same divergence the text report shows,
-// with the same exit code, and it must only replace the text report when
-// --output was actually given (OutputExplicit) - see SchemaDiffCmd's doc
-// comment on that field for why "json" being the flag's own default is not
-// enough on its own.
+// with the same exit code.
 func TestSchemaDiffStructure_JSONOutput(t *testing.T) {
 	setupStructureSchema(t)
 	ctx := context.Background()
@@ -389,7 +386,6 @@ func TestSchemaDiffStructure_JSONOutput(t *testing.T) {
 
 	task := structureTaskForTest()
 	task.Output = "json"
-	task.OutputExplicit = true
 
 	var runErr error
 	stdout := captureStdout(t, func() {
@@ -416,16 +412,14 @@ func TestSchemaDiffStructure_JSONOutput(t *testing.T) {
 	require.True(t, found, "expected the added column to appear in the JSON report: %+v", report)
 }
 
-// TestSchemaDiffStructure_TextOutputWithoutExplicitFlag checks the other
-// half of the same guard: a run that never passes --output must keep
-// printing the prose report, even though "json" is the flag's own default
-// value once it reaches SchemaDiffCmd.Output.
+// TestSchemaDiffStructure_TextOutputWithoutExplicitFlag checks that a run
+// that never passes --output prints the prose report.
 func TestSchemaDiffStructure_TextOutputWithoutExplicitFlag(t *testing.T) {
 	setupStructureSchema(t)
 
 	task := structureTaskForTest()
-	// task.Output and task.OutputExplicit both left at their zero values,
-	// the same state a task never touched by the --output flag is in.
+	// The default value of --output.
+	task.Output = "none"
 
 	stdout := captureStdout(t, func() {
 		assert.NoError(t, task.SchemaTableDiff())

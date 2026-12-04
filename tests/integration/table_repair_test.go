@@ -146,14 +146,13 @@ func testTableRepair_UnidirectionalDefault(t *testing.T, env *testEnv) {
 
 			diffFile := env.runTableDiff(t, qualifiedTableName, []string{env.ServiceN1, env.ServiceN2})
 
-			diffData, err := os.ReadFile(diffFile)
-			require.NoError(t, err)
+			diffData := diffReportData(t, diffFile)
 			if env.HasSpock {
 				assert.Contains(t, string(diffData), "_spock_metadata_", "Diff file should contain spock metadata before repair")
 			}
 
 			repairTask := env.newTableRepairTask(env.ServiceN1, qualifiedTableName, diffFile)
-			err = repairTask.Run(false)
+			err := repairTask.Run(false)
 			require.NoError(t, err, "Table repair failed")
 
 			log.Println("Verifying repair for TestTableRepair_UnidirectionalDefault")
@@ -2128,8 +2127,7 @@ CREATE TABLE IF NOT EXISTS %s.%s (
 	// - collisionPKs[2]: node2-only → 1 diff
 	// - collisionPKs[3]: modified   → 1 diff
 	// Total: 3 diffs
-	diffData, err := os.ReadFile(diffFile)
-	require.NoError(t, err)
+	diffData := diffReportData(t, diffFile)
 	var diffOutput struct {
 		Summary struct {
 			DiffRowsCount map[string]int `json:"diff_rows_count"`
@@ -2144,7 +2142,7 @@ CREATE TABLE IF NOT EXISTS %s.%s (
 
 	// ---- Run repair (node2 is source of truth) ----
 	repairTask := env.newTableRepairTask(env.ServiceN2, qualifiedTableName, diffFile)
-	err = repairTask.Run(false)
+	err := repairTask.Run(false)
 	require.NoError(t, err, "Table repair failed")
 
 	// ---- Verify repair ----

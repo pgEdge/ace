@@ -24,6 +24,7 @@ import (
 	"github.com/pgedge/ace/internal/consistency/keydiff"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/types"
 )
@@ -34,11 +35,17 @@ import (
 // them by row hash, and writes the rows that still differ as a new result
 // directory in the same format. The rows are read with the filter that the
 // manifest of the diff gives, so the rerun sees the rows that the diff saw:
-// a row outside the filter on one node is still missing there. DiffFilePath is the result directory of the
-// earlier diff, or the JSON report next to it; after the run it is the JSON
-// report of the new result, or empty if no difference is left.
+// a row outside the filter on one node is still missing there. DiffFilePath
+// is the result directory of the earlier diff, or the JSON report next to
+// it; after the run it is the new result directory, or empty if no
+// difference is left. Output names the report to write next to the new
+// result.
 func (t *TableDiffTask) ExecuteRerunTask() error {
 	startTime := time.Now()
+
+	if err := t.checkReportOptions(config.Get()); err != nil {
+		return err
+	}
 
 	stored, err := CheckDiffFileFormat(t.DiffFilePath, t)
 	if err != nil {
@@ -151,11 +158,11 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 	if err != nil {
 		return err
 	}
-	if paths.JSON == "" {
+	if paths.Dir == "" {
 		logger.Info("%s All previously reported differences have been resolved.", utils.CheckMark)
 		return nil
 	}
-	t.DiffFilePath = paths.JSON
+	t.DiffFilePath = paths.Dir
 	t.DiffResultDir = paths.Dir
 	return nil
 }

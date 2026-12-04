@@ -14,12 +14,14 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
 )
 
 // execer is a pool, a connection or a transaction.
@@ -68,6 +70,32 @@ func removeFile(t testing.TB, path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("remove %s: %v", path, err)
 	}
+}
+
+// diffResultDirs returns the diff result directories of testSchema.table in
+// the working directory.
+func diffResultDirs(t testing.TB, table string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(fmt.Sprintf("%s_%s_diffs-*", testSchema, table))
+	require.NoError(t, err)
+	var dirs []string
+	for _, m := range matches {
+		if st, err := os.Stat(m); err == nil && st.IsDir() {
+			dirs = append(dirs, m)
+		}
+	}
+	return dirs
+}
+
+// removeDiffResult removes the diff result directory dir and the reports
+// next to it.
+func removeDiffResult(t testing.TB, dir string) {
+	t.Helper()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Errorf("remove %s: %v", dir, err)
+	}
+	removeFile(t, dir+".json")
+	removeFile(t, dir+".html")
 }
 
 // rollback rolls tx back and marks the test as failed if it cannot. A

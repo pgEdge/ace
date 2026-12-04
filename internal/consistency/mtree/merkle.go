@@ -143,9 +143,9 @@ type MerkleTreeTask struct {
 	KeyMapMaxMemory int64
 
 	// DiffResult holds the summary of the diff. The differing rows are not
-	// kept in memory: they go to the result directory, DiffResultDir, and to
-	// the JSON report, DiffFilePath. Both are empty when the diff found no
-	// differences.
+	// kept in memory: they go to the result directory, DiffResultDir.
+	// DiffFilePath names the same directory. Both are empty when the diff
+	// found no differences.
 	DiffResult    types.DiffOutput
 	DiffResultDir string
 	DiffFilePath  string
@@ -2534,6 +2534,9 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	if m.MaxDiffRows < 0 {
 		return fmt.Errorf("max_diff_rows must be >= 0, got %d", m.MaxDiffRows)
 	}
+	if m.Output, err = utils.NormalizeDiffOutput(m.Output); err != nil {
+		return err
+	}
 	if m.MaxHTMLRows < 0 {
 		return fmt.Errorf("max_html_rows must be >= 0, got %d", m.MaxHTMLRows)
 	}
@@ -2809,10 +2812,10 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 			MaxHTMLRows:        m.MaxHTMLRows,
 			MaxHTMLValueLength: m.MaxHTMLValueLength,
 		})
-		if paths.JSON != "" {
-			m.DiffFilePath = paths.JSON
+		if paths.Dir != "" {
+			m.DiffFilePath = paths.Dir
 			m.DiffResultDir = paths.Dir
-			resultCtx["diff_file"] = paths.JSON
+			resultCtx["diff_file"] = paths.Dir
 			resultCtx["diff_result_dir"] = paths.Dir
 		}
 		if writeErr != nil {

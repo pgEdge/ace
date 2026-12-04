@@ -13,9 +13,7 @@ package integration
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -48,12 +46,9 @@ func slicingDiffWithConns(t *testing.T, qualified, method string, conns int) (in
 	if task.DiffFilePath == "" {
 		return 0, summary
 	}
-	t.Cleanup(func() { removeFile(t, task.DiffFilePath) })
+	t.Cleanup(func() { removeDiffResult(t, task.DiffFilePath) })
 
-	data, err := os.ReadFile(task.DiffFilePath)
-	require.NoError(t, err)
-	var out types.DiffOutput
-	require.NoError(t, json.Unmarshal(data, &out))
+	out := readDiffReport(t, task.DiffFilePath)
 	require.NotNil(t, out.Summary.Slicer, "the diff file describes the slicer")
 	require.Equal(t, summary.Slicer.Method, out.Summary.Slicer.Method)
 	total := 0

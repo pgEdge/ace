@@ -13,9 +13,7 @@ package integration
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,7 +24,6 @@ import (
 	"github.com/pgedge/ace/internal/consistency/slicer"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/config"
-	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -163,12 +160,9 @@ func slicingDiffSummary(t *testing.T, qualified string, filter string) (int, int
 	if task.DiffFilePath == "" {
 		return 0, rowsChecked
 	}
-	t.Cleanup(func() { removeFile(t, task.DiffFilePath) })
+	t.Cleanup(func() { removeDiffResult(t, task.DiffFilePath) })
 
-	data, err := os.ReadFile(task.DiffFilePath)
-	require.NoError(t, err)
-	var out types.DiffOutput
-	require.NoError(t, json.Unmarshal(data, &out))
+	out := readDiffReport(t, task.DiffFilePath)
 	total := 0
 	for _, n := range out.Summary.DiffRowsCount {
 		total += n

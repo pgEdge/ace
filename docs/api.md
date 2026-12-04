@@ -30,7 +30,7 @@ Compares a table between nodes and generates a diff report.
 | `--block-size`         | `-b`  | Number of rows per block                                            | 100000  |
 | `--concurrency-factor` | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                  | 0.5     |
 | `--compare-unit-size`  | `-u`  | Deprecated: no longer used; ACE writes a warning                    |         |
-| `--output`             | `-o`  | Output format (`json` or `html`)                                    | json    |
+| `--output`             | `-o`  | Report to write next to the result directory (`none`, `json` or `html`) | none    |
 | `--nodes`              | `-n`  | Nodes to include in the diff (comma-separated, or "all")            | all     |
 | `--table-filter`       | `-F`  | `WHERE` clause expression to use while diffing tables               |         |
 | `--max-connections`    | `-M`  | Connections per node, a strict limit for the task when set (0 = `max_connections` in `ace.yaml`, else 8 for cutting and hashing) | 0 |
@@ -51,7 +51,7 @@ Compares a table between nodes and generates a diff report.
 
 Add `--schedule --every=<duration>` to keep the comparison running until you cancel the command.
 
-Diff files follow the pattern `<schema>_<table>_diffs-<timestamp>.json`. When `--output html` is used, ACE writes an additional HTML file using the same prefix (for example `public_my_table_diffs-20231027100000.html`). The HTML diff report provides an easy-to-read, colour coded table of differences between nodes.
+A diff that finds differences writes a result directory named `<schema>_<table>_diffs-<timestamp>`. `table-repair`, `table-rerun` and `diff-report` read it. With `--output json` or `--output html`, ACE also writes a report with the same name next to it (for example `public_my_table_diffs-20231027100000.html`); `ace diff-report` builds either report later from the directory. The HTML diff report provides an easy-to-read, colour coded table of differences between nodes.
 
 
 ### `table-repair`
@@ -90,7 +90,7 @@ Repairs table inconsistencies using a diff file.
 
 ```sh
 ./ace table-repair my-cluster public.my_table \
-  --diff-file=public_my_table_diffs-20231027100000.json \
+  --diff-file=public_my_table_diffs-20231027100000 \
   --source-of-truth=n1
 ``` 
 
@@ -112,7 +112,8 @@ Re-runs a diff from a file to check for persistent differences.
 
 | Flag                  | Alias | Description                                                        | Default |
 |-----------------------|-------|--------------------------------------------------------------------|---------|
-| `--diff-file`         | `-f`  | Path to the diff file to re-run (**required**)                     |         |
+| `--diff-file`         | `-f`  | Path to the diff result directory to re-run (**required**)         |         |
+| `--output`            | `-o`  | Report to write next to the new result (`none`, `json` or `html`) | none    |
 | `--dbname`            | `-d`  | Name of the database                                               |         |
 | `--nodes`             | `-n`  | Nodes to include in the diff (comma-separated, or "all")           | all     |
 | `--run-timeout`       |       | Seconds for the whole rerun (0 = no limit; default from `table_diff.run_timeout`) | 0       |
@@ -123,10 +124,10 @@ Re-runs a diff from a file to check for persistent differences.
 **Example:**
 
 ```sh
-./ace table-rerun --diff-file=public_my_table_diffs-20231027100000.json --dbname=mydatabase my-cluster
+./ace table-rerun --diff-file=public_my_table_diffs-20231027100000 --dbname=mydatabase my-cluster
 ```
 
-If any rows still differ, `table-rerun` writes a fresh report named `<schema>_<table>_rerun-diffs-<timestamp>.json`; otherwise it logs a success message without producing a new file.
+If any rows still differ, `table-rerun` writes a new result directory named `<schema>_<table>_diffs-<timestamp>`; otherwise it logs a success message without producing a new result.
  
 ### `schema-diff`
 
@@ -149,7 +150,7 @@ Compares schemas across nodes in a pgEdge cluster. By default, `schema-diff` per
 | `--block-size`         | `-b`  | Number of rows per block                                                | 100000  |
 | `--concurrency-factor` | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                      | 0.5     |
 | `--compare-unit-size`  | `-u`  | Deprecated: no longer used; ACE writes a warning                        |         |
-| `--output`             | `-o`  | Output format (`json` or `html`)                                        | json    |
+| `--output`             | `-o`  | Report to write next to the result of each table (`none`, `json` or `html`). With `--compare=structure`, `json` prints the findings as JSON and `html` is refused | none    |
 | `--nodes`              | `-n`  | Nodes to include in the diff (comma-separated, or "all")                | all     |
 | `--table-filter`       | `-F`  | `WHERE` clause expression to use while diffing tables                   |         |
 | `--max-connections`    | `-M`  | Connections per node, a strict limit for the task when set (0 = `max_connections` in `ace.yaml`, else 8 for cutting and hashing) | 0 |
@@ -197,7 +198,7 @@ Performs a `table-diff` on every table in a replication set and reports differen
 | `--block-size`          | `-b`  | Rows per block when diffing tables                                          | 100000  |
 | `--concurrency-factor`  | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                           | 0.5     |
 | `--compare-unit-size`   | `-u`  | Deprecated: no longer used; ACE writes a warning                            |         |
-| `--output`              | `-o`  | Per-table diff output format (`json` or `html`)                             | json    |
+| `--output`              | `-o`  | Report to write next to the result of each table (`none`, `json` or `html`) | none    |
 | `--max-connections`     | `-M`  | Connections per node, a strict limit for the task when set (0 = `max_connections` in `ace.yaml`, else 8 for cutting and hashing) | 0 |
 | `--block-timeout`       |       | Seconds for one query on one block (0 = no limit; default from `table_diff.block_timeout`) | 60      |
 | `--run-timeout`         |       | Seconds for the diff of each table (0 = no limit; default from `table_diff.run_timeout`) | 0       |
@@ -336,7 +337,7 @@ Compares the Merkle trees of a table across nodes to find inconsistencies. It ge
 | `--nodes`         | `-n`  | Nodes to include (comma-separated, or "all")                           | all     |
 | `--max-cpu-ratio` | `-m`  | Share of this host's CPUs to use as parallel workers per node          | 0.5     |
 | `--max-connections` | `-M` | Maximum database connections per node (0 = `mtree.max_connections`, else derived from ratio) | 0 |
-| `--output`        | `-o`  | Output format for the diff report (`json` or `html`)                   | json    |
+| `--output`        | `-o`  | Report to write next to the result directory (`none`, `json` or `html`) | none    |
 | `--skip-cdc`      | `-U`  | Skip CDC processing (only rehash dirty blocks and compare)            | false   |
 | `--quiet`         | `-q`  | Suppress output                                                        | false   |
 | `--debug`         | `-v`  | Enable debug logging                                                   | false   |
@@ -348,7 +349,7 @@ Compares the Merkle trees of a table across nodes to find inconsistencies. It ge
 ./ace mtree table-diff --dbname=mydatabase my-cluster public.my_table
 ```
 
-HTML output is also available via `--output html`; the command produces both JSON and HTML reports with matching timestamps.
+The command writes a result directory; `--output json` or `--output html` adds a report with the same name next to it.
 
 #### `mtree update`
 

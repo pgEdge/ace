@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/mtree"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -71,9 +72,9 @@ func typedKeyTable(t *testing.T, env *testEnv, name, defs, cols string, n1Rows, 
 	return qualifiedTable
 }
 
-// diffResultOf reads the JSON report of the last run of a table-diff or
-// mtree table-diff task. A run that found no differences has no report;
-// then the result has no pairs.
+// diffResultOf reads the result of the last run of a table-diff or mtree
+// table-diff task, as the JSON report has it. A run that found no
+// differences has no result; then the result has no pairs.
 func diffResultOf(t *testing.T, task any) types.DiffOutput {
 	t.Helper()
 	var path string
@@ -87,7 +88,7 @@ func diffResultOf(t *testing.T, task any) types.DiffOutput {
 		t.Fatalf("diffResultOf: unsupported task %T", task)
 	}
 	if path == "" {
-		require.Zero(t, summary.DiffPairs(), "the run counted differences but wrote no report")
+		require.Zero(t, summary.DiffPairs(), "the run counted differences but wrote no result")
 		return types.DiffOutput{NodeDiffs: map[string]types.DiffByNodePair{}, Summary: summary}
 	}
 	return readDiffReport(t, path)
@@ -124,29 +125,41 @@ func diffPairs(t *testing.T, task any) map[string]types.DiffByNodePair {
 	return diffResultOf(t, task).NodeDiffs
 }
 
+// readDiffReport reads the diff result at path as the JSON report has it.
 func readDiffReport(t *testing.T, path string) types.DiffOutput {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
 	var out types.DiffOutput
-	require.NoError(t, json.Unmarshal(data, &out))
+	require.NoError(t, json.Unmarshal(diffReportData(t, path), &out))
 	return out
 }
 
-// copyDiffResult copies the result directory of diffFile and the JSON report
-// next to it into a new directory, applies edit to the manifest of the copy,
-// and returns the path of the copied JSON report.
+// diffReportData builds the JSON report of the diff result at path, the
+// result directory or the JSON report next to it, and returns its text.
+// The report is built from the directory, as diff-report builds it, so a
+// run that wrote no report can be read too.
+func diffReportData(t *testing.T, path string) []byte {
+	t.Helper()
+	r, err := utils.OpenDiffResult(path)
+	require.NoError(t, err)
+	jsonPath, err := utils.WriteJSONDiffReport(context.Background(), r)
+	require.NoError(t, err)
+	data, err := os.ReadFile(jsonPath)
+	require.NoError(t, err)
+	return data
+}
+
+// copyDiffResult copies the result directory of diffFile into a new
+// directory, applies edit to the manifest of the copy, and returns the path
+// of the copy.
 func copyDiffResult(t *testing.T, diffFile string, edit func(manifest map[string]any)) string {
 	t.Helper()
-	srcDir := strings.TrimSuffix(diffFile, filepath.Ext(diffFile))
-	dstDir := filepath.Join(t.TempDir(), filepath.Base(srcDir))
-	require.NoError(t, os.CopyFS(dstDir, os.DirFS(srcDir)))
-	data, err := os.ReadFile(diffFile)
+	r, err := utils.OpenDiffResult(diffFile)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(dstDir+".json", data, 0o600))
+	dstDir := filepath.Join(t.TempDir(), filepath.Base(r.Dir))
+	require.NoError(t, os.CopyFS(dstDir, os.DirFS(r.Dir)))
 
 	path := filepath.Join(dstDir, "manifest.json")
-	data, err = os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	// UseNumber keeps large integers such as max_diff_rows exact.
 	var manifest map[string]any
@@ -157,7 +170,7 @@ func copyDiffResult(t *testing.T, diffFile string, edit func(manifest map[string
 	data, err = json.Marshal(manifest)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
-	return dstDir + ".json"
+	return dstDir
 }
 
 // TestDiffReportFormatVersionChecked checks that table-diff writes the
@@ -194,4 +207,47 @@ func TestDiffReportFormatVersionChecked(t *testing.T) {
 		err = rerunTask.ExecuteRerunTask()
 		require.ErrorContains(t, err, tc.want, "rerun of version %d", tc.version)
 	}
+}
+
+// TestDiffReportOnRequest checks that a diff run without an output option
+// writes only the result directory, that table-rerun reads such a result,
+// and that a run with --output json writes the JSON report with the content
+// that diff-report builds from the directory.
+func TestDiffReportOnRequest(t *testing.T) {
+	env := newSpockEnv()
+	qualifiedTable := typedKeyTable(t, env, "ace_report_on_request", "id int PRIMARY KEY, v text", "id, v",
+		[]string{"(1, 'a')", "(2, 'a')"}, []string{"(1, 'b')"})
+	nodes := []string{env.ServiceN1, env.ServiceN2}
+	require.NoError(t, removeTestDiffResults())
+	t.Cleanup(func() { require.NoError(t, removeTestDiffResults()) })
+
+	task := env.newTableDiffTask(t, qualifiedTable, nodes)
+	require.NoError(t, task.RunChecks(false))
+	require.NoError(t, task.ExecuteTask())
+	dir := task.DiffFilePath
+	require.DirExists(t, dir)
+	require.Equal(t, dir, task.DiffResultDir)
+	require.NoFileExists(t, dir+".json")
+	require.NoFileExists(t, dir+".html")
+
+	rerun := env.newTableDiffTask(t, qualifiedTable, nodes)
+	rerun.DiffFilePath = dir
+	rerun.Output = "json"
+	require.NoError(t, rerun.ExecuteRerunTask())
+	require.NotEqual(t, dir, rerun.DiffFilePath, "the rerun writes a new result")
+	require.DirExists(t, rerun.DiffFilePath)
+	runReport, err := os.ReadFile(rerun.DiffFilePath + ".json")
+	require.NoError(t, err)
+	require.Equal(t, string(runReport), string(diffReportData(t, rerun.DiffFilePath)))
+
+	withReport := env.newTableDiffTask(t, qualifiedTable, nodes)
+	withReport.Output = "json"
+	require.NoError(t, withReport.RunChecks(false))
+	require.NoError(t, withReport.ExecuteTask())
+	require.DirExists(t, withReport.DiffFilePath)
+	runReport, err = os.ReadFile(withReport.DiffFilePath + ".json")
+	require.NoError(t, err)
+	require.Equal(t, string(runReport), string(diffReportData(t, withReport.DiffFilePath)))
+	out := readDiffReport(t, withReport.DiffFilePath)
+	require.Equal(t, 2, out.Summary.DiffRowsCount[env.ServiceN1+"/"+env.ServiceN2])
 }

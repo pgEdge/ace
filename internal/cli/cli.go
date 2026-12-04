@@ -86,6 +86,15 @@ func SetupCLI(version string) *cli.Command {
 		Usage: "Seconds for the diff of one table, 0 = no limit (default: table_diff.run_timeout, or 0)",
 	}
 
+	// outputFlag names the report that a diff command writes next to its
+	// result directory.
+	outputFlag := &cli.StringFlag{
+		Name:    "output",
+		Aliases: []string{"o"},
+		Usage:   "Report to write next to the diff result directory: none, json or html",
+		Value:   utils.DiffOutputNone,
+	}
+
 	diffFlags := []cli.Flag{
 		&cli.StringFlag{
 			Name:    "block-size",
@@ -105,12 +114,7 @@ func SetupCLI(version string) *cli.Command {
 			Usage:   "Deprecated: no longer used and ignored",
 			Value:   0,
 		},
-		&cli.StringFlag{
-			Name:    "output",
-			Aliases: []string{"o"},
-			Usage:   "Output format",
-			Value:   "json",
-		},
+		outputFlag,
 		&cli.BoolFlag{
 			Name:    "override-block-size",
 			Aliases: []string{"B"},
@@ -141,6 +145,7 @@ func SetupCLI(version string) *cli.Command {
 			Usage:    "Path to the diff result directory, or to the JSON report next to it, to rerun from (required)",
 			Required: true,
 		},
+		outputFlag,
 	}
 
 	skipFlags := []cli.Flag{
@@ -212,6 +217,11 @@ func SetupCLI(version string) *cli.Command {
 			Aliases:  []string{"f"},
 			Usage:    "Path to the diff result directory, or to the JSON report next to it (required)",
 			Required: true,
+		},
+		&cli.StringFlag{
+			Name:  "format",
+			Usage: "Report to build: html or json",
+			Value: utils.DiffOutputHTML,
 		},
 		&cli.Int64Flag{
 			Name:  "max-html-rows",
@@ -476,12 +486,7 @@ func SetupCLI(version string) *cli.Command {
 			Usage: "Optional commit timestamp upper bound (RFC3339) for rows to include",
 			Value: "",
 		},
-		&cli.StringFlag{
-			Name:    "output",
-			Aliases: []string{"o"},
-			Usage:   "Output format",
-			Value:   "json",
-		},
+		outputFlag,
 		&cli.BoolFlag{
 			Name:    "skip-cdc",
 			Aliases: []string{"U"},
@@ -657,9 +662,10 @@ func SetupCLI(version string) *cli.Command {
 			},
 			{
 				Name:  "diff-report",
-				Usage: "Build the HTML report of a finished diff from its result directory",
-				Description: "Reads the result directory of table-diff, mtree table-diff, repset-diff " +
-					"or schema-diff and writes the HTML report next to it. No database connection is needed.",
+				Usage: "Build the HTML or JSON report of a finished diff from its result directory",
+				Description: "Reads the result directory of table-diff, table-rerun, mtree table-diff, repset-diff " +
+					"or schema-diff and writes the report next to it. A report that is already there is replaced. " +
+					"No database connection is needed.",
 				Flags: diffReportFlags,
 				Action: func(_ context.Context, cmd *cli.Command) error {
 					if cmd.Args().Len() > 0 {
@@ -1407,6 +1413,7 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 	task.Mode = "rerun"
 	task.ClusterName = clusterName
 	task.DiffFilePath = cmd.String("diff-file")
+	task.Output = cmd.String("output")
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
 	task.QuietMode = cmd.Bool("quiet")
@@ -1425,10 +1432,14 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 	return nil
 }
 
-// DiffReportCLI builds the HTML report of a finished diff from its result
-// directory. A limit of 0 is taken from the table_diff section of the config
-// file, and then from the defaults.
+// DiffReportCLI builds the HTML or JSON report of a finished diff from its
+// result directory. A limit of the HTML report of 0 is taken from the
+// table_diff section of the config file, and then from the defaults.
 func DiffReportCLI(cmd *cli.Command) error {
+	format := strings.ToLower(strings.TrimSpace(cmd.String("format")))
+	if format != utils.DiffOutputHTML && format != utils.DiffOutputJSON {
+		return fmt.Errorf("invalid --format %q: use html or json", cmd.String("format"))
+	}
 	maxRows := cmd.Int64("max-html-rows")
 	maxLen := cmd.Int64("max-html-value-length")
 	if maxRows < 0 {
@@ -1457,6 +1468,14 @@ func DiffReportCLI(cmd *cli.Command) error {
 	}
 	ctx, stop := signalContext(context.Background())
 	defer stop()
+	if format == utils.DiffOutputJSON {
+		path, err := utils.WriteJSONDiffReport(ctx, r)
+		if err != nil {
+			return withStopCause(ctx, err)
+		}
+		logger.Info("JSON diff report written to %s", path)
+		return nil
+	}
 	path, err := utils.WriteHTMLDiffReport(ctx, r, maxRows, maxLen)
 	if err != nil {
 		return withStopCause(ctx, err)
@@ -1583,7 +1602,6 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	task.Slicer = cmd.String("slicer")
 	task.CompareUnitSize = cmd.Int("compare-unit-size")
 	task.Output = cmd.String("output")
-	task.OutputExplicit = cmd.IsSet("output")
 	task.OverrideBlockSize = cmd.Bool("override-block-size")
 
 	if err := task.Validate(); err != nil {

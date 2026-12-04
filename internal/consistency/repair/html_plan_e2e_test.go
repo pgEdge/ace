@@ -30,9 +30,9 @@ import (
 )
 
 // These tests check the whole path of a repair plan built in the HTML
-// report: table-diff writes the JSON and HTML reports, the page script
-// (run in Node.js, with no user choices) builds the YAML plan, and the
-// repair executor resolves that plan against the full JSON diff. They skip
+// report: table-diff writes the result directory and the HTML report, the
+// page script (run in Node.js, with no user choices) builds the YAML plan,
+// and the repair executor resolves that plan against the full result. They skip
 // when node is not installed.
 
 // planScript runs buildPlanYaml from the page on the page's embedded data.
@@ -100,7 +100,7 @@ func runHTMLPlanOnPage(t *testing.T, diff types.DiffOutput, limit int64, page *h
 	if err != nil {
 		t.Fatalf("StoreDiffOutput: %v", err)
 	}
-	jsonPath, htmlPath := paths.JSON, paths.HTML
+	htmlPath := paths.HTML
 	scriptPath := filepath.Join(dir, "plan.js")
 	planPath := filepath.Join(dir, "plan.yaml")
 	if err := os.WriteFile(scriptPath, []byte(planScript), 0o600); err != nil {
@@ -131,9 +131,7 @@ func runHTMLPlanOnPage(t *testing.T, diff types.DiffOutput, limit int64, page *h
 	task.Key = []string{"id"}
 	task.SimplePrimaryKey = true
 	task.RepairPlan = plan
-	// Repair reads the result directory; the JSON report next to it names
-	// the same result.
-	if task.diff, err = readDiffResult(jsonPath); err != nil {
+	if task.diff, err = readDiffResult(paths.Dir); err != nil {
 		t.Fatal(err)
 	}
 	// A plan of integer keys has pk_in ranges, which the server compares;

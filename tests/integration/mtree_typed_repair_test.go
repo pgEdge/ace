@@ -14,7 +14,6 @@ package integration
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -81,11 +80,11 @@ func seedTypedRepairTable(t *testing.T, ctx context.Context, env *testEnv, safe 
 	}
 }
 
-// diffReportsFor snapshots the diff report files currently on disk for a table.
+// diffReportsFor snapshots the diff result directories currently on disk for
+// a table.
 func diffReportsFor(t *testing.T, tableName string) map[string]struct{} {
 	t.Helper()
-	matches, err := filepath.Glob(fmt.Sprintf("%s_%s_diffs-*.json", testSchema, tableName))
-	require.NoError(t, err)
+	matches := diffResultDirs(t, tableName)
 	seen := make(map[string]struct{}, len(matches))
 	for _, m := range matches {
 		seen[m] = struct{}{}
@@ -93,17 +92,17 @@ func diffReportsFor(t *testing.T, tableName string) map[string]struct{} {
 	return seen
 }
 
-// newDiffReportSince returns the newest diff report written after the snapshot,
-// so a repair never runs from a report left over by an earlier test.
+// newDiffReportSince returns the newest diff result written after the
+// snapshot, so a repair never runs from a result left over by an earlier
+// test.
 func newDiffReportSince(t *testing.T, tableName string, seen map[string]struct{}) string {
 	t.Helper()
-	matches, err := filepath.Glob(fmt.Sprintf("%s_%s_diffs-*.json", testSchema, tableName))
-	require.NoError(t, err)
+	matches := diffResultDirs(t, tableName)
 	matches = slices.DeleteFunc(matches, func(m string) bool {
 		_, ok := seen[m]
 		return ok
 	})
-	require.NotEmpty(t, matches, "mtree diff should have written a diff report")
+	require.NotEmpty(t, matches, "mtree diff should have written a diff result")
 	slices.Sort(matches)
 	return matches[len(matches)-1]
 }
@@ -164,8 +163,5 @@ func TestMtreeDiffRepairTypedColumns(t *testing.T) {
 	rerunTask.DiffFilePath = diffFile
 	rerunTask.Ctx = ctx
 	require.NoError(t, rerunTask.ExecuteTask(), "table-rerun must succeed on typed columns")
-
-	rerunReports, err := filepath.Glob(fmt.Sprintf("%s_%s_rerun-diffs-*.json", testSchema, tableName))
-	require.NoError(t, err)
-	require.Empty(t, rerunReports, "rerun on converged nodes must not report persistent diffs")
+	require.Empty(t, rerunTask.DiffFilePath, "rerun on converged nodes must not report persistent diffs")
 }

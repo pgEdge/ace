@@ -5,6 +5,25 @@ All notable changes to ACE will be captured in this document. This project follo
 ## [Unreleased]
 
 ### ⚠️ Breaking Change
+- **A diff writes only its result directory by default.** `table-diff`,
+  `table-rerun`, `mtree table-diff`, `repset-diff` and
+  `schema-diff --compare=data` have the new default `--output none`: the
+  run writes only the result directory
+  `<schema>_<table>_diffs-<timestamp>/`, which `table-repair`,
+  `table-rerun` and `diff-report` read. `--output json` writes the JSON
+  report next to it, as before, and `--output html` writes the HTML report
+  and no JSON report. A script that reads the `.json` file after a run
+  without `--output` must add `--output json`, or build the report later
+  with `ace diff-report --format json`. A report is written after the
+  result is complete, as a separate step: when it fails, the run writes a
+  warning, and the result stays. The path of a result in the task store,
+  in `diff_file` of the HTTP API and in the log is now the result
+  directory. In the HTTP API, `table-diff` and `table-rerun` take `output`
+  too, and an empty `output` means `none`; before, `table-diff` always
+  wrote the JSON report. `schema-diff --compare=structure` writes no
+  result directory: with `--output none` it prints the text report, with
+  `--output json` it prints the findings as JSON, and it refuses
+  `--output html`. `spock-diff` does not change.
 - **The schema of ACE belongs to ACE.** `mtree init` creates the schema
   `mtree.schema`, marks it with a comment and gives no privileges on it to
   other roles. It refuses a schema that exists without this comment, for
@@ -143,8 +162,8 @@ All notable changes to ACE will be captured in this document. This project follo
 - **`table-rerun` reads and writes a diff result directory.** It reads
   the keys from the result directory of the diff, reads the rows of
   these keys again by key text, compares them by row hash, and writes a
-  new result directory with the JSON report next to it, named as a
-  `table-diff` result. Before, it wrote a JSON file named
+  new result directory, named as a `table-diff` result. `--output`
+  asks for a report next to it. Before, it wrote a JSON file named
   `<schema>_<table>_rerun-diffs-<timestamp>.json`. The rows are read with
   the filter of the diff from its manifest (`--table-filter`,
   `--against-origin`, `--until`); before, the rerun read them without it,
@@ -233,17 +252,19 @@ All notable changes to ACE will be captured in this document. This project follo
 - **Diff result directory.** `table-diff` and `mtree table-diff` (and the
   per-table runs of `repset-diff` and `schema-diff`) write the differing
   rows to disk while they compare the blocks, into a directory
-  `<schema>_<table>_diffs-<timestamp>/` next to the JSON report: a manifest
-  and one file for each compared block that has differences. The JSON
-  report is built from it at the end of the run. So the memory of the
+  `<schema>_<table>_diffs-<timestamp>/`: a manifest and one file for each
+  compared block that has differences. A report is built from it at the
+  end of the run when `--output` asks for one. So the memory of the
   client no longer grows with the number of differences, and a diff with
   millions of differing rows no longer runs out of memory while it writes
   the report. A run that fails, times out or is stopped writes no result.
   The task context of the task store and of the HTTP API has the path of
   the directory as `diff_result_dir`.
-- **`ace diff-report`** builds the HTML report from a result directory,
-  without a database connection, and can run again with other limits.
-  `--output html` of `table-diff` and `mtree table-diff` runs it at the end
+- **`ace diff-report`** builds the HTML report (`--format html`, the
+  default) or the JSON report (`--format json`) from a result directory,
+  without a database connection, and can run again with other limits. A
+  report that is there already is replaced. `--output html` and
+  `--output json` of the diff commands build the same report at the end
   of the diff.
 - **`--max-html-value-length`** (`table_diff.max_html_value_length` and
   `mtree.diff.max_html_value_length` in `ace.yaml`, default 1024) cuts each

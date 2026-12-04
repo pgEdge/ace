@@ -168,7 +168,6 @@ func (e *testEnv) newTableDiffTask(t *testing.T, qualifiedTableName string, node
 	task.DBName = e.DBName
 	task.QualifiedTableName = qualifiedTableName
 	task.Nodes = strings.Join(nodes, ",")
-	task.Output = "json"
 	task.BlockSize = 1000
 	task.ConcurrencyFactor = 1
 	task.MaxDiffRows = math.MaxInt64
