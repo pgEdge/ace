@@ -676,6 +676,12 @@ func (t *TableRepairTask) takeConn(nodeName string, nodeInfo map[string]any) (*p
 		t.conns = make(map[string]*pgxpool.Conn)
 	}
 	t.conns[nodeName] = conn
+	// The connection can be idle while the repair prepares the other
+	// nodes or works on them, also in a dry run, and the server must not
+	// end it: the repair has no other connection to the node.
+	if err := claim.KeepSession(t.Ctx, conn); err != nil {
+		return nil, fmt.Errorf("node %s: %w", nodeName, err)
+	}
 	return conn, nil
 }
 
@@ -699,9 +705,6 @@ func (t *TableRepairTask) readsOnlySourceOfTruth() bool {
 func (t *TableRepairTask) claimTable() error {
 	for _, nodeName := range slices.Sorted(maps.Keys(t.conns)) {
 		conn := t.conns[nodeName]
-		if err := claim.KeepSession(t.Ctx, conn); err != nil {
-			return fmt.Errorf("node %s: %w", nodeName, err)
-		}
 		oid, found, err := queries.TableOID(t.Ctx, conn, t.Schema, t.Table)
 		if err != nil {
 			return fmt.Errorf("node %s: %w", nodeName, err)
