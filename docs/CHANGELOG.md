@@ -219,9 +219,10 @@ All notable changes to ACE will be captured in this document. This project follo
   such a node and wrote an empty list of tracked tables, so every tree
   of the node silently stopped getting changes. Now it checks every node
   of the command first and stops with an error before it changes any
-  node. Run `mtree teardown`
-  first to start change tracking again from nothing. Check scripts that
-  run `mtree init` more than once.
+  node. If another `mtree init` makes the schema of a node after that
+  check, this init stops on that node, and the nodes before it keep what
+  it created. Run `mtree teardown` first to start change tracking again
+  from nothing. Check scripts that run `mtree init` more than once.
 - **An incomplete `mtree table-diff` exits with code `3`.** When the diff
   skips the CDC drain of a node, because `mtree listen` holds the table,
   another consumer holds the slot or another mtree command holds a
