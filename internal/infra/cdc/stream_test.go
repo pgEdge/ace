@@ -484,15 +484,15 @@ func TestStreamTruncateMarksAllInApplier(t *testing.T) {
 
 	r := wait(t, h.start(context.Background(), 0x10))
 	require.NoError(t, r.err)
+	// The mark does not cut the transaction: it goes with the item of the
+	// transaction, and the inserts before and after it are kept.
 	items := h.appliedItems()
-	require.Len(t, items, 2)
+	require.Len(t, items, 1)
 	assert.Equal(t, []tableRef{{schema: "public", table: "t"}}, items[0].markAll)
-	require.Len(t, items[0].changes, 1)
+	require.Len(t, items[0].changes, 2)
 	assert.Equal(t, []string{"1"}, items[0].changes[0].key)
-	assert.Empty(t, items[1].markAll)
-	require.Len(t, items[1].changes, 1)
-	assert.Equal(t, []string{"2"}, items[1].changes[0].key)
-	assert.Equal(t, pglogrepl.LSN(0x100), items[1].end)
+	assert.Equal(t, []string{"2"}, items[0].changes[1].key)
+	assert.Equal(t, pglogrepl.LSN(0x100), items[0].end)
 }
 
 func TestStreamEscalationMarksAllInApplier(t *testing.T) {
@@ -506,14 +506,206 @@ func TestStreamEscalationMarksAllInApplier(t *testing.T) {
 	r := wait(t, h.start(context.Background(), 0x10))
 	require.NoError(t, r.err)
 	items := h.appliedItems()
-	require.Len(t, items, 2)
+	require.Len(t, items, 1)
 	// The UPDATE before the mark is dropped, the INSERT is kept, and the
 	// UPDATE after the mark is not tracked.
 	assert.Equal(t, []tableRef{{schema: "public", table: "t"}}, items[0].markAll)
 	require.Len(t, items[0].changes, 1)
 	assert.Equal(t, "INSERT", items[0].changes[0].operation)
-	assert.Empty(t, items[1].changes)
-	assert.Equal(t, pglogrepl.LSN(0x100), items[1].end)
+	assert.Equal(t, pglogrepl.LSN(0x100), items[0].end)
+}
+
+// itemShape is what the batching tests check of an applied item.
+type itemShape struct {
+	changes int
+	txns    int
+	end     pglogrepl.LSN
+}
+
+func shapes(items []applyItem) []itemShape {
+	var out []itemShape
+	for _, item := range items {
+		out = append(out, itemShape{changes: len(item.changes), txns: item.txns, end: item.end})
+	}
+	return out
+}
+
+func TestStreamJoinsSmallTransactions(t *testing.T) {
+	c := newFakeConn()
+	h := newHarness(false, 0x300, time.Hour, c)
+	h.s.window = time.Hour
+	c.feed(relationMsg(1, "t"))
+	c.feed(txn(1, 1, 0xF0, 0x100, "1")...)
+	// A transaction with no tracked changes only moves the position.
+	c.feed(beginMsg(2, 0x1F0), commitMsg(0x1F0, 0x200))
+	c.feed(txn(3, 1, 0x2F0, 0x300, "2", "3")...)
+
+	r := wait(t, h.start(context.Background(), 0x10))
+	require.NoError(t, r.err)
+	require.True(t, r.reached)
+	assert.Equal(t, []itemShape{{changes: 3, txns: 3, end: 0x300}}, shapes(h.appliedItems()))
+	assert.Equal(t, pglogrepl.LSN(0x300), h.s.appliedLSN())
+}
+
+// A batch is passed when it is due, also when no next message comes.
+func TestStreamPassesBatchByTime(t *testing.T) {
+	c := newFakeConn()
+	h := newHarness(true, 0, time.Hour, c)
+	h.s.window = 50 * time.Millisecond
+	c.feed(relationMsg(1, "t"))
+	c.feed(txn(1, 1, 0xF0, 0x100, "1")...)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	res := h.start(ctx, 0x10)
+	require.Eventually(t, func() bool { return h.s.appliedLSN() == 0x100 }, 2*time.Second, 5*time.Millisecond)
+	cancel()
+	wait(t, res)
+	assert.Equal(t, []itemShape{{changes: 1, txns: 1, end: 0x100}}, shapes(h.appliedItems()))
+}
+
+// When the batch and the current transaction reach the batch size, the
+// batch goes first, with its position.
+func TestStreamPassesBatchByCount(t *testing.T) {
+	c := newFakeConn()
+	h := newHarness(true, 0, time.Hour, c)
+	h.s.window = time.Hour
+	h.s.batchSize = 4
+	c.feed(relationMsg(1, "t"))
+	c.feed(txn(1, 1, 0xF0, 0x100, "1", "2")...)
+	c.feed(txn(2, 1, 0x1F0, 0x200, "3", "4")...)
+	c.feed(txn(3, 1, 0x2F0, 0x300, "5")...)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	res := h.start(ctx, 0x10)
+	require.Eventually(t, func() bool { return h.s.appliedLSN() == 0x100 }, 2*time.Second, 5*time.Millisecond)
+	// The second and the third transaction wait for the window.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	wait(t, res)
+	assert.Equal(t, []itemShape{{changes: 2, txns: 1, end: 0x100}}, shapes(h.appliedItems()))
+}
+
+// A large transaction after small ones: the batch of the small ones goes
+// first with its position, then the parts of the large one, and only its
+// last part has a position.
+func TestStreamLargeTransactionAfterSmallOnes(t *testing.T) {
+	c := newFakeConn()
+	h := newHarness(false, 0x200, time.Hour, c)
+	h.s.window = time.Hour
+	h.s.batchSize = 2
+	c.feed(relationMsg(1, "t"))
+	c.feed(txn(1, 1, 0xF0, 0x100, "1")...)
+	c.feed(txn(2, 1, 0x1F0, 0x200, "2", "3", "4", "5", "6")...)
+
+	r := wait(t, h.start(context.Background(), 0x10))
+	require.NoError(t, r.err)
+	require.True(t, r.reached)
+	assert.Equal(t, []itemShape{
+		{changes: 1, txns: 1, end: 0x100},
+		{changes: 2},
+		{changes: 2},
+		{changes: 1, txns: 1, end: 0x200},
+	}, shapes(h.appliedItems()))
+}
+
+// A bounded drain that ends on a keepalive passes its last batch before the
+// target.
+func TestStreamBoundedPassesBatchBeforeKeepaliveTarget(t *testing.T) {
+	c := newFakeConn()
+	h := newHarness(false, 0x250, time.Hour, c)
+	h.s.window = time.Hour
+	c.feed(relationMsg(1, "t"))
+	c.feed(txn(1, 1, 0xF0, 0x100, "1")...)
+	c.feed(txn(2, 1, 0x1F0, 0x200, "2")...)
+	c.feed(keepalive(0x250, false))
+
+	r := wait(t, h.start(context.Background(), 0x10))
+	require.NoError(t, r.err)
+	require.True(t, r.reached)
+	assert.Equal(t, []itemShape{{changes: 2, txns: 2, end: 0x200}, {end: 0x250}}, shapes(h.appliedItems()))
+	assert.Equal(t, pglogrepl.LSN(0x250), h.s.appliedLSN())
+}
+
+// On a reconnect the batch and the marks go to the applier before the new
+// connection, so the new stream starts after the batch and the marks of the
+// current transaction are not lost.
+func TestStreamReconnectPassesBatchAndMarks(t *testing.T) {
+	c1, c2 := newFakeConn(), newFakeConn()
+	h := newHarness(true, 0, time.Hour, c1, c2)
+	h.s.window = time.Hour
+	c1.feed(relationMsg(1, "t"), relationMsg(2, "u"))
+	c1.feed(txn(1, 1, 0xF0, 0x100, "1")...)
+	c1.feed(beginMsg(2, 0x1F0), truncateMsg(0x150, 2))
+	c1.lose()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	res := h.start(ctx, 0x10)
+	require.Eventually(t, func() bool { return len(h.connectStarts()) == 2 }, 2*time.Second, 5*time.Millisecond)
+	cancel()
+	wait(t, res)
+
+	assert.Equal(t, []pglogrepl.LSN{0x10, 0x100}, h.connectStarts())
+	items := h.appliedItems()
+	require.Len(t, items, 1)
+	assert.Equal(t, []tableRef{{schema: "public", table: "u"}}, items[0].markAll)
+	assert.Equal(t, itemShape{changes: 1, txns: 1, end: 0x100}, shapes(items)[0])
+}
+
+func TestStreamDropsRepeatedUpdatesInBatch(t *testing.T) {
+	c := newFakeConn()
+	h := newHarness(false, 0x200, time.Hour, c)
+	h.s.window = time.Hour
+	c.feed(relationMsg(1, "t"))
+	c.feed(beginMsg(1, 0xF0), updateMsg(1, 0x20, "1"), updateMsg(1, 0x30, "1"), updateMsg(1, 0x40, "2"), commitMsg(0xF0, 0x100))
+	c.feed(beginMsg(2, 0x1F0), updateMsg(1, 0x120, "1"), insertMsg(1, 0x130, "3"), commitMsg(0x1F0, 0x200))
+
+	r := wait(t, h.start(context.Background(), 0x10))
+	require.NoError(t, r.err)
+	items := h.appliedItems()
+	require.Len(t, items, 1)
+	var got []string
+	for _, ch := range items[0].changes {
+		got = append(got, ch.operation+" "+ch.key[0])
+	}
+	assert.Equal(t, []string{"UPDATE 1", "UPDATE 2", "INSERT 3"}, got)
+}
+
+func TestDropRepeatedUpdates(t *testing.T) {
+	k1 := &tableKey{pos: []int{0}, castTypes: []string{"int4"}}
+	k2 := &tableKey{pos: []int{0}, castTypes: []string{"int4"}}
+	ch := func(op, table string, pkey *tableKey, key ...string) cdcMsg {
+		return cdcMsg{operation: op, schema: "public", table: table, pkey: pkey, key: key}
+	}
+	in := []cdcMsg{
+		ch("UPDATE", "t", k1, "1"),
+		ch("UPDATE", "t", k1, "2"),
+		ch("UPDATE", "t", k1, "1"),
+		ch("INSERT", "t", k1, "2"),
+		ch("UPDATE", "t", k1, "3"),
+		ch("DELETE", "t", k1, "3"),
+		ch("DELETE", "t", k1, "3"),
+		ch("UPDATE", "u", k1, "1"),
+		ch("UPDATE", "t", k2, "1"),
+		ch("UPDATE", "t", k1, "1", "2"),
+		ch("UPDATE", "t", k1, "12"),
+	}
+	want := []cdcMsg{
+		ch("UPDATE", "t", k1, "1"),
+		ch("INSERT", "t", k1, "2"),
+		ch("DELETE", "t", k1, "3"),
+		ch("DELETE", "t", k1, "3"),
+		ch("UPDATE", "u", k1, "1"),
+		ch("UPDATE", "t", k2, "1"),
+		ch("UPDATE", "t", k1, "1", "2"),
+		ch("UPDATE", "t", k1, "12"),
+	}
+	assert.Equal(t, want, dropRepeatedUpdates(in))
+
+	noUpdates := []cdcMsg{ch("INSERT", "t", k1, "1"), ch("INSERT", "t", k1, "1")}
+	assert.Len(t, dropRepeatedUpdates(noUpdates), 2)
 }
 
 func TestStreamApplyErrorStopsStream(t *testing.T) {

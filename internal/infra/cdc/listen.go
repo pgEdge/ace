@@ -109,6 +109,13 @@ func UpdateFromCDC(ctx context.Context, nodeInfo map[string]any) error {
 // var so tests can adjust it.
 var FlushBatchSize = 10_000
 
+// ApplyBatchWindow is the longest time that the stream collects complete
+// transactions into one batch before it passes the batch to the applier.
+// The applier applies a batch in one tree transaction, so a longer window
+// gives fewer tree transactions under load and a later tree update at low
+// load. The cdc_apply_batch_ms config key overrides this default.
+var ApplyBatchWindow = 100 * time.Millisecond
+
 // processReplicationStream drains a node's logical-replication slot and applies
 // the decoded changes to its Merkle tree. With continuous=true it streams
 // until ctx is cancelled. With continuous=false it performs a bounded
@@ -219,6 +226,10 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 	if cfg.CDCFlushBatchSize > 0 {
 		flushBatchSize = cfg.CDCFlushBatchSize
 	}
+	applyWindow := ApplyBatchWindow
+	if cfg.CDCApplyBatchMs > 0 {
+		applyWindow = time.Duration(cfg.CDCApplyBatchMs) * time.Millisecond
+	}
 	// Adaptive drain (bounded mode only): once a table's decoded UPDATE count
 	// crosses max(adaptive_drain_min_changes, adaptive_drain_fraction * rows),
 	// per-update dirty-marking for it is replaced by one MarkAllLeavesDirty +
@@ -294,6 +305,7 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 		continuous: continuous,
 		target:     drainTargetLSN,
 		batchSize:  flushBatchSize,
+		window:     applyWindow,
 		quiet:      time.Second,
 		retryDelay: 5 * time.Second,
 		esc:        esc,
@@ -389,25 +401,116 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 }
 
 // applyItemToTrees does the work of one item of the stream on the Merkle
-// trees: it marks all leaves of each table of item.markAll dirty, and then
-// applies item.changes in one transaction.
+// trees in one tree transaction: it marks all leaves of each table of
+// item.markAll dirty and applies item.changes. The statements of the
+// transaction go to the server in one batch, with its BEGIN and COMMIT, so
+// an item costs one round trip and one commit, whatever the number of its
+// transactions and tables.
+//
+// The item is applied completely or not at all. When a statement fails, the
+// server skips the rest of the batch and the transaction stays open in the
+// failed state; the pool closes such a connection when it gets it back, so
+// the failed transaction is rolled back. So the trees are as before a failed
+// attempt, and the item can be applied again. A deadlock or a serialization
+// failure, which another transaction on the tree tables can cause, is tried
+// again a few times.
 func applyItemToTrees(ctx context.Context, pool *pgxpool.Pool, mtreeSchema string, item applyItem) error {
-	for _, t := range item.markAll {
-		// Sanitized: the mtree table is created quoted/case-preserved.
-		mtreeTable := pgx.Identifier{mtreeSchema, fmt.Sprintf("ace_mtree_%s_%s", t.schema, t.table)}.Sanitize()
-		marked, err := queries.MarkAllLeavesDirty(ctx, pool, mtreeTable)
-		if err != nil {
-			return fmt.Errorf("failed to mark all leaves dirty for %s.%s: %w", t.schema, t.table, err)
-		}
-		logger.Info("marked all %d blocks of %s.%s dirty for rehash on next tree update", marked, t.schema, t.table)
-	}
-	if len(item.changes) == 0 {
+	if len(item.markAll) == 0 && len(item.changes) == 0 {
 		return nil
 	}
-	if err := processChanges(ctx, pool, item.changes, mtreeSchema); err != nil {
+	stmts, err := treeStatements(mtreeSchema, item)
+	if err != nil {
 		return err
 	}
-	logger.Debug("Processed %d changes for XID %d", len(item.changes), item.xid)
+	for attempt := 1; ; attempt++ {
+		err = sendTreeBatch(ctx, pool, stmts)
+		if err == nil || attempt == maxApplyAttempts || !isRetryableApplyErr(err) {
+			break
+		}
+		logger.Warn("applying CDC changes failed, trying again (attempt %d of %d): %v", attempt+1, maxApplyAttempts, err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(attempt) * applyRetryDelay):
+		}
+	}
+	if err != nil {
+		return err
+	}
+	logger.Debug("Applied %d changes of %d transactions up to XID %d", len(item.changes), item.txns, item.xid)
+	return nil
+}
+
+// maxApplyAttempts is the number of attempts to apply one item, and
+// applyRetryDelay the wait before the second attempt; each next wait is
+// longer by the same time.
+const (
+	maxApplyAttempts = 3
+	applyRetryDelay  = 100 * time.Millisecond
+)
+
+// isRetryableApplyErr reports whether err is a deadlock or a serialization
+// failure. The server rolls back the transaction of such an error, and the
+// same work can succeed on a new attempt.
+func isRetryableApplyErr(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == "40P01" || pgErr.Code == "40001"
+}
+
+// sendTreeBatch sends the tree transaction of stmts to the server in one
+// batch and reads its results.
+func sendTreeBatch(ctx context.Context, pool *pgxpool.Pool, stmts []treeStatement) error {
+	batch := &pgx.Batch{}
+	batch.Queue("BEGIN")
+	for _, st := range stmts {
+		// The statements have only the names of the trees, of their key
+		// types and of the cast types, quoted; the keys are parameters.
+		batch.Queue(st.sql, st.args...) // nosemgrep
+	}
+	batch.Queue("COMMIT")
+	br := pool.SendBatch(ctx, batch)
+	err := readTreeBatch(br, stmts)
+	if cerr := br.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("failed to apply CDC changes: %w", cerr)
+	}
+	return err
+}
+
+// treeStatement is one statement of the tree transaction of an item.
+type treeStatement struct {
+	sql  string
+	args []any
+	// mark is the table whose leaves the statement marks dirty, if any.
+	mark *tableRef
+	// failure begins the error message when the statement fails.
+	failure string
+}
+
+// readTreeBatch reads the results of the tree transaction of stmts in
+// order, and returns the first error.
+func readTreeBatch(br pgx.BatchResults, stmts []treeStatement) error {
+	if _, err := br.Exec(); err != nil {
+		return fmt.Errorf("failed to begin transaction for processing changes: %w", err)
+	}
+	marked := make([]int64, len(stmts))
+	for i, st := range stmts {
+		tag, err := br.Exec()
+		if err != nil {
+			return fmt.Errorf("%s: %w", st.failure, err)
+		}
+		marked[i] = tag.RowsAffected()
+	}
+	if _, err := br.Exec(); err != nil {
+		return fmt.Errorf("failed to commit CDC changes: %w", err)
+	}
+	for i, st := range stmts {
+		if st.mark != nil {
+			logger.Info("marked all %d blocks of %s.%s dirty for rehash on next tree update", marked[i], st.mark.schema, st.mark.table)
+		}
+	}
 	return nil
 }
 
@@ -479,16 +582,28 @@ var mtreeOps = map[string]string{
 	"DELETE": queries.MtreeOpDelete,
 }
 
-// processChanges applies a batch of buffered CDC changes to the Merkle tree in a
-// single transaction: it marks each change's leaf block dirty and bumps its
-// insert/delete counters.
-func processChanges(ctx context.Context, pool *pgxpool.Pool, changes []cdcMsg, mtreeSchema string) error {
-	logger.Debug("processChanges called with %d changes", len(changes))
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction for processing changes: %w", err)
+// treeStatements returns the statements of the tree transaction of item:
+// one mark of all leaves for each table of item.markAll, and one update of
+// the counters for each table and primary key of item.changes, with all
+// keys of the item for it. The counter update adds the changes of each
+// leaf together, so many changes of one leaf in one statement count as
+// many.
+func treeStatements(mtreeSchema string, item applyItem) ([]treeStatement, error) {
+	var stmts []treeStatement
+	for i := range item.markAll {
+		t := &item.markAll[i]
+		// Sanitized: the mtree table is created quoted/case-preserved.
+		mtreeTable := pgx.Identifier{mtreeSchema, fmt.Sprintf("ace_mtree_%s_%s", t.schema, t.table)}.Sanitize()
+		sql, err := queries.MarkAllLeavesDirtySQL(mtreeTable)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, treeStatement{
+			sql:     sql,
+			mark:    t,
+			failure: fmt.Sprintf("failed to mark all leaves dirty for %s.%s", t.schema, t.table),
+		})
 	}
-	defer tx.Rollback(ctx)
 
 	// The changes of a table are grouped by its primary key as well: a change
 	// of the table in the middle of a batch can give it another key.
@@ -499,10 +614,10 @@ func processChanges(ctx context.Context, pool *pgxpool.Pool, changes []cdcMsg, m
 	}
 	var order []group
 	groups := make(map[group][]queries.MtreeKeyChange)
-	for _, change := range changes {
+	for _, change := range item.changes {
 		op, ok := mtreeOps[change.operation]
 		if !ok {
-			return fmt.Errorf("unknown operation %q of a change on %s.%s", change.operation, change.schema, change.table)
+			return nil, fmt.Errorf("unknown operation %q of a change on %s.%s", change.operation, change.schema, change.table)
 		}
 		g := group{schema: change.schema, table: change.table, pkey: change.pkey}
 		if _, ok := groups[g]; !ok {
@@ -510,24 +625,21 @@ func processChanges(ctx context.Context, pool *pgxpool.Pool, changes []cdcMsg, m
 		}
 		groups[g] = append(groups[g], queries.MtreeKeyChange{Op: op, Key: change.key})
 	}
-	logger.Debug("Processing changes for %d tables", len(order))
-
 	for _, g := range order {
 		// Sanitized: the mtree table and its key type are created quoted.
 		mtreeTable := pgx.Identifier{mtreeSchema, fmt.Sprintf("ace_mtree_%s_%s", g.schema, g.table)}.Sanitize()
 		keyType := pgx.Identifier{mtreeSchema, fmt.Sprintf("%s_%s_key_type", g.schema, g.table)}.Sanitize()
-		tableChanges := groups[g]
-		logger.Debug("Processing %d changes for table %s.%s (mtree: %s)", len(tableChanges), g.schema, g.table, mtreeTable)
-		if err := queries.UpdateMtreeCounters(ctx, tx, mtreeTable, keyType, g.pkey.castTypes, tableChanges); err != nil {
-			return fmt.Errorf("failed to update mtree counters for %s: %w", mtreeTable, err)
+		sql, args, err := queries.UpdateMtreeCountersSQL(mtreeTable, keyType, g.pkey.castTypes, groups[g])
+		if err != nil {
+			return nil, err
 		}
-		logger.Debug("Successfully updated mtree counters for %s", mtreeTable)
+		stmts = append(stmts, treeStatement{
+			sql:     sql,
+			args:    args,
+			failure: fmt.Sprintf("failed to update mtree counters for %s", mtreeTable),
+		})
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit CDC changes: %w", err)
-	}
-	logger.Debug("Successfully committed CDC changes")
-	return nil
+	return stmts, nil
 }
 
 // loadTableKey reads the primary key of the table of rel and the cast types

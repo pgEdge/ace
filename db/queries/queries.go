@@ -2054,14 +2054,22 @@ func GetHashVersion(ctx context.Context, db DBQuerier, schema, table string) (in
 	return version, nil
 }
 
-func MarkAllLeavesDirty(ctx context.Context, db DBQuerier, mtreeTable string) (int64, error) {
-	data := map[string]interface{}{
+// MarkAllLeavesDirtySQL returns the statement that marks all leaves of
+// mtreeTable dirty.
+func MarkAllLeavesDirtySQL(mtreeTable string) (string, error) {
+	sql, err := RenderSQL(SQLTemplates.MarkAllLeavesDirty, map[string]any{
 		"MtreeTable": mtreeTable,
-	}
-
-	sql, err := RenderSQL(SQLTemplates.MarkAllLeavesDirty, data)
+	})
 	if err != nil {
-		return 0, fmt.Errorf("failed to render MarkAllLeavesDirty SQL: %w", err)
+		return "", fmt.Errorf("failed to render MarkAllLeavesDirty SQL: %w", err)
+	}
+	return sql, nil
+}
+
+func MarkAllLeavesDirty(ctx context.Context, db DBQuerier, mtreeTable string) (int64, error) {
+	sql, err := MarkAllLeavesDirtySQL(mtreeTable)
+	if err != nil {
+		return 0, err
 	}
 
 	tag, err := db.Exec(ctx, sql)
@@ -2615,19 +2623,34 @@ type MtreeKeyChange struct {
 // same way. A user type whose cast from text reads its output in another way
 // gives another key.
 func UpdateMtreeCounters(ctx context.Context, db DBQuerier, mtreeTable string, keyType string, castTypes []string, changes []MtreeKeyChange) error {
+	sql, args, err := UpdateMtreeCountersSQL(mtreeTable, keyType, castTypes, changes)
+	if err != nil || sql == "" {
+		return err
+	}
+	// The statement has only the names of the tree, of its key type and of
+	// the cast types, quoted by the caller; the operations and the key texts
+	// are parameters.
+	_, err = db.Exec(ctx, sql, args...) // nosemgrep
+	return err
+}
+
+// UpdateMtreeCountersSQL returns the statement and the parameters of
+// UpdateMtreeCounters, for a caller that sends the statement with others in
+// one batch. The statement is empty when changes is empty.
+func UpdateMtreeCountersSQL(mtreeTable string, keyType string, castTypes []string, changes []MtreeKeyChange) (string, []any, error) {
 	n := len(castTypes)
 	if n == 0 {
-		return fmt.Errorf("update counters of %s: no key columns", mtreeTable)
+		return "", nil, fmt.Errorf("update counters of %s: no key columns", mtreeTable)
 	}
 	if n > 1 && keyType == "" {
-		return fmt.Errorf("update counters of %s: no key type for a composite key", mtreeTable)
+		return "", nil, fmt.Errorf("update counters of %s: no key type for a composite key", mtreeTable)
 	}
 	if len(changes) == 0 {
-		return nil
+		return "", nil, nil
 	}
 	args, err := counterArgs(changes, n)
 	if err != nil {
-		return fmt.Errorf("update counters of %s: %w", mtreeTable, err)
+		return "", nil, fmt.Errorf("update counters of %s: %w", mtreeTable, err)
 	}
 
 	keyValue, keyColumns, arrays := counterKeySQL(castTypes, keyType)
@@ -2643,13 +2666,9 @@ func UpdateMtreeCounters(ctx context.Context, db DBQuerier, mtreeTable string, k
 		Arrays:     arrays,
 	})
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	// The statement has only the names of the tree, of its key type and of
-	// the cast types, quoted by the caller; the operations and the key texts
-	// are parameters.
-	_, err = db.Exec(ctx, sql, args...) // nosemgrep
-	return err
+	return sql, args, nil
 }
 
 // counterKeySQL returns the parts of the counters update for a key with the

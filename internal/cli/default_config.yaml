@@ -84,6 +84,9 @@ mtree:
     cdc_processing_timeout: 300
     cdc_metadata_flush_seconds: 10
     cdc_flush_batch_size: 10000
+    # Longest time (ms) that CDC collects small transactions into one batch
+    # before it applies them in one tree transaction.
+    cdc_apply_batch_ms: 100
     # Escalate a table to a whole-tree rehash when a bounded drain sees more
     # than max(adaptive_drain_min_changes, adaptive_drain_fraction * rows)
     # UPDATE changes for it (inserts/deletes are always tracked individually,
