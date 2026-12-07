@@ -1827,6 +1827,39 @@ func MarkLeavesDirtyByPositions(ctx context.Context, db DBQuerier, mtreeTable st
 	return nil
 }
 
+// LockLeaf locks the row of the leaf at nodePosition until the end of the
+// transaction. It returns false if there is no such leaf.
+func LockLeaf(ctx context.Context, db DBQuerier, mtreeTable string, nodePosition int64) (bool, error) {
+	sql, err := RenderSQL(SQLTemplates.LockLeaf, map[string]any{"MtreeTable": mtreeTable})
+	if err != nil {
+		return false, fmt.Errorf("failed to render LockLeaf SQL: %w", err)
+	}
+	var pos int64
+	err = db.QueryRow(ctx, sql, nodePosition).Scan(&pos)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query to lock leaf %d of '%s' failed: %w", nodePosition, mtreeTable, err)
+	}
+	return true, nil
+}
+
+// SetLeafHashClean stores hash as the hash of the leaf at nodePosition. It
+// clears the dirty flag of the leaf unless the leaf got at least
+// splitInserts inserts, so that such a leaf stays dirty until a split check.
+// It does not change the insert and delete counters.
+func SetLeafHashClean(ctx context.Context, db DBQuerier, mtreeTable string, nodePosition int64, hash []byte, splitInserts int) error {
+	sql, err := RenderSQL(SQLTemplates.SetLeafHashClean, map[string]any{"MtreeTable": mtreeTable})
+	if err != nil {
+		return fmt.Errorf("failed to render SetLeafHashClean SQL: %w", err)
+	}
+	if _, err := db.Exec(ctx, sql, hash, nodePosition, splitInserts); err != nil {
+		return fmt.Errorf("query to set the hash of leaf %d of '%s' failed: %w", nodePosition, mtreeTable, err)
+	}
+	return nil
+}
+
 func ClearDirtyFlags(ctx context.Context, db DBQuerier, mtreeTable string, nodePositions []int64) error {
 	data := map[string]interface{}{
 		"MtreeTable": mtreeTable,

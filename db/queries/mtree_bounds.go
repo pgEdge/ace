@@ -186,6 +186,25 @@ func GetDirtyAndNewBlocks(ctx context.Context, db DBQuerier, mtreeTable string, 
 	return blockRanges(blocks), nil
 }
 
+// GetLeavesByPositions returns the leaves at nodePositions, in the order of
+// their positions.
+func GetLeavesByPositions(ctx context.Context, db DBQuerier, mtreeTable string, nodePositions []int64, simplePrimaryKey bool, key []string) ([]types.BlockRange, error) {
+	start, end := boundAttrs("", simplePrimaryKey, key)
+	sql, err := RenderSQL(SQLTemplates.GetLeavesByPositionsExpanded, map[string]any{
+		"MtreeTable": mtreeTable,
+		"StartAttrs": start,
+		"EndAttrs":   end,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to render GetLeavesByPositions SQL: %w", err)
+	}
+	blocks, err := queryBlockRanges(ctx, db, sql, []any{nodePositions}, len(key), false)
+	if err != nil {
+		return nil, fmt.Errorf("query to get leaves by position for '%s' failed: %w", mtreeTable, err)
+	}
+	return blockRanges(blocks), nil
+}
+
 // FindBlocksToSplit returns the leaves at nodePositions that got more than
 // insertsSinceUpdate inserts.
 func FindBlocksToSplit(ctx context.Context, db DBQuerier, mtreeTable string, insertsSinceUpdate int, nodePositions []int64, simplePrimaryKey bool, key []string) ([]types.BlockRange, error) {

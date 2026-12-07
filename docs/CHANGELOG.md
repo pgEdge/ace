@@ -497,6 +497,21 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`mtree table-diff` next to `mtree listen` could lose a dirty mark or
+  deadlock.** On a node where `mtree listen` holds the table, the diff
+  hashed the dirty leaves again in one transaction that locked many leaf
+  rows in a random order and cleared the dirty flags at the end. A change
+  that `mtree listen` applied in the meantime could lose its dirty mark,
+  so later diffs did not see it, and the two transactions could
+  deadlock. A split held locks on the whole tree. Now on such a node the
+  diff hashes each leaf in a short transaction of its own that locks the
+  row of this leaf first and reads the rows of the leaf after the lock.
+  It does not split or merge leaves and keeps the insert and delete
+  counters; a leaf with enough inserts for a split stays dirty, so the
+  next `mtree update` checks it for a split. If the non-key columns changed,
+  the table was rewritten or the basis encoding changed, the diff stops
+  before the comparison with exit code `3` and asks to run `mtree update`
+  when `mtree listen` does not hold the table.
 - **`mtree build --analyse` did not run `ANALYZE`.** The option of the
   CLI and the `analyse` field of the HTTP API had no effect, so the build
   took the row estimates from the statistics the table already had.

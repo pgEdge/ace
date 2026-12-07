@@ -81,6 +81,8 @@ type Templates struct {
 
 	ClearDirtyFlags            *template.Template
 	MarkLeavesDirtyByPositions *template.Template
+	LockLeaf                   *template.Template
+	SetLeafHashClean           *template.Template
 	BuildParentNodes           *template.Template
 	GetRootNode                *template.Template
 	GetNodeChildren            *template.Template
@@ -108,6 +110,7 @@ type Templates struct {
 	GetBlockWithCountExpanded        *template.Template
 	UpdateNodePosition               *template.Template
 	GetDirtyAndNewBlocksExpanded     *template.Template
+	GetLeavesByPositionsExpanded     *template.Template
 	FindBlocksToSplitExpanded        *template.Template
 	ResetPositionsByStartFromTemp    *template.Template
 	GetBulkSplitPoints               *template.Template
@@ -1570,6 +1573,28 @@ var SQLTemplates = Templates{
 			node_level = 0
 			AND node_position = ANY($1)
 	`)),
+	LockLeaf: template.Must(template.New("lockLeaf").Parse(`
+		SELECT
+			node_position
+		FROM
+			{{.MtreeTable}}
+		WHERE
+			node_level = 0
+			AND node_position = $1
+		FOR NO KEY UPDATE
+	`)),
+	SetLeafHashClean: template.Must(template.New("setLeafHashClean").Parse(`
+		UPDATE
+			{{.MtreeTable}}
+		SET
+			leaf_hash = $1,
+			node_hash = $1,
+			dirty = inserts_since_tree_update >= $3,
+			last_modified = current_timestamp
+		WHERE
+			node_level = 0
+			AND node_position = $2
+	`)),
 	BuildParentNodes: template.Must(template.New("buildParentNodes").Funcs(aceTemplateFuncs).Parse(`
 		WITH pairs AS (
 			SELECT
@@ -1902,6 +1927,19 @@ var SQLTemplates = Templates{
 					dirty = true
 					OR leaf_hash IS NULL
 				)
+			ORDER BY
+				node_position
+		`)),
+	GetLeavesByPositionsExpanded: template.Must(template.New("getLeavesByPositionsExpanded").Parse(`
+			SELECT
+				node_position,
+				{{.StartAttrs}},
+				{{.EndAttrs}}
+			FROM
+				{{.MtreeTable}}
+			WHERE
+				node_level = 0
+				AND node_position = ANY($1)
 			ORDER BY
 				node_position
 		`)),

@@ -2035,7 +2035,8 @@ func (m *MerkleTreeTask) hashVersionError(version int, nodeName any) error {
 
 // UpdateMtree updates the tree of every node: it applies the changes that CDC
 // recorded, splits and merges leaves, and hashes the dirty leaves and their
-// parents again.
+// parents again. On a node where mtree listen holds the table, it only hashes
+// the dirty leaves again, each in its own transaction, and then the parents.
 func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:gocyclo // orchestrates per-node CDC drain + tree rehash/rebalance; cyclomatic complexity is inherent to the staged flow
 	resultCtx := map[string]any{
 		"rebalance":       m.Rebalance,
@@ -2144,6 +2145,11 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 		if err := m.checkBoundTypes(conn, nodeInfo["Name"]); err != nil {
 			return err
+		}
+		if m.underListen(nodeName) {
+			if err := m.checkUnderListen(conn, nodeName, columnsChanged); err != nil {
+				return err
+			}
 		}
 
 		foundBlockSize = true
@@ -2275,6 +2281,12 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if err != nil {
 			return err
 		}
+		if m.underListen(name) {
+			if err := m.updateUnderListen(pool, name); err != nil {
+				return err
+			}
+			continue
+		}
 		conn, err := m.heldConn(name)
 		if err != nil {
 			return err
@@ -2362,7 +2374,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			continue
 		}
 
-		splitThreshold := m.BlockSize / 2
+		splitThreshold := m.splitThreshold()
 		var blockPositionsToSplit []int64
 		for _, b := range blocksToUpdate {
 			blockPositionsToSplit = append(blockPositionsToSplit, b.NodePosition)
@@ -3004,8 +3016,12 @@ func (m *MerkleTreeTask) resultManifest() utils.DiffResultManifest {
 // matches, so only the stored hash is behind, and without a refresh the
 // phantom mismatch would recur on every diff until a full rebuild. Blocks
 // dirtied concurrently by CDC keep their dirty state and counters for the
-// next update.
+// next update. On a node where mtree listen holds the table, each leaf is
+// hashed in its own transaction.
 func (m *MerkleTreeTask) refreshStaleLeaves(pool *pgxpool.Pool, nodeName any, positions []int64) error { //nolint:gocyclo // linear mark->rehash->rebuild->clear pipeline; the count is per-step error returns, not branching logic
+	if name := fmt.Sprint(nodeName); m.underListen(name) {
+		return m.refreshStaleLeavesUnderListen(pool, name, positions)
+	}
 	mtreeTableIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}
 	mtreeTableName := mtreeTableIdentifier.Sanitize()
 
