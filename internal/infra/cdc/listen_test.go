@@ -59,3 +59,24 @@ func TestIsSlotBusyErr(t *testing.T) {
 		})
 	}
 }
+
+func TestIsRetryableApplyErr(t *testing.T) {
+	for code, want := range map[string]bool{
+		"40P01": true,
+		"40001": true,
+		"P0001": false,
+		"23505": false,
+		"55006": false,
+	} {
+		err := fmt.Errorf("failed to update mtree counters: %w", &pgconn.PgError{Code: code})
+		if got := isRetryableApplyErr(err); got != want {
+			t.Errorf("code %s: got %v, want %v", code, got, want)
+		}
+	}
+	if isRetryableApplyErr(errors.New("connection lost")) {
+		t.Error("an error with no SQLSTATE is not retryable")
+	}
+	if isRetryableApplyErr(nil) {
+		t.Error("nil is not retryable")
+	}
+}

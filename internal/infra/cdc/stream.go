@@ -16,7 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -68,15 +70,20 @@ type tableRef struct {
 }
 
 // applyItem is one unit of work for the applier, in stream order. The
-// applier marks all leaves of each table in markAll dirty, applies changes,
-// and then, if end is not zero, makes end the applied position.
+// applier marks all leaves of each table in markAll dirty and applies
+// changes in one tree transaction, and then, if end is not zero, makes end
+// the applied position.
+//
+// An item holds whole transactions, or a part of one large transaction.
 type applyItem struct {
 	markAll []tableRef
 	changes []cdcMsg
-	// xid is the transaction of the changes, for the log.
-	xid uint32
-	// end is the end of the commit record of the transaction that this item
-	// completes, or the drain target. Zero for a part of a transaction.
+	// xid is the last transaction of the changes, and txns the number of
+	// complete transactions in the item. Both are for the log.
+	xid  uint32
+	txns int
+	// end is the end of the commit record of the last transaction that this
+	// item completes, or the drain target. Zero for a part of a transaction.
 	end pglogrepl.LSN
 }
 
@@ -98,6 +105,14 @@ const statusWriteTimeout = 10 * time.Second
 // does no work on the tree tables, so it can send a status update while an
 // apply waits, however long the apply takes.
 //
+// The stream joins small transactions into one batch, so the applier
+// applies many transactions in one tree transaction. A batch holds only
+// complete transactions. The stream passes it to the applier when it and
+// the current transaction together reach batchSize changes, when its first
+// transaction came window ago, or when a bounded drain has received
+// everything up to its target. A transaction with more than batchSize
+// changes is passed in parts, after the batch before it.
+//
 // The position in the status updates is the applied position: the end of
 // the commit record of the last transaction that the applier has fully
 // applied. It is never ahead of the applied changes. On a reconnect the
@@ -107,6 +122,9 @@ type stream struct {
 	continuous bool
 	target     pglogrepl.LSN
 	batchSize  int
+	// window is the longest time that a batch waits for more transactions.
+	// Zero passes each transaction to the applier at its commit.
+	window time.Duration
 	// quiet is how long a bounded drain waits for a message before it checks
 	// whether it has received everything up to target.
 	quiet time.Duration
@@ -145,15 +163,27 @@ type stream struct {
 	// skipped.
 	tableKeys map[uint32]*tableKey
 	// batch holds the changes of the current transaction that are not passed
-	// to the applier yet. A batch passed to the applier is not used again.
+	// to the applier yet. A slice passed to the applier is not used again.
 	batch []cdcMsg
 	xid   uint32
 	// inTx is true between a begin message and its commit message. A bounded
 	// drain does not stop in this window: the rest of the transaction is
 	// not received yet.
 	inTx bool
+	// pending is the batch of complete transactions that are not passed to
+	// the applier yet: their changes, their number, the last transaction
+	// and the end of its commit record, and the time when the first of
+	// them came.
+	pending      []cdcMsg
+	pendingTxns  int
+	pendingXid   uint32
+	pendingEnd   pglogrepl.LSN
+	pendingSince time.Time
+	// marks are the tables whose leaves are all to be marked dirty. They go
+	// with the next item passed to the applier.
+	marks []tableRef
 	// received is the end of the commit record of the last transaction
-	// passed to the applier, or the position where the stream started.
+	// received completely, or the position where the stream started.
 	received pglogrepl.LSN
 	// sent is the number of items passed to the applier.
 	sent uint64
@@ -326,13 +356,20 @@ func (s *stream) waitApplied(ctx context.Context) error {
 	return nil
 }
 
-// reconnect opens a new connection. It first waits until the applier has
-// done all items in the queue: a complete transaction in the queue would
-// come again from the server and be applied twice. The part of the current
-// transaction that is already passed to the applier comes again as well and
-// is applied again, which adds its inserts and deletes to the counters once
-// more. Leaf hashes are computed again from the table, so no change is lost.
+// reconnect opens a new connection. It first passes the batch of complete
+// transactions and the marks to the applier, and waits until the applier
+// has done all items: a complete transaction that is not applied would come
+// again from the server and be applied twice. The marks are passed also
+// when they come from the current transaction, because the adaptive drain
+// does not track the updates of a marked table again. The part of the
+// current transaction that is already passed to the applier comes again as
+// well and is applied again, which adds its inserts and deletes to the
+// counters once more. Leaf hashes are computed again from the table, so no
+// change is lost.
 func (s *stream) reconnect(ctx context.Context) error {
+	if err := s.passPending(ctx); err != nil {
+		return err
+	}
 	if err := s.waitApplied(ctx); err != nil {
 		return err
 	}
@@ -376,10 +413,23 @@ func (s *stream) receive(ctx context.Context) (bool, error) {
 			s.sendStatus(ctx)
 			continue
 		}
+		if s.pendingDue() {
+			if err := s.passPending(ctx); err != nil {
+				return false, err
+			}
+			continue
+		}
 
+		// The receive waits at most until the next status update and until
+		// the batch is due, so a batch does not wait for the next message.
 		timeout := time.Until(s.nextStatus)
 		if !s.continuous && timeout > s.quiet {
 			timeout = s.quiet
+		}
+		if s.pendingTxns > 0 {
+			if d := time.Until(s.pendingSince.Add(s.window)); d < timeout {
+				timeout = d
+			}
 		}
 		rCtx, cancel := context.WithTimeout(s.recvCtx, timeout)
 		msg, err := s.conn.ReceiveMessage(rCtx)
@@ -427,12 +477,16 @@ func (s *stream) receive(ctx context.Context) (bool, error) {
 }
 
 // finish ends a bounded drain that has received everything up to its
-// target: it waits for the applier, confirms the applied position and
-// stores it. The changes up to the target are already received and the
-// applier applies them anyway, so finish waits for the applier also after
-// the deadline of ctx. An apply error still stops the drain.
+// target: it passes the last batch to the applier, waits for the applier,
+// confirms the applied position and stores it. The changes up to the target
+// are already received and the applier applies them anyway, so finish waits
+// for the applier also after the deadline of ctx. An apply error still
+// stops the drain.
 func (s *stream) finish(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
+	if err := s.passPending(ctx); err != nil {
+		return err
+	}
 	if err := s.waitApplied(ctx); err != nil {
 		return err
 	}
@@ -479,7 +533,12 @@ func (s *stream) handle(ctx context.Context, msg pgproto3.BackendMessage) (bool,
 				logger.Info("Server caught up to drain target LSN %s via keepalive; stopping replication stream", s.target)
 				if s.received < s.target {
 					// The applied position becomes the target after the
-					// items before it are applied.
+					// items before it are applied. The last batch goes
+					// first, so the applied position does not pass its
+					// changes before they are applied.
+					if err := s.passPending(ctx); err != nil {
+						return false, err
+					}
 					if err := s.enqueue(ctx, applyItem{end: s.target}); err != nil {
 						return false, err
 					}
@@ -518,20 +577,27 @@ func (s *stream) handleLogical(ctx context.Context, msg pglogrepl.Message) (bool
 		s.batch = nil
 		s.inTx = true
 	case *pglogrepl.CommitMessage:
-		// The position is the end of the commit record. The server sends
-		// again every transaction whose commit record starts at or after the
-		// confirmed position, so the start of the commit record would not
-		// confirm this transaction.
-		item := applyItem{changes: s.batch, xid: s.xid, end: msg.TransactionEndLSN}
+		// The transaction joins the batch, also with no tracked changes:
+		// then it only moves the position of the batch. The position is the
+		// end of the commit record. The server sends again every transaction
+		// whose commit record starts at or after the confirmed position, so
+		// the start of the commit record would not confirm this transaction.
+		if s.pendingTxns == 0 {
+			s.pendingSince = time.Now()
+		}
+		s.pending = append(s.pending, s.batch...)
+		s.pendingTxns++
+		s.pendingXid = s.xid
+		s.pendingEnd = msg.TransactionEndLSN
 		s.batch = nil
 		s.inTx = false
-		if err := s.enqueue(ctx, item); err != nil {
-			return false, err
-		}
 		s.received = msg.TransactionEndLSN
 		if !s.continuous && s.received >= s.target {
 			logger.Info("Reached drain target LSN %s; stopping replication stream", s.target)
-			return true, nil
+			return true, s.passPending(ctx)
+		}
+		if s.pendingDue() {
+			return false, s.passPending(ctx)
 		}
 		return false, nil
 	case *pglogrepl.RelationMessage:
@@ -546,15 +612,15 @@ func (s *stream) handleLogical(ctx context.Context, msg pglogrepl.Message) (bool
 		s.relations[msg.RelationID] = msg
 		s.tableKeys[msg.RelationID] = pkey
 	case *pglogrepl.InsertMessage:
-		if err := s.bufferChange(ctx, "INSERT", s.relations[msg.RelationID], msg.Tuple); err != nil {
+		if err := s.bufferChange("INSERT", s.relations[msg.RelationID], msg.Tuple); err != nil {
 			return false, err
 		}
 	case *pglogrepl.UpdateMessage:
-		if err := s.bufferChange(ctx, "UPDATE", s.relations[msg.RelationID], msg.NewTuple); err != nil {
+		if err := s.bufferChange("UPDATE", s.relations[msg.RelationID], msg.NewTuple); err != nil {
 			return false, err
 		}
 	case *pglogrepl.DeleteMessage:
-		if err := s.bufferChange(ctx, "DELETE", s.relations[msg.RelationID], msg.OldTuple); err != nil {
+		if err := s.bufferChange("DELETE", s.relations[msg.RelationID], msg.OldTuple); err != nil {
 			return false, err
 		}
 	case *pglogrepl.TruncateMessage:
@@ -575,24 +641,112 @@ func (s *stream) handleLogical(ctx context.Context, msg pglogrepl.Message) (bool
 				continue
 			}
 			logger.Info("TRUNCATE decoded for %s.%s: all its blocks will be marked dirty for rehash on next tree update", rel.Namespace, rel.RelationName)
-			if err := s.markAll(ctx, rel); err != nil {
-				return false, err
-			}
+			s.markAll(rel)
 		}
 	}
 
-	// A large transaction is passed to the applier in batches, so memory
+	// A large transaction is passed to the applier in parts, so memory
 	// stays bounded however large the transaction is. proto_version '1'
 	// sends a transaction only after its commit, so a part of it can be
-	// applied before its commit message comes.
+	// applied before its commit message comes. The batch of complete
+	// transactions before it goes first, with its position.
+	if s.pendingTxns > 0 && len(s.pending)+len(s.batch) >= s.batchSize {
+		if err := s.passPending(ctx); err != nil {
+			return false, err
+		}
+	}
 	if len(s.batch) >= s.batchSize {
-		item := applyItem{changes: s.batch, xid: s.xid}
+		item := applyItem{markAll: s.marks, changes: dropRepeatedUpdates(s.batch), xid: s.xid}
+		s.marks = nil
 		s.batch = nil
 		if err := s.enqueue(ctx, item); err != nil {
 			return false, err
 		}
 	}
 	return false, nil
+}
+
+// pendingDue reports whether the first transaction of the batch of complete
+// transactions came window ago. The batch never reaches batchSize changes
+// by itself: it is passed earlier, when it and the current transaction
+// together reach batchSize.
+func (s *stream) pendingDue() bool {
+	return s.pendingTxns > 0 && time.Since(s.pendingSince) >= s.window
+}
+
+// passPending passes the batch of complete transactions and the marks to
+// the applier as one item. It does nothing when there is neither.
+func (s *stream) passPending(ctx context.Context) error {
+	if s.pendingTxns == 0 && len(s.marks) == 0 {
+		return nil
+	}
+	item := applyItem{
+		markAll: s.marks,
+		changes: dropRepeatedUpdates(s.pending),
+		xid:     s.pendingXid,
+		txns:    s.pendingTxns,
+		end:     s.pendingEnd,
+	}
+	s.marks = nil
+	s.pending = nil
+	s.pendingTxns = 0
+	s.pendingXid = 0
+	s.pendingEnd = 0
+	s.pendingSince = time.Time{}
+	return s.enqueue(ctx, item)
+}
+
+// rowKey names one key of one table with one primary key.
+type rowKey struct {
+	schema string
+	table  string
+	pkey   *tableKey
+	key    string
+}
+
+// dropRepeatedUpdates returns changes without the UPDATEs that change
+// nothing in the tree transaction of the item: an UPDATE of a key that has
+// another change of the same table and primary key in changes. For an
+// UPDATE only the dirty mark of its leaf matters, and the other change
+// marks the same leaf in the same tree transaction. INSERTs and DELETEs are
+// all kept, because the counters count them. The order of the kept changes
+// does not change. changes is not used again by the caller.
+//
+// Changes of different items are not compared: between two tree
+// transactions a tree update can clean the leaf, and a later change must
+// mark it again.
+func dropRepeatedUpdates(changes []cdcMsg) []cdcMsg {
+	keyOf := func(c cdcMsg) rowKey {
+		// A key text has no zero byte: PostgreSQL text cannot hold one.
+		return rowKey{schema: c.schema, table: c.table, pkey: c.pkey, key: strings.Join(c.key, "\x00")}
+	}
+	updates := 0
+	for _, c := range changes {
+		if c.operation == "UPDATE" {
+			updates++
+		}
+	}
+	if updates == 0 {
+		return changes
+	}
+	marked := make(map[rowKey]bool, len(changes)-updates)
+	for _, c := range changes {
+		if c.operation != "UPDATE" {
+			marked[keyOf(c)] = true
+		}
+	}
+	kept := changes[:0]
+	for _, c := range changes {
+		if c.operation == "UPDATE" {
+			k := keyOf(c)
+			if marked[k] {
+				continue
+			}
+			marked[k] = true
+		}
+		kept = append(kept, c)
+	}
+	return kept
 }
 
 // bufferChange adds one decoded change to the current batch.
@@ -602,7 +756,7 @@ func (s *stream) handleLogical(ctx context.Context, msg pglogrepl.Message) (bool
 // tracking the updates of the table one by one. INSERTs and DELETEs are
 // always tracked: their counters drive the split and merge of leaves, which
 // marking all leaves dirty does not cover.
-func (s *stream) bufferChange(ctx context.Context, op string, rel *pglogrepl.RelationMessage, tup *pglogrepl.TupleData) error {
+func (s *stream) bufferChange(op string, rel *pglogrepl.RelationMessage, tup *pglogrepl.TupleData) error {
 	if rel == nil {
 		return fmt.Errorf("%s of a relation with no relation message", op)
 	}
@@ -617,7 +771,8 @@ func (s *stream) bufferChange(ctx context.Context, op string, rel *pglogrepl.Rel
 		if s.esc.noteChange(rel.Namespace, rel.RelationName) {
 			logger.Info("adaptive drain: %s.%s crossed %d buffered UPDATE changes; all its blocks will be marked dirty and its updates are not tracked for the rest of this drain (inserts/deletes still tracked for block splits/merges)",
 				rel.Namespace, rel.RelationName, s.esc.threshold(rel.Namespace, rel.RelationName))
-			return s.markAll(ctx, rel)
+			s.markAll(rel)
+			return nil
 		}
 	}
 	key, err := keyOfChange(rel, pkey, tup)
@@ -634,23 +789,26 @@ func (s *stream) bufferChange(ctx context.Context, op string, rel *pglogrepl.Rel
 	return nil
 }
 
-// markAll passes to the applier the current batch and the work to mark all
-// leaves of the table of rel dirty. The UPDATEs of the table are dropped
-// from the batch, because all leaves become dirty. Later UPDATEs of the
-// table in this drain are not tracked: in the stream they come after the
-// mark, and the applier applies the items in stream order.
-func (s *stream) markAll(ctx context.Context, rel *pglogrepl.RelationMessage) error {
+// markAll adds the table of rel to the marks: all its leaves are marked
+// dirty with the next item passed to the applier. The UPDATEs of the table
+// that are not passed yet are dropped, because all leaves become dirty.
+// Later UPDATEs of the table in this drain are not tracked.
+//
+// The mark does not need its place in the stream. It changes no counter,
+// so it can be applied before or after the counter updates of the changes
+// around it. All dropped UPDATEs are committed on the node before the mark
+// is applied, so the next tree update, which hashes the marked leaves
+// again from the table, sees them.
+func (s *stream) markAll(rel *pglogrepl.RelationMessage) {
 	s.batch = dropTableUpdates(s.batch, rel.Namespace, rel.RelationName)
+	s.pending = dropTableUpdates(s.pending, rel.Namespace, rel.RelationName)
 	if s.esc != nil {
 		s.esc.markEscalated(rel.Namespace, rel.RelationName)
 	}
-	item := applyItem{
-		markAll: []tableRef{{schema: rel.Namespace, table: rel.RelationName}},
-		changes: s.batch,
-		xid:     s.xid,
+	ref := tableRef{schema: rel.Namespace, table: rel.RelationName}
+	if !slices.Contains(s.marks, ref) {
+		s.marks = append(s.marks, ref)
 	}
-	s.batch = nil
-	return s.enqueue(ctx, item)
 }
 
 // gucDuration matches the output of SHOW for a setting in milliseconds,

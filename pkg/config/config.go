@@ -179,6 +179,11 @@ type MTreeConfig struct {
 		CDCProcessingTimeout int    `yaml:"cdc_processing_timeout"`
 		CDCMetadataFlushSec  int    `yaml:"cdc_metadata_flush_seconds"`
 		CDCFlushBatchSize    int    `yaml:"cdc_flush_batch_size"`
+		// CDCApplyBatchMs is the longest time, in milliseconds, that CDC
+		// collects small transactions into one batch before it applies
+		// them in one tree transaction. 0 or a negative value means the
+		// default.
+		CDCApplyBatchMs int `yaml:"cdc_apply_batch_ms"`
 		// AdaptiveDrainFraction and AdaptiveDrainMinChanges tune when a
 		// bounded CDC drain escalates a flooded table's UPDATE tracking from
 		// per-change dirty-marking to one mark-all-dirty + bulk rehash

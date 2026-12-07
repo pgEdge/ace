@@ -348,10 +348,22 @@ All notable changes to ACE will be captured in this document. This project follo
   the slot. Build the trees of an earlier ACE again to get the index. A
   tree whose bound is too large for an index entry has no index; when
   `mtree update` splits a leaf at such a bound, the tree loses the index.
-- **`mtree listen` applies the transactions one by one, in the order of
-  the stream.** Before, it applied them in parallel workers. Now it
+- **`mtree listen` applies the transactions with one applier, in the order
+  of the stream.** Before, it applied them in parallel workers. Now it
   applies a large transaction in batches of `cdc_flush_batch_size`
   changes, as `mtree update` does.
+- **CDC applies many small transactions in one tree transaction.**
+  `mtree listen`, `mtree update` and `mtree table-diff` collect complete
+  transactions into a batch and apply the batch in one tree transaction,
+  which goes to the node in one round trip. Before, each transaction was
+  one tree transaction with several round trips and its own commit, so
+  `mtree listen` could not follow a moderate write load. A batch is
+  applied when it and the next transaction together reach
+  `cdc_flush_batch_size` changes, or when its first transaction came
+  `cdc_apply_batch_ms` ago (new option, default 100 ms), so with a low
+  load a change reaches the tree up to this time later. A repeated update
+  of one key in a batch marks its leaf once. A tree transaction that ends
+  with a deadlock or a serialization failure is tried again.
 - `mtree build` checks that the leaves of the new tree follow each other:
   each leaf must start where the leaf before it ends and not after its own
   end, and the last leaf, and only the last leaf, must have no end. The
