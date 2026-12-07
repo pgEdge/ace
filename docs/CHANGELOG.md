@@ -217,8 +217,9 @@ All notable changes to ACE will be captured in this document. This project follo
 - **`mtree init` refuses a node where it already ran.** Before, it
   dropped and created again the publication and the replication slot of
   such a node and wrote an empty list of tracked tables, so every tree
-  of the node silently stopped getting changes. Now it stops with an
-  error before it changes any node of the command. Run `mtree teardown`
+  of the node silently stopped getting changes. Now it checks every node
+  of the command first and stops with an error before it changes any
+  node. Run `mtree teardown`
   first to start change tracking again from nothing. Check scripts that
   run `mtree init` more than once.
 - **An incomplete `mtree table-diff` exits with code `3`.** When the diff
@@ -275,8 +276,10 @@ All notable changes to ACE will be captured in this document. This project follo
   way as the mtree commands: it shows a claim in the `application_name` of
   a connection that it keeps for its whole run, `r` on a source of truth
   that it only reads and `w` on the other nodes. A second repair of the
-  same table stops at once, changes nothing and exits with the code 4; its
-  error names the repair in the way. The HTTP API answers `409 Conflict`
+  same table stops at once if the two repairs use a node where at least
+  one of them has a `w` claim; it changes nothing and exits with the code
+  4, and its error names the repair in the way. Repairs that only read
+  the same source of truth do not stop each other. The HTTP API answers `409 Conflict`
   with `"error": "table_busy"`. `--dry-run` takes nothing. A repair now
   keeps one session on each node from the start to the end, and stops
   before it changes anything if a node of the diff is not reachable;

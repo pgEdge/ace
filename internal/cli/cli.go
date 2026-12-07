@@ -1210,6 +1210,8 @@ func MtreeListenCLI(cmd *cli.Command) error {
 		logger.Info("Shutdown signal received, stopping listeners...")
 		cancel()
 	}()
+	// A signal also stops listen while it takes its tables.
+	task.Ctx = appCtx
 
 	// listen holds every tracked table while it runs, so that mtree update,
 	// build and teardown-table of such a table stop with a clear error.

@@ -453,6 +453,85 @@ func TestMtreeTeardownOnCheckedConnections(t *testing.T) {
 	}
 }
 
+// writeHoldCluster writes the cluster file name with the nodes of h, and
+// extra node groups after them, and returns the cluster name.
+func (h *holdEnv) writeHoldCluster(t *testing.T, name string, extra ...types.NodeGroup) string {
+	t.Helper()
+	data, err := os.ReadFile(h.env.ClusterName + ".json")
+	require.NoError(t, err)
+	var cluster types.ClusterConfig
+	require.NoError(t, json.Unmarshal(data, &cluster))
+	var groups []types.NodeGroup
+	for _, g := range cluster.NodeGroups {
+		if g.Name == h.env.ServiceN1 || g.Name == h.env.ServiceN2 {
+			groups = append(groups, g)
+		}
+	}
+	require.Len(t, groups, 2)
+	cluster.NodeGroups = append(groups, extra...)
+	cluster.ClusterName = name
+	data, err = json.Marshal(cluster)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(name+".json", data, 0o644))
+	t.Cleanup(func() { _ = os.Remove(name + ".json") })
+	return name
+}
+
+// TestMtreeTeardownStopsOnUncheckedNode checks that teardown, whose nodes
+// were checked before it runs, as the HTTP API does, changes no node when
+// the configuration got a node that the check did not see.
+func TestMtreeTeardownStopsOnUncheckedNode(t *testing.T) {
+	h := newHoldEnv(t, "mtree_hold_newnode")
+	td := h.task("mtree_hold_newnode", "teardown")
+	td.ClusterName = h.writeHoldCluster(t, "mtree_hold_newnode")
+	td.Nodes = "all"
+	require.NoError(t, td.HoldTables())
+	defer td.ReleaseTables()
+
+	data, err := os.ReadFile(td.ClusterName + ".json")
+	require.NoError(t, err)
+	var cluster types.ClusterConfig
+	require.NoError(t, json.Unmarshal(data, &cluster))
+	added := cluster.NodeGroups[1]
+	added.Name = "mtree_hold_added"
+	added.Port = "1"
+	h.writeHoldCluster(t, td.ClusterName, added)
+
+	err = td.MtreeTeardown()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no node was changed")
+	for _, pool := range h.pools {
+		assert.True(t, schemaExists(t, h.ctx, pool, config.Cfg.MTree.Schema))
+	}
+}
+
+// TestMtreeTeardownTableOnHeldConnection checks that teardown-table does
+// all its work on the connection that holds the table: with a pool of one
+// connection, it still takes the table out of the publication.
+func TestMtreeTeardownTableOnHeldConnection(t *testing.T) {
+	h := newHoldEnv(t, "mtree_hold_tt_conn")
+	inPublication := func(pool *pgxpool.Pool) bool {
+		var in bool
+		require.NoError(t, pool.QueryRow(h.ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_publication_tables
+			WHERE pubname = $1 AND schemaname = $2 AND tablename = $3)`,
+			config.Cfg.MTree.CDC.PublicationName, testSchema, "mtree_hold_tt_conn").Scan(&in))
+		return in
+	}
+	for _, pool := range h.pools {
+		require.True(t, inPublication(pool))
+	}
+
+	tt := h.task("mtree_hold_tt_conn", "teardown-table")
+	tt.MaxConnections = 1
+	ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
+	defer cancel()
+	tt.Ctx = ctx
+	require.NoError(t, tt.MtreeTeardownTable())
+	for _, pool := range h.pools {
+		assert.False(t, inPublication(pool))
+	}
+}
+
 // TestMtreeTableHoldListen checks that mtree listen holds the tables that
 // CDC tracks, so that mtree update of such a table stops, also of a table
 // that CDC starts to track while listen runs.

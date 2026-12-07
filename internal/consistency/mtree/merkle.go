@@ -671,7 +671,7 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 			return err
 		}
 		if exists && initialised == nil {
-			initialised = m.alreadyInitialisedError(nodeInfo["Name"])
+			initialised = m.alreadyInitialisedError(nodeInfo["Name"], "no node was changed")
 		}
 	}
 	if initialised != nil {
@@ -698,12 +698,16 @@ func (m *MerkleTreeTask) nodeHasAceSchema(nodeInfo map[string]any) (bool, error)
 }
 
 // alreadyInitialisedError is the error of mtree init on a node that has the
-// schema of ACE.
-func (m *MerkleTreeTask) alreadyInitialisedError(nodeName any) error {
-	return fmt.Errorf("node %s: the schema %s exists: %w; nothing was changed. "+
+// schema of ACE. changed says which nodes init changed before it stopped.
+func (m *MerkleTreeTask) alreadyInitialisedError(nodeName any, changed string) error {
+	return fmt.Errorf("node %s: the schema %s exists: %w; %s. "+
 		"HINT: to start change tracking again from nothing, run 'mtree teardown' first; it removes all trees of the node",
-		nodeName, pgx.Identifier{m.aceSchema()}.Sanitize(), ErrAlreadyInitialised)
+		nodeName, pgx.Identifier{m.aceSchema()}.Sanitize(), ErrAlreadyInitialised, changed)
 }
+
+// initRaceChanged says what an mtree init changed when another init made the
+// schema of a node after the check at the start.
+const initRaceChanged = "nothing was changed on this node, but the nodes before it in the command keep what init created on them"
 
 // initOneNode runs MtreeInit on a single node in three phases:
 //
@@ -737,7 +741,7 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 		return err
 	}
 	if exists {
-		return m.alreadyInitialisedError(nodeInfo["Name"])
+		return m.alreadyInitialisedError(nodeInfo["Name"], initRaceChanged)
 	}
 	// One transaction: no one sees the schema before it has the mark and
 	// before other roles lose their privileges on it. Another mtree init
@@ -751,7 +755,7 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == duplicateSchema ||
 		(pgErr.Code == uniqueViolation && pgErr.ConstraintName == schemaNameIndex)) {
-		return m.alreadyInitialisedError(nodeInfo["Name"])
+		return m.alreadyInitialisedError(nodeInfo["Name"], initRaceChanged)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to create schema %s on node %s: %w", m.aceSchema(), nodeInfo["Name"], err)
@@ -845,6 +849,14 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 			return holdErr
 		}
 		defer release()
+		// The HTTP API checks the nodes when it takes the request, and the
+		// task reads the configuration again when it runs. A node that the
+		// check did not see stops the task before any node is changed.
+		for _, nodeInfo := range m.ClusterNodes {
+			if m.held.node(fmt.Sprint(nodeInfo["Name"])) == nil {
+				return fmt.Errorf("teardown did not check node %s for other mtree commands; no node was changed", nodeInfo["Name"])
+			}
+		}
 	}
 
 	for _, nodeInfo := range m.ClusterNodes {
@@ -1000,24 +1012,21 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 	for _, nodeInfo := range m.ClusterNodes {
 		logger.Info("Tearing down Merkle tree objects for table '%s' on node: %s", m.QualifiedTableName, nodeInfo["Name"])
 
-		name := fmt.Sprint(nodeInfo["Name"])
-		pool, err := m.heldPool(name)
-		if err != nil {
-			return err
-		}
-		conn, err := m.heldConn(name)
+		// All work on the node goes through the connection that holds the
+		// table: the pool may have no other connection.
+		conn, err := m.heldConn(fmt.Sprint(nodeInfo["Name"]))
 		if err != nil {
 			return err
 		}
 
-		isSimple, err := queries.GetSimplePrimaryKey(m.Ctx, pool, m.Schema, m.Table)
+		isSimple, err := queries.GetSimplePrimaryKey(m.Ctx, conn, m.Schema, m.Table)
 		if err != nil {
 			logger.Warn("could not determine primary key type for table %s on node %s, assuming composite: %v", m.QualifiedTableName, nodeInfo["Name"], err)
 		} else {
 			m.SimplePrimaryKey = isSimple
 		}
 
-		m.removeFromPublication(pool, cfg.PublicationName, nodeInfo["Name"])
+		m.removeFromPublication(conn, cfg.PublicationName, nodeInfo["Name"])
 
 		tx, err := conn.Begin(m.Ctx)
 		if err != nil {
@@ -1072,8 +1081,8 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 // the publication without a tree makes the CDC drain fail. So a child in the
 // publication goes as well, unless it has a tree of its own. Failures are
 // logged, not returned, so that teardown still removes the tree.
-func (m *MerkleTreeTask) removeFromPublication(pool *pgxpool.Pool, publication string, nodeName any) {
-	exists, published, err := queries.GetPublicationRelations(m.Ctx, pool, publication)
+func (m *MerkleTreeTask) removeFromPublication(db queries.DBQuerier, publication string, nodeName any) {
+	exists, published, err := queries.GetPublicationRelations(m.Ctx, db, publication)
 	if err != nil {
 		logger.Warn("Could not remove table %s from publication %s on node %s: %v", m.QualifiedTableName, publication, nodeName, err)
 		return
@@ -1082,7 +1091,7 @@ func (m *MerkleTreeTask) removeFromPublication(pool *pgxpool.Pool, publication s
 		logger.Warn("Publication %s not found on node %s, continuing...", publication, nodeName)
 		return
 	}
-	tree, err := queries.GetRelationTree(m.Ctx, pool, m.Schema, m.Table)
+	tree, err := queries.GetRelationTree(m.Ctx, db, m.Schema, m.Table)
 	if err != nil {
 		logger.Warn("Could not remove table %s from publication %s on node %s: %v", m.QualifiedTableName, publication, nodeName, err)
 		return
@@ -1091,7 +1100,7 @@ func (m *MerkleTreeTask) removeFromPublication(pool *pgxpool.Pool, publication s
 		// A dropped table is no longer in any publication.
 		return
 	}
-	_, _, tracked, _, err := queries.GetCDCMetadata(m.Ctx, pool, publication)
+	_, _, tracked, _, err := queries.GetCDCMetadata(m.Ctx, db, publication)
 	if err != nil {
 		// Without the list of trees, a child may have a tree of its own;
 		// leave the children alone.
@@ -1105,7 +1114,7 @@ func (m *MerkleTreeTask) removeFromPublication(pool *pgxpool.Pool, publication s
 	}
 	for _, r := range toDrop {
 		name := pgx.Identifier{r.Schema, r.Name}.Sanitize()
-		if err := queries.AlterPublicationDropTable(m.Ctx, pool, publication, name); err != nil {
+		if err := queries.AlterPublicationDropTable(m.Ctx, db, publication, name); err != nil {
 			logger.Warn("Could not remove table %s from publication %s on node %s: %v", r.Qualified(), publication, nodeName, err)
 		} else {
 			logger.Info("Table %s removed from publication %s on node %s", r.Qualified(), publication, nodeName)
