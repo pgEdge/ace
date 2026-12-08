@@ -345,4 +345,15 @@ func TestApplyApplicationName(t *testing.T) {
 	if got := cfg.ConnConfig.RuntimeParams["application_name"]; got != "ace mtree update 1f2e3d4c" {
 		t.Fatalf("application_name = %q, want the name of the options", got)
 	}
+	if _, ok := cfg.ConnConfig.RuntimeParams["idle_session_timeout"]; ok {
+		t.Fatalf("idle_session_timeout must not be a startup parameter")
+	}
+	applyIdleSessionTimeout(cfg, ConnectionOptions{})
+	if cfg.AfterConnect != nil {
+		t.Fatalf("a pool without NoIdleSessionTimeout has a hook")
+	}
+	applyIdleSessionTimeout(cfg, ConnectionOptions{NoIdleSessionTimeout: true})
+	if cfg.AfterConnect == nil {
+		t.Fatalf("a pool with NoIdleSessionTimeout has no hook")
+	}
 }
