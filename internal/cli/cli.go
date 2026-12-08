@@ -786,6 +786,7 @@ func SetupCLI(version string) *cli.Command {
 					return ctx, nil
 				},
 			},
+			blockmapCommand(commonFlags),
 			{
 				Name:  "mtree",
 				Usage: "Merkle tree operations",

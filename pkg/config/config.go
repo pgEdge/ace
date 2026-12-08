@@ -25,6 +25,7 @@ type Config struct {
 	Postgres       PostgresConfig `yaml:"postgres"`
 	TableDiff      DiffConfig     `yaml:"table_diff"`
 	MTree          MTreeConfig    `yaml:"mtree"`
+	BlockMap       BlockMapConfig `yaml:"blockmap"`
 	Server         ServerConfig   `yaml:"server"`
 	// MaxConnections is the number of connections that one table-diff task
 	// opens to each node. A value set here is a strict limit for the whole
@@ -170,6 +171,47 @@ func checkConnectionCount(name string, n int) error {
 		return fmt.Errorf("%s must be between 0 and %d, got %d", name, MaxConnectionsPerNode, n)
 	}
 	return nil
+}
+
+// BlockMapConfig is the configuration of the blockmap commands. An empty
+// name means the default name.
+type BlockMapConfig struct {
+	// Schema holds every object of blockmap on a node. blockmap init creates
+	// it and marks it with a comment, and blockmap teardown drops it with
+	// CASCADE.
+	Schema          string `yaml:"schema"`
+	PublicationName string `yaml:"publication_name"`
+	SlotName        string `yaml:"slot_name"`
+}
+
+// Default names of the blockmap objects.
+const (
+	DefaultBlockMapSchema      = "pgedge_ace_blockmap"
+	DefaultBlockMapPublication = "ace_blockmap_pub"
+	DefaultBlockMapSlot        = "ace_blockmap_slot"
+)
+
+// SchemaName returns the schema of blockmap.
+func (c BlockMapConfig) SchemaName() string {
+	return nameOr(c.Schema, DefaultBlockMapSchema)
+}
+
+// Publication returns the publication of blockmap.
+func (c BlockMapConfig) Publication() string {
+	return nameOr(c.PublicationName, DefaultBlockMapPublication)
+}
+
+// Slot returns the replication slot of blockmap.
+func (c BlockMapConfig) Slot() string {
+	return nameOr(c.SlotName, DefaultBlockMapSlot)
+}
+
+// nameOr returns name without surrounding spaces, or def if it is empty.
+func nameOr(name, def string) string {
+	if n := strings.TrimSpace(name); n != "" {
+		return n
+	}
+	return def
 }
 
 type MTreeConfig struct {
@@ -329,6 +371,9 @@ func checkStoredNames(cur, next *Config) error {
 		{"mtree.schema", cur.MTree.Schema, next.MTree.Schema},
 		{"mtree.cdc.publication_name", cur.MTree.CDC.PublicationName, next.MTree.CDC.PublicationName},
 		{"mtree.cdc.slot_name", cur.MTree.CDC.SlotName, next.MTree.CDC.SlotName},
+		{"blockmap.schema", cur.BlockMap.SchemaName(), next.BlockMap.SchemaName()},
+		{"blockmap.publication_name", cur.BlockMap.Publication(), next.BlockMap.Publication()},
+		{"blockmap.slot_name", cur.BlockMap.Slot(), next.BlockMap.Slot()},
 	} {
 		if n.old != n.new {
 			return fmt.Errorf("%s cannot change while ACE runs (%q to %q); restart ACE to use the new name", n.key, n.old, n.new)

@@ -41,6 +41,10 @@ type ConnectionOptions struct {
 	// ApplicationName, if set, is the application_name of every connection
 	// of the pool, in place of the one in the settings file.
 	ApplicationName string
+	// NoIdleSessionTimeout turns off idle_session_timeout in every session
+	// of the pool, so that the server does not end a session that is idle
+	// for a long time.
+	NoIdleSessionTimeout bool
 }
 
 // keepOpenLifetime is the connection lifetime and idle time of a KeepOpen
@@ -197,6 +201,7 @@ func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts Con
 	applyConnectionOptions(config, opts)
 	applyPostgresPoolConfig(config)
 	applyApplicationName(config, opts)
+	applyIdleSessionTimeout(config, opts)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
@@ -215,6 +220,7 @@ func GetSizedClusterNodeConnection(node map[string]any, opts ConnectionOptions) 
 	applyConnectionOptions(config, opts)
 	applyPostgresPoolConfig(config)
 	applyApplicationName(config, opts)
+	applyIdleSessionTimeout(config, opts)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
@@ -333,7 +339,15 @@ func ReleaseConns(conns []*pgxpool.Conn) {
 	}
 }
 
+// GetReplModeConnection opens a replication connection to a node.
 func GetReplModeConnection(nodeInfo map[string]any) (*pgconn.PgConn, error) {
+	return GetReplModeConnectionContext(context.Background(), nodeInfo)
+}
+
+// GetReplModeConnectionContext opens a replication connection to a node.
+// Cancelling ctx stops the connection handshake. The connect timeout of the
+// node still applies.
+func GetReplModeConnectionContext(ctx context.Context, nodeInfo map[string]any) (*pgconn.PgConn, error) {
 	connStr := toConnectionString(nodeInfo, "")
 	cfg, err := pgconn.ParseConfig(connStr)
 	if err != nil {
@@ -345,7 +359,7 @@ func GetReplModeConnection(nodeInfo map[string]any) (*pgconn.PgConn, error) {
 	}
 	cfg.RuntimeParams["replication"] = "database"
 
-	conn, err := pgconn.ConnectConfig(context.Background(), cfg)
+	conn, err := pgconn.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -653,6 +667,29 @@ func applyApplicationName(cfg *pgxpool.Config, opts ConnectionOptions) {
 	}
 	cfg.ConnConfig.RuntimeParams = ensureRuntimeParams(cfg.ConnConfig.RuntimeParams)
 	cfg.ConnConfig.RuntimeParams["application_name"] = opts.ApplicationName
+}
+
+// applyIdleSessionTimeout turns off idle_session_timeout in every new
+// session of the pool if opts asks for it. It uses SET after the connection
+// is open and not a startup parameter, because a pooler such as PgBouncer
+// can refuse an unknown startup parameter. A session that cannot take the
+// setting is not used.
+func applyIdleSessionTimeout(cfg *pgxpool.Config, opts ConnectionOptions) {
+	if cfg == nil || !opts.NoIdleSessionTimeout {
+		return
+	}
+	prev := cfg.AfterConnect
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if prev != nil {
+			if err := prev(ctx, conn); err != nil {
+				return err
+			}
+		}
+		if _, err := conn.Exec(ctx, "SET idle_session_timeout = 0"); err != nil {
+			return fmt.Errorf("failed to turn off idle_session_timeout: %w", err)
+		}
+		return nil
+	}
 }
 
 func applyConnectionOptions(cfg *pgxpool.Config, opts ConnectionOptions) {
