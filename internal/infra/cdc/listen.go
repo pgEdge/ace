@@ -461,10 +461,14 @@ func isRetryableApplyErr(err error) bool {
 }
 
 // sendTreeBatch sends the tree transaction of stmts to the server in one
-// batch and reads its results.
+// batch and reads its results. The first statement after BEGIN takes the
+// lock of each tree of stmts in shared mode. It waits while a command that
+// writes the hashes of a tree holds its lock, and the next statements take
+// their snapshots after that command has committed.
 func sendTreeBatch(ctx context.Context, pool *pgxpool.Pool, stmts []treeStatement) error {
 	batch := &pgx.Batch{}
 	batch.Queue("BEGIN")
+	batch.Queue(queries.LockTreesSharedSQL(), queries.TreeLockClass, treesOf(stmts))
 	for _, st := range stmts {
 		// The statements have only the names of the trees, of their key
 		// types and of the cast types, quoted; the keys are parameters.
@@ -479,8 +483,24 @@ func sendTreeBatch(ctx context.Context, pool *pgxpool.Pool, stmts []treeStatemen
 	return err
 }
 
+// treesOf returns the tree tables of stmts, each once, in the order of
+// their first statement.
+func treesOf(stmts []treeStatement) []string {
+	var trees []string
+	seen := make(map[string]bool)
+	for _, st := range stmts {
+		if !seen[st.tree] {
+			seen[st.tree] = true
+			trees = append(trees, st.tree)
+		}
+	}
+	return trees
+}
+
 // treeStatement is one statement of the tree transaction of an item.
 type treeStatement struct {
+	// tree is the tree table that the statement changes.
+	tree string
 	sql  string
 	args []any
 	// mark is the table whose leaves the statement marks dirty, if any.
@@ -494,6 +514,9 @@ type treeStatement struct {
 func readTreeBatch(br pgx.BatchResults, stmts []treeStatement) error {
 	if _, err := br.Exec(); err != nil {
 		return fmt.Errorf("failed to begin transaction for processing changes: %w", err)
+	}
+	if _, err := br.Exec(); err != nil {
+		return fmt.Errorf("failed to lock the trees for processing changes: %w", err)
 	}
 	marked := make([]int64, len(stmts))
 	for i, st := range stmts {
@@ -599,6 +622,7 @@ func treeStatements(mtreeSchema string, item applyItem) ([]treeStatement, error)
 			return nil, err
 		}
 		stmts = append(stmts, treeStatement{
+			tree:    mtreeTable,
 			sql:     sql,
 			mark:    t,
 			failure: fmt.Sprintf("failed to mark all leaves dirty for %s.%s", t.schema, t.table),
@@ -634,6 +658,7 @@ func treeStatements(mtreeSchema string, item applyItem) ([]treeStatement, error)
 			return nil, err
 		}
 		stmts = append(stmts, treeStatement{
+			tree:    mtreeTable,
 			sql:     sql,
 			args:    args,
 			failure: fmt.Sprintf("failed to update mtree counters for %s", mtreeTable),
