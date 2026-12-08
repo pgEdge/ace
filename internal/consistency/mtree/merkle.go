@@ -2198,7 +2198,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			name := fmt.Sprint(nodeInfo["Name"])
 			if m.underListen(name) {
 				// mtree listen reads the slot of the node and keeps its
-				// trees; the diff compares the tree that it keeps.
+				// trees; the command works on the tree that it keeps.
 				skipped[i] = name
 				continue
 			}

@@ -112,9 +112,9 @@ type heldNode struct {
 	conn  *pgxpool.Conn
 	claim claim.Claim
 	// underListen is true if mtree listen holds the table of an
-	// mtree table-diff on the node. The diff then runs without the table:
-	// it does not read the changes of CDC on the node and compares the
-	// tree that listen keeps.
+	// mtree table-diff or an mtree update on the node. The command then
+	// runs without the table: it does not read the changes of CDC on the
+	// node, and works on the tree that listen keeps.
 	underListen bool
 }
 
@@ -321,9 +321,11 @@ func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string,
 	inWay := func(s claim.Session) bool {
 		return own.SameTable(s.Claim) || (s.Claim.All && hasTree)
 	}
-	// A diff goes on next to mtree listen.
+	// A diff or an update runs next to mtree listen. While it writes the
+	// hashes of the tree, it holds the lock of the tree, and listen keeps
+	// the changes of the table in a spool file.
 	onlyListen := func(others []claim.Session) bool {
-		if cmd != cmdDiff {
+		if cmd != cmdDiff && cmd != cmdUpdate {
 			return false
 		}
 		for _, s := range others {
@@ -353,12 +355,16 @@ func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string,
 		return n, &utils.TableBusyError{Node: name, Table: m.Schema + "." + m.Table, Holder: blocker.Holder()}
 	}
 	busy := &utils.TableBusyError{Node: name, Table: m.Schema + "." + m.Table, Holder: others[0].Holder()}
-	if m.NoCDC {
+	switch {
+	case cmd == cmdUpdate:
+		logger.Info("node %s: table %s is held by %s; mtree update does not read the changes of CDC on this node: "+
+			"mtree listen applies them", name, busy.Table, busy.Holder)
+	case m.NoCDC:
 		// The diff reads the changes of CDC on no node, so its result is
 		// as complete as without listen.
 		logger.Info("node %s: table %s is held by %s; mtree table-diff compares the tree that mtree listen keeps on this node",
 			name, busy.Table, busy.Holder)
-	} else {
+	default:
 		logger.Warn("node %s: table %s is held by %s; mtree table-diff compares the tree that mtree listen keeps "+
 			"on this node and does not read the changes of CDC there, so the result is incomplete",
 			name, busy.Table, busy.Holder)
