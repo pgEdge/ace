@@ -509,6 +509,26 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`mtree table-diff` next to `mtree listen` could lose a change or stop
+  on a deadlock.** The diff writes the tree before the comparison and
+  refreshes stale leaves after it, while `mtree listen` marks leaves
+  dirty. A mark that `mtree listen` committed while the diff hashed the
+  leaf was cleared, so the leaf kept a stale hash and later diffs missed
+  the change; and the two could stop with `deadlock detected`. Now a
+  command that writes the hashes of a tree locks the tree for the time of
+  its transaction. `mtree listen` does not wait for this lock: it keeps
+  the changes of that tree in a file in the new directory
+  `mtree.cdc.spool_dir`, applies the changes of the other tables as
+  usual, confirms their position to the server, and applies the kept
+  changes when the command ends. The file is synced before the position
+  is confirmed, and a mark of the tree in the ACE schema on the node
+  shows that the file exists. A command that finds the mark but not the
+  file marks all leaves of the tree dirty. `spool_dir` must be an
+  absolute path. A CDC drain of `mtree update` or `mtree table-diff`
+  applies such files first. The
+  new option `mtree.cdc.spool_max_mb` limits their size: when they
+  reach it, `mtree listen` waits for the command. A configuration reload
+  that changes `spool_dir` is refused as a whole.
 - **`mtree build --analyse` did not run `ANALYZE`.** The option of the
   CLI and the `analyse` field of the HTTP API had no effect, so the build
   took the row estimates from the statistics the table already had.

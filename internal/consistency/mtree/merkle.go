@@ -775,6 +775,9 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 		if err := queries.CreateCDCMetadataTable(m.Ctx, tx); err != nil {
 			return fmt.Errorf("create cdc metadata table: %w", err)
 		}
+		if err := queries.CreateSpoolMarkTable(m.Ctx, tx, m.aceSchema()); err != nil {
+			return err
+		}
 		if err := cdc.SetupPublication(m.Ctx, tx, publicationName); err != nil {
 			return fmt.Errorf("setup publication: %w", err)
 		}

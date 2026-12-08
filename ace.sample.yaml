@@ -102,6 +102,16 @@ mtree:
     # to -1 to disable.
     adaptive_drain_fraction: 0.01
     adaptive_drain_min_changes: 1000
+    # Directory where mtree listen keeps the changes of a tree while a
+    # command writes the hashes of that tree. It must be an absolute path.
+    # Empty means ace/spool in the configuration directory of the user,
+    # taken from the environment of each command ($XDG_CONFIG_HOME/ace/spool,
+    # or ~/.config/ace/spool, on Linux). Set an absolute path when
+    # mtree listen runs as a service.
+    spool_dir: ""
+    # Size limit (MB) of these files of one listener, checked before each
+    # batch, so the files can grow past it by one batch. 0 means no limit.
+    spool_max_mb: 0
   # Schema of ACE. mtree init creates it and marks it with a comment, and
   # refuses a schema without that comment. mtree teardown drops it with
   # CASCADE.
