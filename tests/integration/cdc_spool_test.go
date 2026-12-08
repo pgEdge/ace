@@ -429,3 +429,76 @@ func TestListenSpoolLimit(t *testing.T) {
 	}, 60*time.Second, 100*time.Millisecond, "every insert should be counted once")
 	require.Eventually(t, func() bool { return e.spoolFiles(t) == 0 }, 10*time.Second, 50*time.Millisecond)
 }
+
+// TestMtreeUpdateNextToListen checks that mtree update runs next to mtree
+// listen: it does not read the slot, and the changes that come while it
+// writes the tree go to the spool and are applied after it. A trigger on
+// the tree table makes the update wait for an advisory lock that the test
+// holds, so the update holds the tree until the test sees the spool file.
+func TestMtreeUpdateNextToListen(t *testing.T) {
+	ctx := context.Background()
+	e := newSpoolEnv(t, "customers_spool_update")
+	const gateKey int64 = 0x4143455f53504f4f
+
+	listen := newTestMerkleTreeTask(t, testSchema+"."+e.tableA, []string{serviceN1})
+	listen.Mode = "listen"
+	require.NoError(t, listen.Validate())
+	require.NoError(t, listen.HoldTables())
+	defer listen.ReleaseTables()
+	e.startListen(t)
+
+	slowFn := pgx.Identifier{testSchema, "cdc_spool_slow_update"}.Sanitize()
+	e.exec(t, fmt.Sprintf(`
+		CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF starts_with(current_setting('application_name'), 'ace mtree update') THEN
+				PERFORM pg_advisory_xact_lock_shared(%[3]d);
+			END IF;
+			RETURN NULL;
+		END$$;
+		CREATE TRIGGER cdc_spool_slow_update AFTER UPDATE ON %[2]s
+			FOR EACH STATEMENT EXECUTE FUNCTION %[1]s();`, slowFn, e.treeA, gateKey))
+	t.Cleanup(func() {
+		if _, err := pgCluster.Node1Pool.Exec(context.Background(), "DROP FUNCTION IF EXISTS "+slowFn+"() CASCADE"); err != nil { // nosemgrep
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	// The gate connection holds the lock that the trigger waits for, and
+	// closing it lets the update continue.
+	pooled, err := pgCluster.Node1Pool.Acquire(ctx)
+	require.NoError(t, err)
+	gate := pooled.Hijack()
+	t.Cleanup(func() { _ = gate.Close(context.Background()) })
+	_, err = gate.Exec(ctx, "SELECT pg_advisory_lock($1)", gateKey)
+	require.NoError(t, err)
+	// A dirty leaf, so that the update writes the tree.
+	e.exec(t, "UPDATE "+e.treeA+" SET dirty = true WHERE node_level = 0 AND node_position = 0")
+
+	update := newTestMerkleTreeTask(t, testSchema+"."+e.tableA, []string{serviceN1})
+	update.Mode = "update"
+	require.NoError(t, update.RunChecks(false))
+	done := startWorker(t, func(ctx context.Context) error {
+		update.Ctx = ctx
+		return update.UpdateMtree(true)
+	})
+	waitTreeLockHeldExclusive(t, e.treeA)
+
+	e.exec(t, "DELETE FROM "+e.safeA+" WHERE index = 100")
+	require.Eventually(t, func() bool { return e.spooled(t, e.treeA) }, 10*time.Second, 50*time.Millisecond,
+		"the change should go to the spool while the update holds the tree")
+	require.NoError(t, gate.Close(ctx))
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(60 * time.Second):
+		t.Fatal("the update did not end")
+	}
+	assert.Equal(t, []string{serviceN1}, update.CDCSkippedNodes, "the update should not read the slot that listen holds")
+	require.Eventually(t, func() bool {
+		return leafCounterSum(t, ctx, e.treeA, "deletes_since_tree_update") == 1
+	}, 10*time.Second, 50*time.Millisecond, "the spool should be applied after the update")
+	assert.Equal(t, leavesOfKeys(t, ctx, e.treeA, []int{100}), dirtyLeaves(t, ctx, e.treeA))
+	require.Eventually(t, func() bool { return e.spoolFiles(t) == 0 }, 10*time.Second, 50*time.Millisecond,
+		"the applied spool file should be removed")
+}

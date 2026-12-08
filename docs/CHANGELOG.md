@@ -209,11 +209,12 @@ All notable changes to ACE will be captured in this document. This project follo
   the repair with an error.
 
 - **`mtree listen` holds the tables that CDC tracks.** While it runs,
-  `mtree update`, `mtree build` and `mtree teardown-table` of such a table
-  stop with exit code `4` (see "One command at a time on a table" in
-  Added). Before, `mtree update` ran next to `mtree listen`. Stop
-  `mtree listen` before you run them. `mtree table-diff` still runs next
-  to `mtree listen` and compares the trees that it keeps.
+  `mtree build` and `mtree teardown-table` of such a table stop with exit
+  code `4` (see "One command at a time on a table" in Added). Stop
+  `mtree listen` before you run them. `mtree update` and
+  `mtree table-diff` still run next to `mtree listen` and work on the
+  trees that it keeps, without their own CDC drain on the nodes where it
+  runs.
 - **`mtree init` refuses a node where it already ran.** Before, it
   dropped and created again the publication and the replication slot of
   such a node and wrote an empty list of tracked tables, so every tree
@@ -290,20 +291,21 @@ All notable changes to ACE will be captured in this document. This project follo
   `mtree update`, `mtree table-diff` and `mtree teardown-table` take the
   table of the command, and `mtree listen` takes every table that CDC
   tracks. A second mtree command on a table that another one holds, from
-  any host, does nothing and stops at once. The one exception is
-  `mtree table-diff` of a table that `mtree listen` holds: it compares
-  the tree that `mtree listen` keeps ("One command at a time on a table"
-  in the mtree documentation says when its result is incomplete). The
-  error names the node, the table and the holder (command, backend PID,
-  and client address and start time when the role of ACE may see them)
-  and says how to stop a holder that hangs. The exit code is `4`, the
-  HTTP API answers `409 Conflict` with `"error": "table_busy"` before it
-  starts a task, and Go callers can check `ErrTableBusy` with
-  `errors.Is`. A command shows the table that it takes in the
-  `application_name` of a connection that it keeps for its whole run,
-  `ace mtree <command> <claim> <tag>`, and looks in `pg_stat_activity`
-  for another command that claims the same table. The claim ends with the
-  session, so a command of a process that died holds nothing. The CDC
+  any host, does nothing and stops at once. The exceptions are
+  `mtree update` and `mtree table-diff` of a table that `mtree listen`
+  holds: they work on the tree that `mtree listen` keeps ("One command at
+  a time on a table" in the mtree documentation says when the result of
+  the diff is incomplete). The error names the node, the table and the
+  holder (command, backend PID, and client address and start time when
+  the role of ACE may see them) and says how to stop a holder that hangs.
+  The exit code is `4`, the HTTP API answers `409 Conflict` with
+  `"error": "table_busy"` before it starts a task, and Go callers can
+  check `ErrTableBusy` with `errors.Is`. A command shows the table that
+  it takes in the `application_name` of a connection that it keeps for
+  its whole run, `ace mtree <command> <claim> <tag>`, and looks in
+  `pg_stat_activity` for another command that claims the same table.
+  The claim ends with the session, so a command of a process that died
+  holds nothing. The CDC
   drain of `mtree update` and `mtree table-diff` takes all tracked tables
   of a node for its time and is skipped on a node where another command
   holds a table. `mtree teardown` stops while any other mtree command
