@@ -725,6 +725,32 @@ func TestStreamApplyErrorStopsStream(t *testing.T) {
 	}
 }
 
+// A failure of the idle work while there is no connection and no item in the
+// queue stops a continuous stream that keeps failing to connect.
+func TestStreamIdleErrorStopsReconnect(t *testing.T) {
+	h := newHarness(true, 0, time.Hour)
+	idleErr := errors.New("idle failed")
+	h.s.idle = func() error { return idleErr }
+
+	r := wait(t, h.start(context.Background(), 0x10))
+	require.ErrorIs(t, r.err, idleErr)
+	assert.Empty(t, h.appliedItems())
+}
+
+// A failure of the idle work stops a connect that waits.
+func TestStreamIdleErrorStopsConnect(t *testing.T) {
+	h := newHarness(true, 0, time.Hour)
+	idleErr := errors.New("idle failed")
+	h.s.idle = func() error { return idleErr }
+	h.s.connect = func(ctx context.Context, _ pglogrepl.LSN) (replConn, time.Duration, error) {
+		<-ctx.Done()
+		return nil, 0, ctx.Err()
+	}
+
+	r := wait(t, h.start(context.Background(), 0x10))
+	require.ErrorIs(t, r.err, idleErr)
+}
+
 func TestParseGUCDuration(t *testing.T) {
 	for text, want := range map[string]time.Duration{
 		"0":      0,

@@ -236,6 +236,15 @@ type MTreeConfig struct {
 		// fraction disables escalation entirely.
 		AdaptiveDrainFraction   float64 `yaml:"adaptive_drain_fraction"`
 		AdaptiveDrainMinChanges int     `yaml:"adaptive_drain_min_changes"`
+		// SpoolDir is the directory on the ACE host where mtree listen
+		// keeps the changes of a tree whose lock a command holds, until it
+		// can apply them. It must be an absolute path. Empty means the
+		// ace/spool directory in the configuration directory of the user.
+		SpoolDir string `yaml:"spool_dir"`
+		// SpoolMaxMB is the size limit of these files of one listener, in
+		// MB. It is checked before each batch of changes, so the files can
+		// grow past it by one batch. 0 or a negative value means no limit.
+		SpoolMaxMB int `yaml:"spool_max_mb"`
 	} `yaml:"cdc"`
 	Schema string `yaml:"schema"`
 	// MaxConnections caps the connection pool per node for mtree build,
@@ -343,7 +352,8 @@ func Init(path string) error {
 
 // Reload re-reads the configuration file and returns the parsed result
 // without replacing the active config. A new config that renames the
-// schema, the publication or the replication slot of ACE is an error.
+// schema, the publication or the replication slot of ACE, or that changes
+// the spool directory, is an error.
 func Reload() (*Config, error) {
 	cfgMu.RLock()
 	path := CfgPath
@@ -359,10 +369,12 @@ func Reload() (*Config, error) {
 }
 
 // checkStoredNames returns an error if next names another schema,
-// publication or replication slot of ACE than cur. These objects stay in
-// the database under the old names, and a task that runs during a reload
+// publication, replication slot or spool directory of ACE than cur. These
+// objects stay under the old names, and a task that runs during a reload
 // must not use one name for some statements and another name for the
-// rest. ACE uses new names only after a restart.
+// rest. The spool files keep changes that the slot does not send again,
+// so a drain in another directory would not find them and would compute
+// all hashes of their trees again. ACE uses new names only after a restart.
 func checkStoredNames(cur, next *Config) error {
 	if cur == nil || next == nil {
 		return nil
@@ -374,6 +386,7 @@ func checkStoredNames(cur, next *Config) error {
 		{"blockmap.schema", cur.BlockMap.SchemaName(), next.BlockMap.SchemaName()},
 		{"blockmap.publication_name", cur.BlockMap.Publication(), next.BlockMap.Publication()},
 		{"blockmap.slot_name", cur.BlockMap.Slot(), next.BlockMap.Slot()},
+		{"mtree.cdc.spool_dir", cur.MTree.CDC.SpoolDir, next.MTree.CDC.SpoolDir},
 	} {
 		if n.old != n.new {
 			return fmt.Errorf("%s cannot change while ACE runs (%q to %q); restart ACE to use the new name", n.key, n.old, n.new)

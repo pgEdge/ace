@@ -2473,6 +2473,26 @@ func GetActiveSlotPID(ctx context.Context, db DBQuerier, slotName string) (*int3
 	return pid, nil
 }
 
+// GetSystemIdentifier returns the system identifier of the server of db.
+// The value is the unsigned number that pg_controldata shows.
+func GetSystemIdentifier(ctx context.Context, db DBQuerier) (uint64, error) {
+	var id int64
+	if err := db.QueryRow(ctx, `SELECT system_identifier FROM pg_control_system()`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("failed to read the system identifier of the server: %w", err)
+	}
+	return uint64(id), nil
+}
+
+// ReplicationSlotExists reports whether the server of db has the
+// replication slot slotName in the current database.
+func ReplicationSlotExists(ctx context.Context, db DBQuerier, slotName string) (bool, error) {
+	var exists bool
+	if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = $1 AND database = current_database())`, slotName).Scan(&exists); err != nil {
+		return false, fmt.Errorf("failed to look up the replication slot %s: %w", slotName, err)
+	}
+	return exists, nil
+}
+
 func DropReplicationSlot(ctx context.Context, db DBQuerier, slotName string) error {
 	pid, err := GetActiveSlotPID(ctx, db, slotName)
 	if err != nil {
