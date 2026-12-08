@@ -25,11 +25,13 @@ mtree:
     slot_name: "ace_mtree_slot"
     publication_name: "ace_mtree_pub"
     cdc_processing_timeout: 30
+    spool_dir: "/var/lib/ace/spool"
 `
 
 // TestReloadKeepsStoredNames checks that a reload keeps the names of the
-// schema, the publication and the slot of ACE: a task that runs during the
-// reload uses one name for all its statements. Other settings can change.
+// schema, the publication, the slot and the spool directory of ACE: a task
+// that runs during the reload uses one name for all its statements. Other
+// settings can change.
 func TestReloadKeepsStoredNames(t *testing.T) {
 	oldCfg, oldPath := Get(), CfgPath
 	t.Cleanup(func() {
@@ -64,6 +66,7 @@ func TestReloadKeepsStoredNames(t *testing.T) {
 		{"mtree.schema", `schema: "pgedge_ace"`, `schema: "other"`},
 		{"mtree.cdc.publication_name", `publication_name: "ace_mtree_pub"`, `publication_name: "other_pub"`},
 		{"mtree.cdc.slot_name", `slot_name: "ace_mtree_slot"`, `slot_name: "other_slot"`},
+		{"mtree.cdc.spool_dir", `spool_dir: "/var/lib/ace/spool"`, `spool_dir: "/srv/ace/spool"`},
 	} {
 		write(strings.Replace(reloadBase, tc.from, tc.to, 1))
 		if _, err := Reload(); err == nil || !strings.Contains(err.Error(), tc.key) {

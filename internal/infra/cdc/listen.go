@@ -15,6 +15,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -208,11 +211,6 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 			logger.Error("failed to get drain target LSN: %v", err)
 			return fmt.Errorf("failed to get drain target LSN: %w", err)
 		}
-
-		if drainTargetLSN == startLSN {
-			logger.Info("CDC already up-to-date at LSN %s; exiting", startLSN)
-			return nil
-		}
 	}
 
 	// A bounded drain must reach the call-time snapshot (drainTargetLSN)
@@ -301,6 +299,98 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 		}
 	}
 
+	// A continuous stream keeps the changes of a tree whose lock a command
+	// holds in the spool of the slot of the node. A bounded drain only
+	// applies what a listener left there, so that the tree that its command
+	// writes has these changes. Both apply the spool before the first change
+	// of the stream.
+	nodeName, _ := nodeInfo["Name"].(string)
+	if nodeName == "" {
+		return fmt.Errorf("the node of slot %s has no name", slotName)
+	}
+	// The spool holds changes that the slot has confirmed, so it has a use
+	// only while the slot exists. A node without the slot has lost the
+	// order of its changes, or it is another server with the same system
+	// identifier, such as a physical copy, and the files are of the
+	// original. So without the slot the spool is not read, and its files
+	// stay in place.
+	slotExists, err := queries.ReplicationSlotExists(ctx, pool, slotName)
+	if err != nil {
+		return err
+	}
+	if !slotExists {
+		return fmt.Errorf("the replication slot %s does not exist on node %s; its spool directory is not read", slotName, nodeName)
+	}
+	system, err := queries.GetSystemIdentifier(ctx, pool)
+	if err != nil {
+		return err
+	}
+	source := spoolSource{slot: slotName, node: nodeName, system: system}
+	sp, err := openSlotSpool(cfg.SpoolDir, cfg.SpoolMaxMB, flushBatchSize, source, mtreeSchema, continuous)
+	if err != nil {
+		// Another process works with the spool of the slot: for a
+		// bounded drain this is the same as a busy slot.
+		if !continuous && errors.Is(err, errSpoolBusy) {
+			return fmt.Errorf("%w: %v", ErrSlotBusy, err)
+		}
+		return err
+	}
+	defer sp.close()
+	// The marks on the server show the spool files that a listener of the
+	// slot wrote. A mark whose file is not in this spool gets all leaves of
+	// its tree marked dirty, also when this drain has no spool directory at
+	// all.
+	hasMarks, err := queries.SpoolMarkTableExists(ctx, pool, mtreeSchema)
+	if err != nil {
+		return err
+	}
+	if !hasMarks {
+		return fmt.Errorf("the schema %s on node %s has no table of spool marks: an earlier version of ACE made it; mtree teardown removes all trees and their list, so first note the tables of the trees, then run mtree teardown and mtree init and build each tree again", mtreeSchema, nodeName)
+	}
+	marks, err := queries.GetSpoolMarks(ctx, pool, mtreeSchema, slotName)
+	if err != nil {
+		return err
+	}
+	if len(marks) > 0 && sp == nil {
+		sp = newSpool("", source, mtreeSchema, 0)
+	}
+	if sp != nil {
+		if err := sp.adoptMarks(marks); err != nil {
+			return err
+		}
+	}
+	// A bounded drain waits for the lock of each tree, because the command
+	// of the drain must see these changes, and it does not stop before the
+	// replay ends. A listener does not wait: a file of a locked tree stays
+	// for a later replay, and the files that are left when ctx is cancelled
+	// stay too.
+	stop := processingCtx
+	if continuous {
+		stop = ctx
+	}
+	if sp != nil && sp.pending() {
+		if err := sp.replay(processingCtx, stop, pool, !continuous); err != nil {
+			return err
+		}
+	}
+	// A listener that is stopped does not start the stream.
+	if err := stop.Err(); err != nil {
+		return err
+	}
+	// A drain with no new WAL ends only after the replay: the changes that
+	// a listener left in the spool must reach the tree also when the slot
+	// has nothing new to send.
+	if !continuous && drainTargetLSN == startLSN {
+		logger.Info("CDC already up-to-date at LSN %s; exiting", startLSN)
+		return nil
+	}
+	// Only a listener adds to the spool. The apply of a bounded drain waits
+	// for the lock of a tree.
+	var applySpool *spool
+	if continuous {
+		applySpool = sp
+	}
+
 	s := &stream{
 		continuous: continuous,
 		target:     drainTargetLSN,
@@ -314,10 +404,20 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 			return loadTableKey(processingCtx, pool, rel)
 		},
 		// processingCtx so that an apply in progress is not cancelled with
-		// ctx: the drain waits for it to finish.
+		// ctx: the drain waits for it to finish. Only the wait of a
+		// listener for the lock of a tree stops with ctx, so that a
+		// command that holds the lock does not delay the stop.
 		apply: func(item applyItem) error {
-			return applyItemToTrees(processingCtx, pool, mtreeSchema, item)
+			return applyItemToTrees(processingCtx, ctx, pool, mtreeSchema, item, applySpool)
 		},
+	}
+	if applySpool != nil {
+		s.idle = func() error {
+			if !applySpool.pending() {
+				return nil
+			}
+			return applySpool.replay(processingCtx, ctx, pool, false)
+		}
 	}
 	if !continuous {
 		s.checkpoint = func(pos pglogrepl.LSN) error {
@@ -400,54 +500,158 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 	return nil
 }
 
+// openSlotSpool opens the spool of source in dir, or in the default
+// directory when dir is empty. For a continuous stream it creates the
+// directory, and a directory that cannot be used is an error. A bounded
+// drain does not create it: with no directory there is no file to apply,
+// and the result is nil. A replay of the spool puts at most batchSize
+// changes in one statement.
+//
+// A relative dir is an error. It depends on the working directory of the
+// process, so a listener and a drain with the same config could use two
+// directories, and the drain would not see the changes that the listener
+// confirmed to the server. A maxMB whose size in bytes does not fit in an
+// int64 is an error too.
+func openSlotSpool(dir string, maxMB, batchSize int, source spoolSource, mtreeSchema string, continuous bool) (*spool, error) {
+	if int64(maxMB) > math.MaxInt64>>20 {
+		return nil, fmt.Errorf("mtree.cdc.spool_max_mb is too large: %d", maxMB)
+	}
+	if dir != "" && !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("mtree.cdc.spool_dir must be an absolute path, not %q", dir)
+	}
+	if dir == "" {
+		var err error
+		dir, err = defaultSpoolDir()
+		if err != nil {
+			if continuous {
+				return nil, fmt.Errorf("%w; set mtree.cdc.spool_dir in the config", err)
+			}
+			logger.Debug("no spool of CDC to apply: %v", err)
+			return nil, nil
+		}
+	}
+	if !continuous {
+		if _, err := os.Stat(spoolDirOf(dir, source)); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	maxBytes := int64(0)
+	if maxMB > 0 {
+		maxBytes = int64(maxMB) << 20
+	}
+	sp, err := openSpool(dir, source, mtreeSchema, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	sp.batchSize = batchSize
+	return sp, nil
+}
+
 // applyItemToTrees does the work of one item of the stream on the Merkle
 // trees in one tree transaction: it marks all leaves of each table of
-// item.markAll dirty and applies item.changes. The statements of the
-// transaction go to the server in one batch, with its BEGIN and COMMIT, so
-// an item costs one round trip and one commit, whatever the number of its
-// transactions and tables.
+// item.markAll dirty and applies item.changes.
 //
-// The item is applied completely or not at all. When a statement fails, the
-// server skips the rest of the batch and the transaction stays open in the
-// failed state; the pool closes such a connection when it gets it back, so
-// the failed transaction is rolled back. So the trees are as before a failed
-// attempt, and the item can be applied again. A deadlock or a serialization
+// The transaction first takes the lock of each tree of the item in shared
+// mode. A command that writes the hashes of a tree holds its lock in
+// exclusive mode. Without sp, the transaction waits for such a command. With
+// sp, it does not wait: it applies the work of the trees whose lock it took,
+// and after its commit it appends the work of the other trees to sp. A
+// later item or an idle replay of sp applies it when the lock is free. When
+// sp is full, the transaction waits as without sp, but a cancel of stop ends
+// this wait: the item is then not applied, and the error stops the stream,
+// so the item comes again in the next stream. A cancel of stop after the
+// transaction has taken the locks does not stop it.
+//
+// The tree transaction is applied completely or not at all. When a
+// statement fails, the server skips the rest of the batch and the
+// transaction stays open in the failed state; the pool closes such a
+// connection when it gets it back, so the failed transaction is rolled
+// back. So the trees are as before a failed attempt, the spool has nothing
+// of it, and the item can be applied again. A deadlock or a serialization
 // failure, which another transaction on the tree tables can cause, is tried
 // again a few times.
-func applyItemToTrees(ctx context.Context, pool *pgxpool.Pool, mtreeSchema string, item applyItem) error {
+//
+// The write to sp comes after the commit, so when it fails the trees whose
+// lock was taken already have the work of the item. The error stops the
+// stream, the position of the item is not saved, and the next start applies
+// the item again: its inserts and deletes are added to the counters of these
+// trees once more. The leaves are dirty, and their hashes are computed again
+// from the table, so no change is lost.
+func applyItemToTrees(ctx, stop context.Context, pool *pgxpool.Pool, mtreeSchema string, item applyItem, sp *spool) error {
 	if len(item.markAll) == 0 && len(item.changes) == 0 {
 		return nil
 	}
-	stmts, err := treeStatements(mtreeSchema, item)
+	works, err := treeWorks(mtreeSchema, item)
 	if err != nil {
 		return err
 	}
-	for attempt := 1; ; attempt++ {
-		err = sendTreeBatch(ctx, pool, stmts)
-		if err == nil || attempt == maxApplyAttempts || !isRetryableApplyErr(err) {
-			break
-		}
-		logger.Warn("applying CDC changes failed, trying again (attempt %d of %d): %v", attempt+1, maxApplyAttempts, err)
-		select {
-		case <-ctx.Done():
+	if sp != nil && sp.pending() {
+		if err := sp.replay(ctx, stop, pool, false); err != nil {
 			return err
-		case <-time.After(time.Duration(attempt) * applyRetryDelay):
 		}
 	}
+	wait := sp == nil || sp.full()
+	var locked []bool
+	var oids []uint32
+	err = retryApply(ctx, "applying CDC changes", func() error {
+		var err error
+		switch {
+		case sp == nil:
+			err = sendTreeBatch(ctx, pool, works)
+		case wait:
+			err = sendTreeBatchWait(stop, ctx, pool, works)
+		default:
+			locked, oids, err = sendTreeBatchTry(ctx, pool, works, sp)
+		}
+		return err
+	})
 	if err != nil {
 		return err
+	}
+	if !wait {
+		var skipped []spoolTree
+		for i, w := range works {
+			if !locked[i] {
+				skipped = append(skipped, spoolTree{ref: w.ref, oid: oids[i], markAll: w.markAll, changes: w.changes})
+				logger.Debug("the tree of %s.%s is locked; spooling %d changes", w.ref.schema, w.ref.table, len(w.changes))
+			}
+		}
+		if len(skipped) > 0 {
+			if err := sp.add(skipped); err != nil {
+				return err
+			}
+		}
 	}
 	logger.Debug("Applied %d changes of %d transactions up to XID %d", len(item.changes), item.txns, item.xid)
 	return nil
 }
 
-// maxApplyAttempts is the number of attempts to apply one item, and
+// maxApplyAttempts is the number of attempts of one tree transaction, and
 // applyRetryDelay the wait before the second attempt; each next wait is
 // longer by the same time.
 const (
 	maxApplyAttempts = 3
 	applyRetryDelay  = 100 * time.Millisecond
 )
+
+// retryApply runs apply, one tree transaction, until it succeeds, returns
+// an error that is not a deadlock or a serialization failure, or has run
+// maxApplyAttempts times. It returns the last error. what names the work
+// in the warning before each new attempt.
+func retryApply(ctx context.Context, what string, apply func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := apply()
+		if err == nil || attempt == maxApplyAttempts || !isRetryableApplyErr(err) {
+			return err
+		}
+		logger.Warn("%s failed, trying again (attempt %d of %d): %v", what, attempt+1, maxApplyAttempts, err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(attempt) * applyRetryDelay):
+		}
+	}
+}
 
 // isRetryableApplyErr reports whether err is a deadlock or a serialization
 // failure. The server rolls back the transaction of such an error, and the
@@ -460,47 +664,198 @@ func isRetryableApplyErr(err error) bool {
 	return pgErr.Code == "40P01" || pgErr.Code == "40001"
 }
 
-// sendTreeBatch sends the tree transaction of stmts to the server in one
+// beginTreeTx is the statement that begins a tree transaction. The isolation
+// level is set here and not taken from the server or the role: under
+// REPEATABLE READ or SERIALIZABLE the statements after the lock of the
+// trees keep the snapshot of the lock statement and miss the hashes and the
+// leaves that a command committed while the lock waited.
+const beginTreeTx = "BEGIN ISOLATION LEVEL READ COMMITTED"
+
+// sendTreeBatch sends the tree transaction of works to the server in one
 // batch and reads its results. The first statement after BEGIN takes the
-// lock of each tree of stmts in shared mode. It waits while a command that
+// lock of each tree of works in shared mode. It waits while a command that
 // writes the hashes of a tree holds its lock, and the next statements take
 // their snapshots after that command has committed.
-func sendTreeBatch(ctx context.Context, pool *pgxpool.Pool, stmts []treeStatement) error {
+func sendTreeBatch(ctx context.Context, pool *pgxpool.Pool, works []*treeWork) error {
+	stmts := statementsOf(works, nil)
 	batch := &pgx.Batch{}
-	batch.Queue("BEGIN")
-	batch.Queue(queries.LockTreesSharedSQL(), queries.TreeLockClass, treesOf(stmts))
-	for _, st := range stmts {
-		// The statements have only the names of the trees, of their key
-		// types and of the cast types, quoted; the keys are parameters.
-		batch.Queue(st.sql, st.args...) // nosemgrep
-	}
+	batch.Queue(beginTreeTx)
+	batch.Queue(queries.LockTreesSharedSQL(), queries.TreeLockClass, treesOf(works))
+	queueStatements(batch, stmts)
 	batch.Queue("COMMIT")
 	br := pool.SendBatch(ctx, batch)
-	err := readTreeBatch(br, stmts)
+	err := func() error {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("failed to begin transaction for processing changes: %w", err)
+		}
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("failed to lock the trees for processing changes: %w", err)
+		}
+		return readTreeBatch(br, stmts)
+	}()
 	if cerr := br.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("failed to apply CDC changes: %w", cerr)
 	}
 	return err
 }
 
-// treesOf returns the tree tables of stmts, each once, in the order of
-// their first statement.
-func treesOf(stmts []treeStatement) []string {
-	var trees []string
-	seen := make(map[string]bool)
-	for _, st := range stmts {
-		if !seen[st.tree] {
-			seen[st.tree] = true
-			trees = append(trees, st.tree)
+// sendTreeBatchWait sends the tree transaction of works to the server in two
+// batches. The first begins the transaction and takes the lock of each tree
+// of works in shared mode. It waits while a command that writes the hashes
+// of a tree holds its lock, and a cancel of lockCtx ends this wait: the
+// connection is then closed, so the transaction is rolled back with no work
+// done. The second batch applies the work and commits with ctx, so a cancel
+// of lockCtx does not stop it.
+func sendTreeBatchWait(lockCtx, ctx context.Context, pool *pgxpool.Pool, works []*treeWork) error {
+	conn, err := pool.Acquire(lockCtx)
+	if err != nil {
+		return fmt.Errorf("failed to get a connection for processing changes: %w", err)
+	}
+	// A connection in a failed or an open transaction is closed, not given
+	// back to the pool.
+	defer conn.Release()
+
+	head := &pgx.Batch{}
+	head.Queue(beginTreeTx)
+	head.Queue(queries.LockTreesSharedSQL(), queries.TreeLockClass, treesOf(works))
+	br := conn.SendBatch(lockCtx, head)
+	err = func() error {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("failed to begin transaction for processing changes: %w", err)
 		}
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("failed to lock the trees for processing changes: %w", err)
+		}
+		return nil
+	}()
+	if cerr := br.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("failed to lock the trees for processing changes: %w", cerr)
+	}
+	if err != nil {
+		return err
+	}
+
+	stmts := statementsOf(works, nil)
+	batch := &pgx.Batch{}
+	queueStatements(batch, stmts)
+	batch.Queue("COMMIT")
+	br = conn.SendBatch(ctx, batch)
+	err = readTreeBatch(br, stmts)
+	if cerr := br.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("failed to apply CDC changes: %w", cerr)
+	}
+	return err
+}
+
+// sendTreeBatchTry sends the tree transaction of works to the server in two
+// batches. The first begins the transaction and tries to take the lock of
+// each tree of works in shared mode, without a wait. The second applies the
+// work of the trees whose lock it took, writes the spool marks of the other
+// trees and commits. So a mark is on the server before the changes of its
+// tree go to the spool file and before their position is confirmed. It
+// returns, in the order of works, whether it took the lock of each tree,
+// and the OID of each tree table.
+func sendTreeBatchTry(ctx context.Context, pool *pgxpool.Pool, works []*treeWork, sp *spool) ([]bool, []uint32, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get a connection for processing changes: %w", err)
+	}
+	// A connection in a failed or an open transaction is closed, not given
+	// back to the pool.
+	defer conn.Release()
+
+	head := &pgx.Batch{}
+	head.Queue(beginTreeTx)
+	head.Queue(queries.TryLockTreesSharedSQL(), queries.TreeLockClass, treesOf(works))
+	br := conn.SendBatch(ctx, head)
+	locked, oids, err := func() ([]bool, []uint32, error) {
+		if _, err := br.Exec(); err != nil {
+			return nil, nil, fmt.Errorf("failed to begin transaction for processing changes: %w", err)
+		}
+		rows, err := br.Query()
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to try the locks of the trees: %w", err)
+		}
+		return queries.ReadTreeLocks(rows, len(works))
+	}()
+	if cerr := br.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("failed to try the locks of the trees: %w", cerr)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	stmts := statementsOf(works, locked)
+	batch := &pgx.Batch{}
+	marks, markOIDs, markGens, err := sp.marksOf(works, locked, oids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(marks) > 0 {
+		batch.Queue(queries.AddSpoolMarksSQL(sp.mtreeSchema), sp.source.slot, marks, markOIDs, markGens, sp.dir, sp.host)
+	}
+	queueStatements(batch, stmts)
+	batch.Queue("COMMIT")
+	br = conn.SendBatch(ctx, batch)
+	err = func() error {
+		if len(marks) > 0 {
+			if _, err := br.Exec(); err != nil {
+				return fmt.Errorf("failed to add the spool marks: %w", err)
+			}
+		}
+		return readTreeBatch(br, stmts)
+	}()
+	if cerr := br.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("failed to apply CDC changes: %w", cerr)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return locked, oids, nil
+}
+
+// treesOf returns the tree table of each of works, in order.
+func treesOf(works []*treeWork) []string {
+	trees := make([]string, len(works))
+	for i, w := range works {
+		trees[i] = w.tree
 	}
 	return trees
 }
 
+// statementsOf returns the statements of works, in order. With a non-nil
+// locked, only the statements of the works whose element of locked is true.
+func statementsOf(works []*treeWork, locked []bool) []treeStatement {
+	var stmts []treeStatement
+	for i, w := range works {
+		if locked == nil || locked[i] {
+			stmts = append(stmts, w.stmts...)
+		}
+	}
+	return stmts
+}
+
+// queueStatements adds stmts to batch.
+func queueStatements(batch *pgx.Batch, stmts []treeStatement) {
+	for _, st := range stmts {
+		// The statements have only the names of the trees, of their key
+		// types and of the cast types, quoted; the keys are parameters.
+		batch.Queue(st.sql, st.args...) // nosemgrep
+	}
+}
+
+// treeWork is the work of an item on one tree: its statements, and the same
+// work in the form of the spool.
+type treeWork struct {
+	ref     tableRef
+	tree    string
+	stmts   []treeStatement
+	markAll bool
+	changes []queries.MtreeKeyChange
+}
+
 // treeStatement is one statement of the tree transaction of an item.
 type treeStatement struct {
-	// tree is the tree table that the statement changes.
-	tree string
 	sql  string
 	args []any
 	// mark is the table whose leaves the statement marks dirty, if any.
@@ -509,15 +864,9 @@ type treeStatement struct {
 	failure string
 }
 
-// readTreeBatch reads the results of the tree transaction of stmts in
+// readTreeBatch reads the results of stmts and of the COMMIT after them, in
 // order, and returns the first error.
 func readTreeBatch(br pgx.BatchResults, stmts []treeStatement) error {
-	if _, err := br.Exec(); err != nil {
-		return fmt.Errorf("failed to begin transaction for processing changes: %w", err)
-	}
-	if _, err := br.Exec(); err != nil {
-		return fmt.Errorf("failed to lock the trees for processing changes: %w", err)
-	}
 	marked := make([]int64, len(stmts))
 	for i, st := range stmts {
 		tag, err := br.Exec()
@@ -605,24 +954,36 @@ var mtreeOps = map[string]string{
 	"DELETE": queries.MtreeOpDelete,
 }
 
-// treeStatements returns the statements of the tree transaction of item:
-// one mark of all leaves for each table of item.markAll, and one update of
-// the counters for each table and primary key of item.changes, with all
-// keys of the item for it. The counter update adds the changes of each
-// leaf together, so many changes of one leaf in one statement count as
-// many.
-func treeStatements(mtreeSchema string, item applyItem) ([]treeStatement, error) {
-	var stmts []treeStatement
+// treeWorks returns the work of item on each of its trees, in the order of
+// the first work on each tree: one mark of all leaves for each table of
+// item.markAll, and one update of the counters for each table and primary
+// key of item.changes, with all keys of the item for it. The counter update
+// adds the changes of each leaf together, so many changes of one leaf in one
+// statement count as many.
+func treeWorks(mtreeSchema string, item applyItem) ([]*treeWork, error) {
+	var works []*treeWork
+	byTree := make(map[string]*treeWork)
+	workOf := func(ref tableRef) *treeWork {
+		// Sanitized: the mtree table is created quoted/case-preserved.
+		tree := pgx.Identifier{mtreeSchema, fmt.Sprintf("ace_mtree_%s_%s", ref.schema, ref.table)}.Sanitize()
+		w := byTree[tree]
+		if w == nil {
+			w = &treeWork{ref: ref, tree: tree}
+			byTree[tree] = w
+			works = append(works, w)
+		}
+		return w
+	}
+
 	for i := range item.markAll {
 		t := &item.markAll[i]
-		// Sanitized: the mtree table is created quoted/case-preserved.
-		mtreeTable := pgx.Identifier{mtreeSchema, fmt.Sprintf("ace_mtree_%s_%s", t.schema, t.table)}.Sanitize()
-		sql, err := queries.MarkAllLeavesDirtySQL(mtreeTable)
+		w := workOf(*t)
+		sql, err := queries.MarkAllLeavesDirtySQL(w.tree)
 		if err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, treeStatement{
-			tree:    mtreeTable,
+		w.markAll = true
+		w.stmts = append(w.stmts, treeStatement{
 			sql:     sql,
 			mark:    t,
 			failure: fmt.Sprintf("failed to mark all leaves dirty for %s.%s", t.schema, t.table),
@@ -650,21 +1011,21 @@ func treeStatements(mtreeSchema string, item applyItem) ([]treeStatement, error)
 		groups[g] = append(groups[g], queries.MtreeKeyChange{Op: op, Key: change.key})
 	}
 	for _, g := range order {
-		// Sanitized: the mtree table and its key type are created quoted.
-		mtreeTable := pgx.Identifier{mtreeSchema, fmt.Sprintf("ace_mtree_%s_%s", g.schema, g.table)}.Sanitize()
+		w := workOf(tableRef{schema: g.schema, table: g.table})
+		// Sanitized: the key type is created quoted.
 		keyType := pgx.Identifier{mtreeSchema, fmt.Sprintf("%s_%s_key_type", g.schema, g.table)}.Sanitize()
-		sql, args, err := queries.UpdateMtreeCountersSQL(mtreeTable, keyType, g.pkey.castTypes, groups[g])
+		sql, args, err := queries.UpdateMtreeCountersSQL(w.tree, keyType, g.pkey.castTypes, groups[g])
 		if err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, treeStatement{
-			tree:    mtreeTable,
+		w.changes = append(w.changes, groups[g]...)
+		w.stmts = append(w.stmts, treeStatement{
 			sql:     sql,
 			args:    args,
-			failure: fmt.Sprintf("failed to update mtree counters for %s", mtreeTable),
+			failure: fmt.Sprintf("failed to update mtree counters for %s", w.tree),
 		})
 	}
-	return stmts, nil
+	return works, nil
 }
 
 // loadTableKey reads the primary key of the table of rel and the cast types

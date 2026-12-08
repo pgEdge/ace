@@ -134,6 +134,21 @@ func waitLockWaiters(t *testing.T, pool *pgxpool.Pool, tree string, n int) {
 	}
 }
 
+// tryLockTrees tries the shared locks of trees with a deadline and fails
+// the test on an error. The deadline makes a try that waits for a lock fail
+// the test at the call, and the cleanups can then release the locks that it
+// waits for.
+func tryLockTrees(t *testing.T, tx pgx.Tx, trees []string) ([]bool, []uint32) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	locked, oids, err := TryLockTreesShared(ctx, tx, trees)
+	if err != nil {
+		t.Fatalf("try the locks of the trees %v: %v", trees, err)
+	}
+	return locked, oids
+}
+
 // TestTreeLockKeyOfLargeOID checks that the key of the lock takes an OID
 // above the largest int4 value without an error.
 func TestTreeLockKeyOfLargeOID(t *testing.T) {
@@ -218,5 +233,137 @@ func TestLockTreeWaitsForShared(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("exclusive lock still waits after the commit of the shared lock")
+	}
+}
+
+// TestTryLockTreesShared checks that a try does not take the lock of a tree
+// that another transaction holds in exclusive mode, takes the lock of
+// another tree, and returns the OIDs of the tree tables.
+func TestTryLockTreesShared(t *testing.T) {
+	pool, treeA, treeB := treeLockTestPool(t)
+	ctx := context.Background()
+
+	writer := beginTx(t, pool)
+	if err := LockTree(ctx, writer, treeA); err != nil {
+		t.Fatal(err)
+	}
+
+	cdc := beginTx(t, pool)
+	locked, oids := tryLockTrees(t, cdc, []string{treeA, treeB})
+	if locked[0] || !locked[1] {
+		t.Fatalf("locked = %v, want [false true]", locked)
+	}
+	for i, tree := range []string{treeA, treeB} {
+		oid, found, err := TreeOID(ctx, pool, tree)
+		if err != nil || !found {
+			t.Fatalf("TreeOID(%s) = %d, %v, %v", tree, oid, found, err)
+		}
+		if oids[i] != oid {
+			t.Fatalf("OID of %s is %d, want %d", tree, oids[i], oid)
+		}
+	}
+
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	locked, _ = tryLockTrees(t, cdc, []string{treeA})
+	if !locked[0] {
+		t.Fatal("the try should take the lock after the commit of the exclusive lock")
+	}
+}
+
+// TestTryLockTreesSharedWithShared checks that a try takes the lock of a
+// tree while another transaction holds it in shared mode and no exclusive
+// request waits, that both transactions then hold the lock, and that the
+// commit of the transaction of the try releases its lock.
+func TestTryLockTreesSharedWithShared(t *testing.T) {
+	pool, treeA, _ := treeLockTestPool(t)
+	ctx := context.Background()
+
+	holder := beginTx(t, pool)
+	if err := LockTreesShared(ctx, holder, []string{treeA}); err != nil {
+		t.Fatal(err)
+	}
+
+	cdc := beginTx(t, pool)
+	locked, _ := tryLockTrees(t, cdc, []string{treeA})
+	if !locked[0] {
+		t.Fatal("the try did not take the lock next to another shared lock")
+	}
+
+	// countShared returns the number of granted shared locks of the tree.
+	// A lock that a session holds after the end of its transaction stays in
+	// this count, so the count after the commit tells if the try took a lock
+	// of the transaction.
+	countShared := func() int {
+		var granted int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_locks
+			 WHERE locktype = 'advisory' AND granted AND mode = 'ShareLock'
+			   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			   AND classid = $1::int4::oid AND objid = $2::regclass::oid AND objsubid = 2`,
+			TreeLockClass, treeA).Scan(&granted); err != nil {
+			t.Fatalf("count the shared locks of the tree: %v", err)
+		}
+		return granted
+	}
+	if granted := countShared(); granted != 2 {
+		t.Fatalf("%d transactions hold the shared lock of the tree, want 2", granted)
+	}
+
+	if err := cdc.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if granted := countShared(); granted != 1 {
+		t.Fatalf("%d shared locks of the tree are held after the commit of the try, want 1", granted)
+	}
+}
+
+// TestTryLockTreesSharedWhileExclusiveWaits checks that a try does not take
+// the lock of a tree while a request for the exclusive lock waits, even
+// when only shared locks of the tree are held. So a stream of new tries
+// cannot make the exclusive request wait forever.
+func TestTryLockTreesSharedWhileExclusiveWaits(t *testing.T) {
+	pool, treeA, _ := treeLockTestPool(t)
+	ctx := context.Background()
+
+	holder := beginTx(t, pool)
+	if err := LockTreesShared(ctx, holder, []string{treeA}); err != nil {
+		t.Fatal(err)
+	}
+	writer := beginTx(t, pool)
+	done := startLock(t, func(ctx context.Context) error {
+		return LockTree(ctx, writer, treeA)
+	})
+	waitLockWaiters(t, pool, treeA, 1)
+
+	cdc := beginTx(t, pool)
+	locked, _ := tryLockTrees(t, cdc, []string{treeA})
+	if locked[0] {
+		t.Fatal("the try took the lock while an exclusive request waits")
+	}
+
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("exclusive lock still waits after the commit of the shared lock")
+	}
+}
+
+// TestTreeOID checks that TreeOID reports a missing table as not found.
+func TestTreeOID(t *testing.T) {
+	pool, _, _ := treeLockTestPool(t)
+	_, found, err := TreeOID(context.Background(), pool, `ace_tree_lock_test."no such tree"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("TreeOID found a missing table")
 	}
 }
