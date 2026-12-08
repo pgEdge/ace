@@ -259,6 +259,8 @@ Initialises the required database objects for Merkle tree operations on all node
 
 `mtree init` creates the schema `mtree.schema` (default `pgedge_ace`), marks it with a comment and gives no privileges on it to other roles. Every Merkle tree object except the publication and the replication slot is in this schema. If the schema already exists without this comment, for example `public`, a schema of your own or the schema of an earlier ACE release, `mtree init` stops with an error and changes nothing on that node. `mtree teardown` drops this schema with `CASCADE`, so do not keep other objects in it and do not create objects that depend on its objects. Connect ACE with a role of its own that applications do not use; see [The database role of ACE](configuration.md#the-database-role-of-ace).
 
+`mtree init` runs only on nodes where it did not run before. If the schema of ACE already exists with its comment on a node of the command, `mtree init` finds it in its check at the start and stops with an error before it changes any node: the publication, the replication slot, the list of tracked tables and the trees stay as they were. To start change tracking again from nothing, run `mtree teardown` first; it removes all trees of the node. If two `mtree init` run on one node at the same time, one of them creates the schema and the other one stops with the same error on that node; the nodes that it initialised before that node keep the schema. If `mtree init` fails half way, the node has the schema: run `mtree teardown`, then `mtree init` again.
+
 **Usage:**
 
 `./ace mtree init [flags] [cluster]`
@@ -440,6 +442,8 @@ Removes all database objects associated with a Merkle tree for a specific table.
 
 Stops CDC and, on every node of the command (`--nodes`), drops the publication and the replication slot that `mtree init` created, then the schema of ACE (`mtree.schema`) with `CASCADE`. Every Merkle tree with its key type, the metadata tables and the `bytea_xor` function go with the schema, and so does any other object in the schema or any object that depends on one of them. Teardown drops the publication and the slot named in `ace.yaml` and the ones recorded in the schema, if they differ. These names must belong to ACE only. If a process still uses such a slot, teardown stops that process when the role of ACE may signal it, and fails otherwise. A schema that `mtree init` did not create is refused: teardown stops with an error and changes nothing on that node.
 
+Before it changes any node, teardown looks for other mtree commands on every node of the command. If one works there, teardown does nothing and stops with exit code `4`. With `--force`, teardown does not look: it removes the schema even while other commands work with it, and these commands then fail. See [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table).
+
 **Usage:**
 
 `./ace mtree teardown [flags] [cluster]`
@@ -452,6 +456,7 @@ Stops CDC and, on every node of the command (`--nodes`), drops the publication a
 
 | Flag       | Alias | Description                                  | Default |
 |------------|-------|----------------------------------------------|---------|
+| `--force`  |       | Do not take the tables first: remove the trees even if other ACE commands work with them | false |
 | `--dbname` | `-d`  | Name of the database                         |         |
 | `--nodes`  | `-n`  | Nodes to include (comma-separated, or "all") | all     |
 | `--quiet`  | `-q`  | Suppress output                              | false   |

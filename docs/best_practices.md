@@ -37,6 +37,7 @@ ACE (Active Consistency Engine) helps keep nodes in a pgEdge Distributed Postgre
 **Use a Connection Pooler.** 
 
   - Point ACE at pgBouncer or pgCat for stable, efficient connections.
+  - The mtree commands and `table-repair` show which table they work with in the `application_name` of a connection that they keep for the whole run (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)). This needs a direct connection to the node or a pooler in session mode. A pooler in transaction mode, for example PgBouncer with `pool_mode = transaction`, does not keep the session: the name can show on another server connection, or go away, while the command runs.
 
 **Automate checks.**
 
