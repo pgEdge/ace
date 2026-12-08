@@ -445,3 +445,29 @@ func compareTimestampsExact(t1, t2 time.Time, tolerance time.Duration) bool {
 	}
 	return diff <= tolerance
 }
+
+// startWorker runs fn in a new goroutine and returns a channel that gets
+// the result of fn. The cleanup of t cancels the context of fn and waits
+// until fn returns. So when a test stops early, the cleanups registered
+// before this call, such as the drop of the tables, run only after the end
+// of fn, and the transactions that fn waits for are released after it.
+// When a cancel does not stop a wait of fn for a transaction, the test
+// registers the release of that transaction after this call, so that it
+// runs before the wait for fn.
+func startWorker(t *testing.T, fn func(ctx context.Context) error) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		result <- fn(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		// No time limit here: a teardown while fn still runs is worse than
+		// a hang, which the timeout of go test ends with a stack dump.
+		<-finished
+	})
+	return result
+}
