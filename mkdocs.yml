@@ -78,6 +78,7 @@ nav:
       - mtree-teardown-table: commands/mtree/mtree-teardown-table.md
       - mtree-teardown: commands/mtree/mtree-teardown.md
       - mtree-update: commands/mtree/mtree-update.md
+    - Block Map Commands: commands/blockmap/index.md
   - Scheduling ACE Runs: scheduling.md
   - The ACE API: api.md
   - ACE HTTP API: http-api.md

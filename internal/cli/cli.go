@@ -952,6 +952,7 @@ func SetupCLI(version string) *cli.Command {
 		},
 	}
 
+	addBlockmapTableDiff(app)
 	return app
 }
 
@@ -1128,10 +1129,7 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 		if err := task.RunChecks(true); err != nil {
 			return fmt.Errorf("checks failed: %w", err)
 		}
-		if err := task.ExecuteTask(); err != nil {
-			return fmt.Errorf("error during comparison: %w", err)
-		}
-		return nil
+		return runTableDiffWithBlockmap(task)
 	}
 
 	freq, err := scheduler.ParseFrequency(scheduleEvery)

@@ -194,6 +194,13 @@ func storeHashSQL(info *tableInfo) string {
 	return `UPDATE ` + blockTableName(info.schema, info.table) + ` SET hash = $2, dirty = false WHERE block_id = $1`
 }
 
+// dirtyShareSQL returns the query of the number of dirty blocks and of all
+// blocks of the table $1.$2.
+func dirtyShareSQL(info *tableInfo) string {
+	return `SELECT (SELECT count(*) FROM ` + blockTableName(info.schema, info.table) + ` WHERE dirty),
+			(SELECT num_blocks FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2)`
+}
+
 // tableOIDSQL is the query of the oid of the table $1.$2.
 const tableOIDSQL = `SELECT c.oid FROM pg_catalog.pg_class c
 	JOIN pg_catalog.pg_namespace s ON s.oid = c.relnamespace
@@ -225,6 +232,25 @@ func blockListsSQL() string {
 // builtTablesSQL returns the query of the tables with a block list.
 func builtTablesSQL() string {
 	return `SELECT schema_name || '.' || table_name FROM ` + metadataTableName() + ` ORDER BY 1`
+}
+
+// buildIDSQL returns the query of the build id of the block list of the
+// table $1.$2.
+func buildIDSQL() string {
+	return `SELECT build_id FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
+}
+
+// blockHashesSQL returns the query of the hashes and the dirty flags of the
+// blocks of the table, in block order.
+func blockHashesSQL(info *tableInfo) string {
+	return `SELECT block_id, hash, dirty FROM ` + blockTableName(info.schema, info.table) + ` ORDER BY block_id`
+}
+
+// blockBoundsSQL returns the query of the bounds, as text, of the blocks
+// $1 of the table, in block order.
+func blockBoundsSQL(info *tableInfo) string {
+	return `SELECT ` + boundColumnsSQL(len(info.key)) + ` FROM ` +
+		blockTableName(info.schema, info.table) + ` WHERE block_id = ANY ($1) ORDER BY block_id`
 }
 
 // createObjectsSQL returns the statements that create the block table of

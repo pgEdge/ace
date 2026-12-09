@@ -75,7 +75,11 @@ type TableDiffTask struct {
 	MaxConnections    int
 	Output            string
 	TableFilter       string
-	QuietMode         bool
+	// FilterMayBeEmpty is set when ACE built TableFilter itself: a filter
+	// with no rows on a node then means that the rows are missing there,
+	// not that the filter is wrong.
+	FilterMayBeEmpty bool
+	QuietMode        bool
 
 	AgainstOrigin string
 	Until         string
@@ -431,7 +435,7 @@ func (t *TableDiffTask) estimateRowCount(pool *pgxpool.Pool, nodeName string) (i
 }
 
 func (t *TableDiffTask) ensureFilterHasRows(pool *pgxpool.Pool, nodeName string) error {
-	if strings.TrimSpace(t.EffectiveFilter) == "" {
+	if t.FilterMayBeEmpty || strings.TrimSpace(t.EffectiveFilter) == "" {
 		return nil
 	}
 
