@@ -39,7 +39,7 @@ data=$(cd "$(dirname "$data")" && pwd)/$(basename "$data")
 	{ cat "$data.initdb.log"; exit 1; }
 
 # 32 connections per node for each of a few ACE tasks, and 20 parallel
-# regression tests. wal_level = logical is for the mtree commands.
+# regression tests. wal_level = logical is for the mtree and blockmap commands.
 # ACE requires track_commit_timestamp = on: it reads the commit time and
 # origin of each row that differs.
 cat >>"$data/postgresql.conf" <<EOF

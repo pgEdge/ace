@@ -21,6 +21,11 @@
 # the same counts of matching, differing, missing and failed tables as the
 # reference results.
 #
+# blockmap runs after all other commands. A table that blockmap build
+# accepts must give the reference result with blockmap table-diff, and
+# table-diff must use the block lists. A table that build refuses must get
+# an error that names the problem.
+#
 # Results that differ from the expected ones and are known are listed in
 # known.tsv. Any other difference fails the run, and so does a line in
 # known.tsv that no longer matches what ACE does.
@@ -54,14 +59,17 @@ PINNED = {
 CLUSTER = "rg"
 # Outcomes that always fail a check and cannot be listed in known.tsv.
 HARD = ("hang", "panic", "killed")
-COMMANDS = ("table-diff", "mtree", "schema-diff")
+COMMANDS = ("table-diff", "mtree", "schema-diff", "blockmap")
 # The names in the command column of results.tsv and known.tsv, by the
 # --commands value that runs them.
 RESULT_COMMANDS = {
     "table-diff": ("table-diff",),
     "mtree": ("mtree-init", "mtree-build", "mtree-diff", "mtree-drop", "mtree-teardown"),
     "schema-diff": ("schema-ddl", "schema-struct", "schema-data"),
+    "blockmap": ("bmap-init", "bmap-build", "bmap-diff", "bmap-drop", "bmap-teardown"),
 }
+# Blocks of 10 rows give several blocks even in small tables.
+BMAP_BLOCK_SIZE = 10
 NODES = ("n1", "n2")
 
 # User tables and partitioned tables: the qualified name, the schema name as
@@ -203,6 +211,19 @@ SELECT concat_ws(', ',
          THEN 'publication ace_mtree_pub' END,
     CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = 'ace_mtree_slot')
          THEN 'slot ace_mtree_slot' END);
+"""
+
+# What blockmap init and blockmap build leave on a node after blockmap
+# teardown, with the default names of ace.yaml. The result is empty when
+# nothing is left.
+BMAP_TEARDOWN_LEFT_SQL = r"""
+SELECT concat_ws(', ',
+    CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'pgedge_ace_blockmap')
+         THEN 'schema pgedge_ace_blockmap' END,
+    CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_publication WHERE pubname = 'ace_blockmap_pub')
+         THEN 'publication ace_blockmap_pub' END,
+    CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = 'ace_blockmap_slot')
+         THEN 'slot ace_blockmap_slot' END);
 """
 
 DELETE_SQL = r"""
@@ -450,6 +471,45 @@ def classify_mtree_build(outcome, out):
     return "error"
 
 
+# The refusals of blockmap build: each one names what is wrong with the
+# table. The test does not predict them: a table that build refuses is not
+# compared, but a failure of build with any other message is an error.
+BMAP_REFUSAL_RE = re.compile(
+    r"is a partitioned table|has child tables through inheritance|is not a plain table"
+    r"|is of an enum, composite, range or array type"
+    r"|is ordered in another way on node"
+    r"|the columns or the primary key of .* differ between nodes"
+    r"|the types or collations of the key of .* differ between nodes"
+    r"|blockmap needs REPLICA IDENTITY DEFAULT")
+
+
+def classify_bmap_build(outcome, out):
+    """Tell the refusals of blockmap build from errors."""
+    if outcome in HARD + ("ok",):
+        return outcome
+    return "refused" if BMAP_REFUSAL_RE.search(out) else "error"
+
+
+# What blockmap table-diff prints when it compares the block lists.
+BMAP_NARROW = "blockmap: comparing only the rows of the blocks that differ"
+BMAP_EQUAL_RE = re.compile(r"blockmap: all blocks of .* are equal on all nodes")
+
+
+def classify_bmap_diff(outcome, diffs, out):
+    """Check that blockmap table-diff used the block lists.
+
+    With equal block lists the command prints no verdict of rows, so that
+    case is a match. A comparison of the whole table says nothing about the
+    block lists, so it is the outcome "whole-table". Return (outcome,
+    differences, detail or None).
+    """
+    if outcome == "ok" and BMAP_EQUAL_RE.search(out):
+        return "match", 0, None
+    if outcome in ("ok", "match", "diff") and BMAP_NARROW not in out:
+        return "whole-table", None, "the block lists were not used"
+    return outcome, diffs, None
+
+
 def load_known(path, cell):
     """Read known.tsv: cell, command, object, connections, result, reason.
 
@@ -538,13 +598,21 @@ class Runner:
                 os.remove(path)
 
     def run(self, cmd, obj, conns, args, expected, exp_diffs=None, note="", classify=None,
-            also=()):
+            also=(), adjust=None):
         """Run one ACE command, compare the result with the expected one, and
-        record it. Return the outcome."""
+        record it. Return the outcome.
+
+        classify turns the output into an outcome without a number of
+        differences. adjust can change the outcome, the number of
+        differences and the detail of a command with a verdict of rows; it
+        gets no outcome that always fails."""
         outcome, diffs, detail, out = run_ace(self.ace, self.acedir, args, self.timeout)
         self.clean()
         if classify:
             outcome, diffs = classify(outcome, out), None
+        if adjust and outcome not in HARD:
+            outcome, diffs, why = adjust(outcome, diffs, out)
+            detail = why or detail
         ok = check(expected, exp_diffs, outcome, diffs, also)
         status = "ok" if ok else "FAIL"
         exp = expected if exp_diffs is None else "%s:%d" % (expected, exp_diffs)
@@ -628,6 +696,21 @@ def check(expected, exp_diffs, outcome, diffs, also=()):
     return exp_diffs is None or diffs == exp_diffs
 
 
+def check_left(r, cmd, nodes, sql):
+    """Record a failure for each node where sql finds objects that a
+    teardown left. A query that does not end in time or fails is a failure
+    of the test itself; it is recorded, and the run goes on, so the report
+    still has the results of the commands before it."""
+    for node in nodes:
+        try:
+            left = node.psql(sql)[1].decode(errors="replace").strip()
+        except (PsqlTimeout, RuntimeError) as e:
+            r.fail(cmd, CLUSTER, str(e))
+            continue
+        if left:
+            r.fail(cmd, CLUSTER, "%s: left %s" % (node.name, left))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Run ACE on two regression databases.")
     ap.add_argument("--ace", required=True, help="ACE binary")
@@ -682,10 +765,13 @@ def main():
     # mtree builds a tree only for a table whose rows the reference compares:
     # on both nodes, with no refusal, the same primary key and the same
     # columns (see reference()).
-    if "mtree" in commands and not any(
-            not refusal(t1.get(n)) and not refusal(t2.get(n))
-            and t1[n].key == t2[n].key and t1[n].columns == t2[n].columns for n in names):
-        sys.exit("mtree: no selected table with the same primary key and columns is on both nodes")
+    # blockmap builds a block list for the same tables.
+    for group in ("mtree", "blockmap"):
+        if group in commands and not any(
+                not refusal(t1.get(n)) and not refusal(t2.get(n))
+                and t1[n].key == t2[n].key and t1[n].columns == t2[n].columns for n in names):
+            sys.exit("%s: no selected table with the same primary key and columns is on both nodes"
+                     % group)
     # The rows are deleted in the same tables whatever --tables selects, so
     # that a run on some tables sees the same data as a full run.
     if not args.no_changes:
@@ -751,10 +837,7 @@ def main():
                       ref.outcome, ref.diffs)
                 r.run("mtree-drop", name, c, ["mtree", "teardown-table", CLUSTER, name], "ok")
         if r.run("mtree-teardown", CLUSTER, 0, ["mtree", "teardown", CLUSTER], "ok") == "ok":
-            for node in nodes:
-                left = node.psql(TEARDOWN_LEFT_SQL)[1].decode(errors="replace").strip()
-                if left:
-                    r.fail("mtree-teardown", CLUSTER, "%s: left %s" % (node.name, left))
+            check_left(r, "mtree-teardown", nodes, TEARDOWN_LEFT_SQL)
 
     if "schema-diff" in commands:
         expected = "identical" if majors[0] == majors[1] else "clean"
@@ -782,7 +865,37 @@ def main():
                 r.run("schema-data", "public", c, ["schema-diff"] + limit + [CLUSTER, "public"],
                       expected, classify=classify_schema_data)
 
+    if "blockmap" in commands:
+        run_blockmap(r, nodes, names, refs, conns, args.block_size)
+
     sys.exit(0 if r.report(full) else 1)
+
+
+def run_blockmap(r, nodes, names, refs, conns, block_size):
+    """Check blockmap build, blockmap table-diff and blockmap teardown."""
+    # table-diff uses the block lists only with at least 2 connections per
+    # node, so 1 becomes 2.
+    bconns = sorted(set(max(c, 2) if c else 0 for c in conns), key=lambda c: (c != 2, c))
+    # After a failed init no table is built, but teardown still runs: node n1
+    # keeps its state for the second run.
+    ready = r.run("bmap-init", CLUSTER, 0, ["blockmap", "init", CLUSTER], "ok") == "ok"
+    for name in (names if ready else ()):
+        ref = refs[name]
+        if ref.outcome not in ("match", "diff"):
+            continue
+        built = r.run("bmap-build", name, 0,
+                      ["blockmap", "build", "--block-size", str(BMAP_BLOCK_SIZE), CLUSTER, name],
+                      "ok", classify=classify_bmap_build, also=("refused",))
+        if built != "ok":
+            continue
+        for c in bconns:
+            limit = ["-M", str(c)] if c else []
+            r.run("bmap-diff", name, c,
+                  ["blockmap", "table-diff", "-b", str(block_size)] + limit + [CLUSTER, name],
+                  ref.outcome, ref.diffs, ref.note, adjust=classify_bmap_diff)
+        r.run("bmap-drop", name, 0, ["blockmap", "teardown-table", CLUSTER, name], "ok")
+    if r.run("bmap-teardown", CLUSTER, 0, ["blockmap", "teardown", CLUSTER], "ok") == "ok":
+        check_left(r, "bmap-teardown", nodes, BMAP_TEARDOWN_LEFT_SQL)
 
 
 if __name__ == "__main__":
