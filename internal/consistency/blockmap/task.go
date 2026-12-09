@@ -21,6 +21,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"time"
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
@@ -40,6 +41,14 @@ var ErrForeignSchema = errors.New("the schema exists, but blockmap init did not 
 // create it.
 var ErrNameInUse = errors.New("the name is in use, and blockmap init did not create it")
 
+// ErrStaleBlockList means that a block list was hashed with another hash
+// algorithm or basis encoding than the current run uses.
+var ErrStaleBlockList = errors.New("the block list must be built again")
+
+// ErrListsChanged means that the block lists of a node changed after a
+// stream read them.
+var ErrListsChanged = errors.New("the block lists changed")
+
 // ErrSlotBusy means that another process, such as blockmap listen, uses the
 // replication slot of blockmap on a node.
 var ErrSlotBusy = errors.New("the replication slot of blockmap is used by another process")
@@ -49,12 +58,30 @@ type Task struct {
 	types.Task
 	types.DerivedFields
 
-	DBName    string
-	Nodes     string
-	QuietMode bool
+	DBName             string
+	Nodes              string
+	QualifiedTableName string
+	QuietMode          bool
 	// Force makes teardown stop a running listen.
 	Force bool
 
+	// BlockSize is the number of rows of a block that build aims for.
+	BlockSize int
+	// Workers is the number of hashing workers per node.
+	Workers int
+
+	// RehashInterval is how often listen hashes dirty blocks again.
+	RehashInterval time.Duration
+	// RehashBatch is the largest number of dirty blocks that listen hashes
+	// again on a node each RehashInterval.
+	RehashBatch int
+	// MaxDirtyPct is the share of dirty blocks of a table, in percent,
+	// above which table-diff compares the whole table instead of the
+	// changed blocks.
+	MaxDirtyPct float64
+	// SlotWait bounds the wait of build for the replication slot of
+	// blockmap on a node.
+	SlotWait time.Duration
 	// command is the name of the running command, as the application_name
 	// of its sessions shows it, for example "build".
 	command string
@@ -71,7 +98,13 @@ func NewTask() *Task {
 			ColTypes:  make(map[string]map[string]string),
 			PKeyTypes: make(map[string]string),
 		},
-		Ctx: context.Background(),
+		BlockSize:      10000,
+		Workers:        4,
+		RehashInterval: 10 * time.Second,
+		RehashBatch:    1000,
+		MaxDirtyPct:    30,
+		SlotWait:       10 * time.Minute,
+		Ctx:            context.Background(),
 	}
 }
 

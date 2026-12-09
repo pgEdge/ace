@@ -1,0 +1,573 @@
+// ///////////////////////////////////////////////////////////////////////////
+//
+// # ACE - Active Consistency Engine
+//
+// Copyright (C) 2023 - 2026, pgEdge (https://www.pgedge.com/)
+//
+// This software is released under the PostgreSQL License:
+// https://opensource.org/license/postgresql
+//
+// ///////////////////////////////////////////////////////////////////////////
+
+package blockmap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgedge/ace/db/queries"
+	"github.com/pgedge/ace/internal/consistency/slicer"
+	auth "github.com/pgedge/ace/internal/infra/db"
+	"github.com/pgedge/ace/pkg/logger"
+)
+
+// duplicateObject is the SQLSTATE of ALTER PUBLICATION ADD TABLE for a table
+// that is already in the publication.
+const duplicateObject = "42710"
+
+// openTableNodes checks the options of a command on one table, opens the
+// nodes and reads the table. Every node must have blockmap. The caller
+// closes the pools.
+func (t *Task) openTableNodes() ([]*nodeState, *tableInfo, error) {
+	if err := t.validateCommon(); err != nil {
+		return nil, nil, fmt.Errorf("validation failed: %w", err)
+	}
+	schema, table, err := splitTableName(t.QualifiedTableName)
+	if err != nil {
+		return nil, nil, err
+	}
+	t.Schema, t.Table = schema, table
+	nodes, err := t.openNodes()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, n := range nodes {
+		if err := tableRefusal(n); err != nil {
+			closeNodes(nodes)
+			return nil, nil, err
+		}
+	}
+	info, err := loadTable(t.Ctx, nodes, schema, table)
+	if err != nil {
+		closeNodes(nodes)
+		return nil, nil, err
+	}
+	t.Key, t.Cols = info.key, info.cols
+	return nodes, info, nil
+}
+
+// tableRefusal returns an error if blockmap does not exist on node n.
+func tableRefusal(n *nodeState) error {
+	if !n.exists {
+		return fmt.Errorf("node %s has no blockmap; run 'blockmap init' first", n.name)
+	}
+	return nil
+}
+
+// Build cuts the table into blocks on the node with the most rows, hashes
+// the blocks on every node and stores the block list on every node. All
+// nodes get the same blocks.
+//
+// Build hashes while blockmap listen runs, but stores the block list only
+// while it holds the slot of blockmap on every node: then no stream that
+// does not know the block list reads the slot. It waits up to SlotWait for
+// the slots to become free, and never stops the process that uses one.
+// While it holds the slots it stores the block list in one transaction per
+// node, with the blocks of the changes that came after its snapshot and
+// before the position of the slot marked dirty.
+func (t *Task) Build() error {
+	t.command = "build"
+	nodes, info, err := t.openTableNodes()
+	if err != nil {
+		return err
+	}
+	defer closeNodes(nodes)
+	if err := t.claimTable(nodes, info.schema+"."+info.table, false, false); err != nil {
+		return err
+	}
+	if err := t.checkBuild(nodes, info); err != nil {
+		return err
+	}
+	if err := t.warnSlotsInUse(nodes); err != nil {
+		return err
+	}
+	ref, err := t.referenceNode(nodes, info)
+	if err != nil {
+		return err
+	}
+	snaps, err := t.publishTable(nodes)
+	if err != nil {
+		return err
+	}
+	defer closeSnapshots(snaps)
+	blocks, err := t.cutBlocks(ref, info)
+	if err != nil {
+		return err
+	}
+	logger.Info("Cut %s into %d blocks", t.QualifiedTableName, len(blocks))
+	hashes, err := t.hashOnNodes(nodes, info, blocks, snaps)
+	if err != nil {
+		return err
+	}
+	return t.storeWhileHeld(nodes, info, blocks, hashes, snaps)
+}
+
+// storeWhileHeld holds the slot of blockmap on every node, stores the block
+// list on every node and releases the slots.
+func (t *Task) storeWhileHeld(nodes []*nodeState, info *tableInfo, blocks []slicer.Block, hashes map[string][][]byte,
+	snaps map[string]*buildSnapshot) error {
+	holds, err := t.holdSlots(nodes)
+	if err != nil {
+		return err
+	}
+	defer releaseSlots(holds)
+	return t.storeOnNodes(nodes, info, blocks, hashes, snaps, holds)
+}
+
+// checkBuild returns an error when the options of build are not valid, or
+// the replica identity of the table on a node does not give the key of a
+// change.
+func (t *Task) checkBuild(nodes []*nodeState, info *tableInfo) error {
+	if t.BlockSize <= 0 || t.Workers <= 0 || t.SlotWait <= 0 {
+		return fmt.Errorf("block size, workers and slot wait must be positive")
+	}
+	for _, n := range nodes {
+		if problem := info.shapes[n.name].IdentityProblem(); problem != "" {
+			return fmt.Errorf("cannot build a block list of %s: on node %s %s; "+
+				"blockmap needs REPLICA IDENTITY DEFAULT, or USING INDEX on an index with exactly the primary key columns",
+				t.QualifiedTableName, n.name, problem)
+		}
+	}
+	return nil
+}
+
+// referenceNode returns the node with the most rows of the table, by the
+// estimate of the planner. build cuts the blocks there.
+func (t *Task) referenceNode(nodes []*nodeState, info *tableInfo) (*nodeState, error) {
+	var ref *nodeState
+	var maxRows int64 = -1
+	for _, n := range nodes {
+		rows, err := queries.GetRowCountEstimate(t.Ctx, n.pool, info.schema, info.table)
+		if err != nil {
+			return nil, fmt.Errorf("node %s: failed to estimate the rows of %s: %w", n.name, t.QualifiedTableName, err)
+		}
+		if rows > maxRows {
+			maxRows, ref = rows, n
+		}
+	}
+	logger.Info("Using node %s to cut %s into blocks", ref.name, t.QualifiedTableName)
+	return ref, nil
+}
+
+// buildSnapshot is the snapshot of one node in which build hashes the
+// blocks: the snapshot that the temporary logical replication slot slot
+// exports when it is created. Other sessions can take it while conn is open
+// and runs no other command. point is the consistent point of the slot.
+// After the hashing, build reads the changes after point from the slot.
+type buildSnapshot struct {
+	conn  *pgconn.PgConn
+	slot  string
+	name  string
+	point pglogrepl.LSN
+}
+
+// publishTable adds the table to the publication of blockmap on every node
+// and takes there the snapshot in which build hashes the blocks: the
+// snapshot of a temporary logical slot that is created after the table
+// joined the publication.
+//
+// PostgreSQL creates such a slot only after every transaction that was
+// running at the start has ended. A change made before the table joined the
+// publication is not sent through a slot, but its transaction is then
+// committed, so the change is in the snapshot. A transaction that commits
+// after the consistent point of the slot is not in the snapshot, and the
+// slot keeps its changes for build. The caller closes the snapshots.
+func (t *Task) publishTable(nodes []*nodeState) (map[string]*buildSnapshot, error) {
+	snaps := map[string]*buildSnapshot{}
+	for _, n := range nodes {
+		if err := t.addToPublication(n); err != nil {
+			closeSnapshots(snaps)
+			return nil, err
+		}
+		s, err := t.openSnapshot(n)
+		if err != nil {
+			closeSnapshots(snaps)
+			return nil, err
+		}
+		snaps[n.name] = s
+	}
+	return snaps, nil
+}
+
+// addToPublication adds the table of the task to the publication of
+// blockmap on node n. A table that is already in it is no error.
+func (t *Task) addToPublication(n *nodeState) error {
+	_, err := n.pool.Exec(t.Ctx, addTableSQL(n.publication, t.Schema, t.Table))
+	var pgErr *pgconn.PgError
+	if err != nil && !(errors.As(err, &pgErr) && pgErr.Code == duplicateObject) {
+		return fmt.Errorf("node %s: failed to add %s to publication %s: %w",
+			n.name, t.QualifiedTableName, n.publication, err)
+	}
+	return nil
+}
+
+// openSnapshot creates a temporary logical slot on node n and returns its
+// exported snapshot. The slot is dropped when the snapshot is closed.
+func (t *Task) openSnapshot(n *nodeState) (*buildSnapshot, error) {
+	nodeInfo := t.nodeInfo(n.name)
+	if nodeInfo == nil {
+		return nil, fmt.Errorf("node %s is not in the cluster of the task", n.name)
+	}
+	conn, err := auth.GetReplModeConnectionContext(t.Ctx, nodeInfo)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: failed to get replication connection: %w", n.name, err)
+	}
+	// The session is idle while build hashes and waits for the slot of
+	// blockmap. The server must not end it: that drops the temporary slot.
+	if _, err := conn.Exec(t.Ctx, "SET idle_session_timeout = 0").ReadAll(); err != nil {
+		closeConn(conn)
+		return nil, fmt.Errorf("node %s: failed to turn off idle_session_timeout: %w", n.name, err)
+	}
+	logger.Info("Taking the snapshot of node %s; it waits for the transactions that run now", n.name)
+	slot := buildSlotName()
+	res, err := pglogrepl.CreateReplicationSlot(t.Ctx, conn, slot, "pgoutput",
+		pglogrepl.CreateReplicationSlotOptions{Temporary: true, SnapshotAction: "EXPORT_SNAPSHOT", Mode: pglogrepl.LogicalReplication})
+	if err != nil {
+		closeConn(conn)
+		return nil, fmt.Errorf("node %s: failed to create the temporary slot of build: %w", n.name, err)
+	}
+	point, err := pglogrepl.ParseLSN(res.ConsistentPoint)
+	if err != nil {
+		closeConn(conn)
+		return nil, fmt.Errorf("node %s: failed to parse consistent point %s: %w", n.name, res.ConsistentPoint, err)
+	}
+	return &buildSnapshot{conn: conn, slot: slot, name: res.SnapshotName, point: point}, nil
+}
+
+// nodeInfo returns the connection data of the node name of the task, or
+// nil.
+func (t *Task) nodeInfo(name string) map[string]any {
+	for _, info := range t.ClusterNodes {
+		if fmt.Sprint(info["Name"]) == name {
+			return info
+		}
+	}
+	return nil
+}
+
+// buildSlotName returns a new name for the temporary slot of a build.
+func buildSlotName() string {
+	return "ace_blockmap_build_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+}
+
+// closeSnapshots closes the snapshots of build; their slots are dropped.
+func closeSnapshots(snaps map[string]*buildSnapshot) {
+	for name, s := range snaps {
+		closeConn(s.conn)
+		delete(snaps, name)
+	}
+}
+
+// closeConn closes a replication connection within closeTimeout.
+func closeConn(conn *pgconn.PgConn) {
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	conn.Close(ctx)
+}
+
+// hashOnNodes hashes blocks on every node at the same time, in the snapshot
+// of build of each node, and returns the hashes per node.
+func (t *Task) hashOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer.Block, snaps map[string]*buildSnapshot) (map[string][][]byte, error) {
+	hashes := make(map[string][][]byte, len(nodes))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	errs := make([]error, len(nodes))
+	for i, n := range nodes {
+		wg.Add(1)
+		go func(i int, n *nodeState) {
+			defer wg.Done()
+			h, err := hashBlocks(t.Ctx, n.pool, t.Workers, info, n.name, blocks, snaps[n.name].name)
+			if err != nil {
+				errs[i] = fmt.Errorf("node %s: %w", n.name, err)
+				return
+			}
+			mu.Lock()
+			hashes[n.name] = h
+			mu.Unlock()
+		}(i, n)
+	}
+	wg.Wait()
+	return hashes, errors.Join(errs...)
+}
+
+// storeOnNodes stores the block list on every node, with one build id,
+// while build holds the slots of holds. On each node one transaction stores
+// the block list, marks dirty the blocks of the changes that the snapshot
+// of the node does not see, and checks that build still holds the slot of
+// the node and that the table is still in the publication of blockmap.
+func (t *Task) storeOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer.Block, hashes map[string][][]byte,
+	snaps map[string]*buildSnapshot, holds map[string]*slotHold) error {
+	buildID := uuid.NewString()
+	for _, n := range nodes {
+		err := pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
+			if err := t.storeBlocks(tx, n, info, blocks, hashes[n.name], buildID); err != nil {
+				return fmt.Errorf("failed to store the blocks: %w", err)
+			}
+			if err := t.catchUp(tx, n, info, snaps[n.name], holds[n.name].point); err != nil {
+				return fmt.Errorf("failed to read the changes after the snapshot of build: %w", err)
+			}
+			return t.checkHold(tx, n, info, holds[n.name])
+		})
+		if err != nil {
+			return fmt.Errorf("node %s: %w", n.name, err)
+		}
+		if err := t.checkHoldAfterStore(n, info, holds[n.name]); err != nil {
+			return fmt.Errorf("node %s: %w", n.name, err)
+		}
+		logger.Info("Stored %d blocks of %s on node %s", len(blocks), t.QualifiedTableName, n.name)
+	}
+	return nil
+}
+
+// checkHoldAfterStore marks every block of the new block list on node n
+// dirty if build no longer holds the slot after the commit of the list. If
+// build lost the slot before the commit, a stream that did not know the new
+// list may have read the slot and skipped the changes of the table.
+func (t *Task) checkHoldAfterStore(n *nodeState, info *tableInfo, h *slotHold) error {
+	held, err := t.holdsSlot(n.pool, n, h)
+	if err != nil || held {
+		return err
+	}
+	if _, err := n.pool.Exec(t.Ctx, markAllSQL(info.schema, info.table)); err != nil { // nosemgrep
+		return fmt.Errorf("failed to mark the blocks of %s.%s dirty: %w", info.schema, info.table, err)
+	}
+	logger.Warn("node %s: build lost slot %s while it stored the block list of %s.%s; all its blocks are marked dirty",
+		n.name, n.slot, info.schema, info.table)
+	return nil
+}
+
+// catchUp marks dirty the blocks of the changes of the table that were
+// committed after the consistent point of snap and before target, the
+// position where the next stream of the slot of blockmap starts: the
+// snapshot does not see them, and the next stream does not give them. It
+// reads them from the temporary slot of snap with the code of listen, for
+// this table only, and marks the blocks in tx. The read closes the
+// connection of snap.
+func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnapshot, target pglogrepl.LSN) error {
+	if target <= snap.point {
+		return nil
+	}
+	only := &node{name: n.name, pool: n.pool, publication: n.publication,
+		tables: map[string]*tableInfo{info.schema + "." + info.table: info}}
+	if err := only.readOIDs(t.Ctx); err != nil {
+		return err
+	}
+	used := false
+	connect := func(ctx context.Context, from pglogrepl.LSN) (replConn, error) {
+		if used {
+			return nil, fmt.Errorf("the connection of temporary slot %s was lost", snap.slot)
+		}
+		used = true
+		if err := pglogrepl.StartReplication(ctx, snap.conn, snap.slot, from, startOptions(n.publication)); err != nil {
+			return nil, fmt.Errorf("failed to read temporary slot %s: %w", snap.slot, err)
+		}
+		return pgReplConn{conn: snap.conn}, nil
+	}
+	logger.Info("node %s: reading the changes of %s from %s to %s", n.name, t.QualifiedTableName, snap.point, target)
+	work := context.WithoutCancel(t.Ctx)
+	s := t.newStream(work, only, false, target, connect)
+	// Only the applier uses tx. The receiver reads the keys of tables on
+	// other connections of the pool, so the two never use tx at once.
+	l := &listener{n: only}
+	s.apply = func(item applyItem) error {
+		return l.markIn(work, tx, item)
+	}
+	reached, err := s.run(t.Ctx, snap.point)
+	if err != nil {
+		return err
+	}
+	if !reached {
+		return fmt.Errorf("the stream of temporary slot %s ended at %s before %s", snap.slot, s.appliedLSN(), target)
+	}
+	return nil
+}
+
+// cutBlocks cuts the table into blocks on the node ref and returns them in
+// key order. The first block has no start and the last block has no end.
+func (t *Task) cutBlocks(ref *nodeState, info *tableInfo) ([]slicer.Block, error) {
+	cfg := slicer.Config{
+		Schema:    info.schema,
+		Table:     info.table,
+		Key:       info.key,
+		CastTypes: info.castTypes[ref.name],
+		BlockSize: t.BlockSize,
+		Workers:   max(1, min(t.Workers/2, int(ref.pool.Config().MaxConns))),
+	}
+	plan, err := slicer.PlanParts(t.Ctx, ref.pool, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: failed to plan the blocks: %w", ref.name, err)
+	}
+	conns, err := auth.AcquireConns(t.Ctx, ref.pool, min(cfg.Workers, len(plan.Parts), int(ref.pool.Config().MaxConns)))
+	if err != nil {
+		return nil, fmt.Errorf("node %s: failed to get connections for the cut: %w", ref.name, err)
+	}
+	out := make(chan slicer.Block, 64)
+	var blocks []slicer.Block
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		for b := range out {
+			blocks = append(blocks, b)
+		}
+	}()
+	_, cutErr := slicer.Cut(t.Ctx, slicer.Queriers(conns), cfg, plan, out, func(i int, _ error) { conns[i].Release() })
+	close(out)
+	<-collected
+	if cutErr != nil {
+		return nil, fmt.Errorf("node %s: failed to cut the blocks: %w", ref.name, cutErr)
+	}
+	order := slicer.KeyOrder(blocks)
+	sorted := make([]slicer.Block, len(blocks))
+	for pos, idx := range order {
+		sorted[pos] = blocks[idx]
+	}
+	if len(sorted) == 0 {
+		sorted = []slicer.Block{{}}
+	}
+	// The blocks cover the whole key space: the first one has no start and
+	// the last one has no end.
+	sorted[0].Start = nil
+	sorted[len(sorted)-1].End = nil
+	return sorted, nil
+}
+
+// hashBlocks hashes blocks on one node with up to workers workers, each in
+// one REPEATABLE READ transaction with the snapshot snapshot, and returns
+// the hashes in the order of blocks.
+func hashBlocks(ctx context.Context, pool *pgxpool.Pool, workers int, info *tableInfo, node string, blocks []slicer.Block, snapshot string) ([][]byte, error) {
+	out := make([][]byte, len(blocks))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	var once sync.Once
+	var firstErr error
+	for w := 0; w < hashWorkers(workers, len(blocks), int(pool.Config().MaxConns)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := hashWorker(ctx, pool, snapshot, info, node, blocks, jobs, out); err != nil {
+				once.Do(func() { firstErr = err; cancel() })
+				for range jobs {
+				}
+			}
+		}()
+	}
+	for i := range blocks {
+		if ctx.Err() != nil {
+			break
+		}
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, ctx.Err()
+}
+
+// hashWorker hashes the blocks of jobs in one REPEATABLE READ transaction
+// with the snapshot snapshot, and puts each hash in out.
+func hashWorker(ctx context.Context, pool *pgxpool.Pool, snapshot string, info *tableInfo, node string,
+	blocks []slicer.Block, jobs <-chan int, out [][]byte) error {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, setSnapshotSQL(snapshot)); err != nil { // nosemgrep
+		return fmt.Errorf("failed to take the snapshot of build: %w", err)
+	}
+	for i := range jobs {
+		h, err := queries.ComputeLeafHashes(ctx, tx, info.schema, info.table, info.key,
+			info.castTypes[node], blocks[i].Start, blocks[i].End, info.cols, info.forms[node])
+		if err != nil {
+			return err
+		}
+		out[i] = h
+	}
+	return nil
+}
+
+// hashWorkers returns the number of hashing workers to start on a node: the
+// requested number, but no more than the blocks and the conns connections
+// of the pool.
+func hashWorkers(workers, blocks, conns int) int {
+	return max(1, min(workers, blocks, conns))
+}
+
+// storeBlocks replaces the block list of the table on node n in one
+// transaction.
+func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []slicer.Block, hashes [][]byte, buildID string) error {
+	shape, err := json.Marshal(info.shapes[n.name])
+	if err != nil {
+		return err
+	}
+	for _, s := range createObjectsSQL(info.schema, info.table, info.keyCols) {
+		if _, err := tx.Exec(t.Ctx, s); err != nil {
+			return err
+		}
+	}
+	if err := insertBlocks(t.Ctx, tx, info, blocks, hashes); err != nil {
+		return err
+	}
+	for _, s := range indexSQL(info.schema, info.table, len(info.key)) {
+		if _, err := tx.Exec(t.Ctx, s); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(t.Ctx, upsertMetadataSQL(), // nosemgrep
+		info.schema, info.table, buildID, info.key, len(blocks),
+		blockTableBase(info.schema, info.table), queries.CurrentHashVersion, info.basis, shape)
+	return err
+}
+
+// insertBlocks adds the blocks with their hashes to the block table.
+func insertBlocks(ctx context.Context, tx pgx.Tx, info *tableInfo, blocks []slicer.Block, hashes [][]byte) error {
+	n := len(info.key)
+	ids := make([]int64, len(blocks))
+	starts := make([][]*string, n)
+	ends := make([][]*string, n)
+	for k := 0; k < n; k++ {
+		starts[k] = make([]*string, len(blocks))
+		ends[k] = make([]*string, len(blocks))
+	}
+	for i, b := range blocks {
+		ids[i] = int64(i)
+		for k := 0; k < n; k++ {
+			if b.Start != nil {
+				starts[k][i] = &b.Start[k]
+			}
+			if b.End != nil {
+				ends[k][i] = &b.End[k]
+			}
+		}
+	}
+	args := []any{ids}
+	for _, col := range append(starts, ends...) {
+		args = append(args, col)
+	}
+	args = append(args, hashes)
+	_, err := tx.Exec(ctx, insertBlocksSQL(info), args...) // nosemgrep
+	return err
+}

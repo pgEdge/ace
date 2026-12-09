@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/claim"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
@@ -94,4 +95,69 @@ func (t *Task) checkClaims(nodes []*nodeState, table string, inWay func(claim.Se
 		}
 	}
 	return nil
+}
+
+// showClaim makes every session of the command on node n show the claim c.
+// It closes the pool of the node and opens it again with c in the
+// application_name, with one session open, so the number of sessions does
+// not grow.
+func (t *Task) showClaim(n *nodeState, c claim.Claim) error {
+	closePool(n.pool)
+	pool, err := t.openPool(n.info, c)
+	if err != nil {
+		return fmt.Errorf("failed to get connection pool for node %s: %w", n.name, err)
+	}
+	n.pool = pool
+	if err := pool.Ping(t.Ctx); err != nil {
+		return fmt.Errorf("node %s: %w", n.name, err)
+	}
+	return nil
+}
+
+// claimTable shows on every node where the table q exists a claim of q,
+// for reading only if read. It returns a utils.TableBusyError if a session
+// of another command claims q on a node and one of the two can change it,
+// or, if withAll, claims every table of blockmap there.
+func (t *Task) claimTable(nodes []*nodeState, q string, read, withAll bool) error {
+	schema, table, err := splitTableName(q)
+	if err != nil {
+		return err
+	}
+	own := make(map[string]claim.Claim, len(nodes))
+	for _, n := range nodes {
+		oid, found, err := queries.TableOID(t.Ctx, n.pool, schema, table)
+		if err != nil {
+			return fmt.Errorf("node %s: %w", n.name, err)
+		}
+		if !found {
+			continue
+		}
+		own[n.name] = claim.Claim{OID: oid, Read: read}
+		if err := t.showClaim(n, own[n.name]); err != nil {
+			return err
+		}
+	}
+	for _, n := range nodes {
+		c := own[n.name]
+		err := t.checkClaims([]*nodeState{n}, q, func(s claim.Session) bool {
+			return c.SameTable(s.Claim) || (withAll && s.Claim.All)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// claimAll shows on every node a claim of every table of blockmap. It
+// returns a utils.TableBusyError if blockmap teardown-table runs on a node.
+func (t *Task) claimAll(nodes []*nodeState) error {
+	for _, n := range nodes {
+		if err := t.showClaim(n, claim.Claim{All: true}); err != nil {
+			return err
+		}
+	}
+	return t.checkClaims(nodes, "", func(s claim.Session) bool {
+		return s.Command == claimCommands+" teardown-table"
+	})
 }
