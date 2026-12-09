@@ -59,6 +59,7 @@ func (t *Task) sessionName(c claim.Claim) string {
 // the claim does not go away while the command runs.
 func (t *Task) openPool(nodeInfo map[string]any, c claim.Claim) (*pgxpool.Pool, error) {
 	return auth.GetClusterNodeConnection(t.Ctx, nodeInfo, auth.ConnectionOptions{
+		PoolSize:             t.poolSize,
 		KeepOpen:             true,
 		NoIdleSessionTimeout: true,
 		ApplicationName:      t.sessionName(c),

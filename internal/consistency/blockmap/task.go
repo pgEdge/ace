@@ -79,6 +79,17 @@ type Task struct {
 	// above which table-diff compares the whole table instead of the
 	// changed blocks.
 	MaxDirtyPct float64
+	// MaxConnections is the limit of connections per node of the
+	// table-diff that uses the block lists, or 0 for the limit in ace.yaml.
+	MaxConnections int
+	// SlotSkippedNodes names the nodes where the work with the block lists
+	// of table-diff did not read the slot of blockmap, because another
+	// process read it. On these nodes the
+	// comparison used only the changes marked so far.
+	SlotSkippedNodes []string
+	// poolSize is the size of the pool of each node, or 0 for the default
+	// size.
+	poolSize int
 	// SlotWait bounds the wait of build for the replication slot of
 	// blockmap on a node.
 	SlotWait time.Duration

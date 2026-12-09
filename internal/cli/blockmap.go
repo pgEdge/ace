@@ -13,14 +13,19 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/pgedge/ace/internal/consistency/blockmap"
+	"github.com/pgedge/ace/internal/consistency/diff"
+	"github.com/pgedge/ace/internal/consistency/slicer"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/urfave/cli/v3"
 )
@@ -212,4 +217,112 @@ func newBlockmapTableTask(cmd *cli.Command, name string) (*blockmap.Task, error)
 	task.Nodes = cmd.String("nodes")
 	task.QuietMode = cmd.Bool("quiet")
 	return task, nil
+}
+
+// addBlockmapTableDiff adds "blockmap table-diff" to the blockmap group of
+// app. It is the same command as table-diff: both use the block lists when
+// the table has them.
+func addBlockmapTableDiff(app *cli.Command) {
+	var group, td *cli.Command
+	for _, c := range app.Commands {
+		switch c.Name {
+		case "blockmap":
+			group = c
+		case "table-diff":
+			td = c
+		}
+	}
+	if group == nil || td == nil {
+		return
+	}
+	group.Commands = append(group.Commands, &cli.Command{
+		Name:        "table-diff",
+		Usage:       td.Usage + "; with a block list, only the blocks that changed",
+		ArgsUsage:   td.ArgsUsage,
+		Description: td.Description,
+		Flags:       td.Flags,
+		Before:      td.Before,
+		Action:      td.Action,
+	})
+}
+
+// runTableDiffWithBlockmap runs table-diff on task. When the table has a
+// usable block list, it first compares the block lists and lets table-diff
+// compare only the rows of the blocks that differ. Without one, or after
+// any problem with it, table-diff compares the whole table. The run
+// timeout of table-diff applies to the comparison of the rows.
+func runTableDiffWithBlockmap(task *diff.TableDiffTask) error {
+	filter, ok, skipped := narrowWithBlockmap(task.Ctx, task)
+	if ok && filter == "FALSE" {
+		logger.Info("blockmap: all blocks of %s are equal on all nodes; no rows to compare", task.QualifiedTableName)
+		return incompleteError(skipped)
+	}
+	if ok {
+		task.TableFilter = filter
+		task.FilterMayBeEmpty = true
+	}
+	if err := task.ExecuteTask(); err != nil {
+		return fmt.Errorf("error during comparison: %w", err)
+	}
+	return incompleteError(skipped)
+}
+
+// incompleteError returns an error with exit code utils.ExitIncomplete if
+// the block lists were used without reading the slot of blockmap on the
+// nodes skipped, and nil otherwise.
+func incompleteError(skipped []string) error {
+	if len(skipped) == 0 {
+		return nil
+	}
+	return &utils.ExitCodeError{
+		Code: utils.ExitIncomplete,
+		Err: fmt.Errorf("the diff is incomplete: another process read the slot of blockmap on node(s) %s, "+
+			"so the comparison used only the changes marked so far there", strings.Join(skipped, ", ")),
+	}
+}
+
+// narrowSkipReason returns why the block lists cannot narrow the
+// comparison of task, or "". --against-origin, --until and the sample
+// slicer take no row filter. A row filter of the user can depend on other
+// tables, so it can keep other rows on each node of a block with the same
+// hash.
+func narrowSkipReason(task *diff.TableDiffTask) string {
+	switch {
+	case task.AgainstOrigin != "" || task.Until != "":
+		return "--against-origin and --until take no filter of blocks"
+	case task.Slicer == slicer.MethodSample:
+		return "the sample slicer takes no row filter"
+	case strings.TrimSpace(task.TableFilter) != "":
+		return "a table filter can keep other rows on each node"
+	}
+	return ""
+}
+
+// narrowWithBlockmap returns the filter of the blocks that differ, and true,
+// when the table of task has a usable block list and the comparison can use
+// it, and the nodes where it did not read the slot of blockmap. The work
+// stops when ctx ends.
+func narrowWithBlockmap(ctx context.Context, task *diff.TableDiffTask) (string, bool, []string) {
+	if reason := narrowSkipReason(task); reason != "" {
+		logger.Debug("blockmap: %s; comparing the whole table", reason)
+		return "", false, nil
+	}
+	bm := blockmap.NewTask()
+	bm.ClusterName = task.ClusterName
+	bm.DBName = task.DBName
+	bm.Nodes = task.Nodes
+	bm.QualifiedTableName = task.QualifiedTableName
+	bm.MaxConnections = task.MaxConnections
+	bm.Ctx = ctx
+	filter, err := bm.Narrow()
+	if err != nil {
+		if errors.Is(err, blockmap.ErrNoBlockList) {
+			logger.Debug("blockmap: %v; comparing the whole table", err)
+		} else {
+			logger.Warn("blockmap: %v; comparing the whole table", err)
+		}
+		return "", false, nil
+	}
+	logger.Info("blockmap: comparing only the rows of the blocks that differ")
+	return filter, true, bm.SlotSkippedNodes
 }
