@@ -37,7 +37,9 @@ const undoTimeout = 30 * time.Second
 
 // nodeState is what blockmap init and teardown find on a node.
 type nodeState struct {
-	name   string
+	name string
+	// info is the node as the cluster file describes it.
+	info   map[string]any
 	pool   *pgxpool.Pool
 	exists bool
 	// publication and slot are the names that blockmap init recorded in
@@ -66,7 +68,7 @@ func (t *Task) openNodes() ([]*nodeState, error) {
 			closeNodes(nodes)
 			return nil, fmt.Errorf("failed to get connection pool for node %s: %w", name, err)
 		}
-		n := &nodeState{name: name, pool: pool}
+		n := &nodeState{name: name, info: nodeInfo, pool: pool}
 		nodes = append(nodes, n)
 		if err := readNodeState(t.Ctx, n); err != nil {
 			closeNodes(nodes)
@@ -328,14 +330,7 @@ func (t *Task) Teardown() error {
 		return err
 	}
 	defer closeNodes(nodes)
-	var used []*nodeState
-	for _, n := range nodes {
-		if !n.exists {
-			logger.Info("blockmap does not exist on node %s; nothing to remove", n.name)
-			continue
-		}
-		used = append(used, n)
-	}
+	used := usedNodes(nodes)
 	if !t.Force {
 		if err := t.checkClaims(used, "", func(claim.Session) bool { return true }); err != nil {
 			return fmt.Errorf("%w; no node was changed. HINT: wait for that command to end, or use --force", err)
@@ -350,6 +345,19 @@ func (t *Task) Teardown() error {
 		}
 	}
 	return nil
+}
+
+// usedNodes returns the nodes where blockmap exists.
+func usedNodes(nodes []*nodeState) []*nodeState {
+	var used []*nodeState
+	for _, n := range nodes {
+		if !n.exists {
+			logger.Info("blockmap does not exist on node %s; nothing to remove", n.name)
+			continue
+		}
+		used = append(used, n)
+	}
+	return used
 }
 
 // teardownNode does the work of blockmap teardown on one node where
@@ -397,4 +405,58 @@ func (t *Task) dropSlot(n *nodeState) error {
 		return fmt.Errorf("node %s: failed to drop replication slot %s: %w", n.name, n.slot, err)
 	}
 	return nil
+}
+
+// TeardownTable removes the block list of the table of the task from every
+// node and takes the table out of the publication of blockmap. It does not
+// run while another process uses the slot on a node.
+func (t *Task) TeardownTable() error {
+	t.command = "teardown-table"
+	schema, table, err := splitTableName(t.QualifiedTableName)
+	if err != nil {
+		return err
+	}
+	nodes, err := t.openTaskNodes()
+	if err != nil {
+		return err
+	}
+	defer closeNodes(nodes)
+	if err := t.claimTable(nodes, schema+"."+table, false, true); err != nil {
+		return err
+	}
+	if err := slotBusyError(nodes, "stop it before blockmap teardown-table"); err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if !n.exists {
+			continue
+		}
+		err := pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
+			return removeBlockList(t.Ctx, tx, n.publication, schema, table)
+		})
+		if err != nil {
+			return fmt.Errorf("node %s: failed to remove the block list of %s: %w", n.name, t.QualifiedTableName, err)
+		}
+		logger.Info("Block list of %s removed from node %s", t.QualifiedTableName, n.name)
+	}
+	return nil
+}
+
+// removeBlockList takes schema.table out of the publication pub of
+// blockmap, drops its block table and deletes its metadata row, in tx.
+func removeBlockList(ctx context.Context, tx pgx.Tx, pub, schema, table string) error {
+	var inPub bool
+	if err := tx.QueryRow(ctx, inPublicationSQL, pub, schema, table).Scan(&inPub); err != nil {
+		return err
+	}
+	if inPub {
+		if _, err := tx.Exec(ctx, dropFromPublicationSQL(pub, schema, table)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, dropBlockTableSQL(schema, table)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, deleteMetadataSQL(), schema, table)
+	return err
 }
