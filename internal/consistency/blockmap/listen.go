@@ -479,7 +479,7 @@ func connectFunc(n *node) func(ctx context.Context, from pglogrepl.LSN) (replCon
 		}
 		logger.Info("Logical replication started on slot %s of node %s from %s", n.slot, n.name, from)
 		if err := checkLists(ctx, n); err != nil {
-			closeConn(c)
+			endAndClose(pgReplConn{conn: c}, 0, nil)
 			return nil, err
 		}
 		return pgReplConn{conn: c}, nil
