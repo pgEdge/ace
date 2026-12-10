@@ -97,7 +97,7 @@ func blockmapBuildFlags(commonFlags []cli.Flag) []cli.Flag {
 	return append([]cli.Flag{
 		&cli.IntFlag{Name: "block-size", Usage: "Rows per block", Value: 10000},
 		&cli.IntFlag{Name: "workers", Usage: "Hashing workers per node", Value: 4},
-		&cli.DurationFlag{Name: "slot-wait", Usage: "Longest wait for the replication slot of blockmap to become free before build stores the block list", Value: 10 * time.Minute},
+		&cli.DurationFlag{Name: "slot-wait", Usage: "Longest wait for the replication slot of blockmap, counted from the first failed try; 0 means no limit", Value: 10 * time.Minute},
 	}, commonFlags...)
 }
 
@@ -106,6 +106,7 @@ func blockmapListenFlags(commonFlags []cli.Flag) []cli.Flag {
 	return append([]cli.Flag{
 		&cli.DurationFlag{Name: "rehash-interval", Usage: "How often listen hashes dirty blocks again", Value: 10 * time.Second},
 		&cli.IntFlag{Name: "rehash-batch", Usage: "Largest number of dirty blocks that listen hashes again on a node each rehash interval", Value: 1000},
+		&cli.DurationFlag{Name: "slot-wait", Usage: "Longest wait for the replication slot of blockmap, counted from the first failed try; 0 means no limit", Value: 10 * time.Minute},
 	}, commonFlags...)
 }
 
@@ -186,6 +187,7 @@ func BlockmapListenCLI(cmd *cli.Command) error {
 	}
 	task.RehashInterval = cmd.Duration("rehash-interval")
 	task.RehashBatch = cmd.Int("rehash-batch")
+	task.SlotWait = cmd.Duration("slot-wait")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	task.Ctx = ctx

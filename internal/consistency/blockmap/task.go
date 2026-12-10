@@ -154,9 +154,13 @@ type Task struct {
 	// poolSize is the size of the pool of each node, or 0 for the default
 	// size.
 	poolSize int
-	// SlotWait bounds the wait of build for the replication slot of
-	// blockmap on a node.
+	// SlotWait bounds the time that build or listen waits for the
+	// replication slot of blockmap, counted from its first failed try. Zero
+	// means no limit.
 	SlotWait time.Duration
+	// waitStarted is the time of the first failed try of the command to get
+	// the slot of blockmap, or zero if the command has not waited.
+	waitStarted time.Time
 	// command is the name of the running command, as the application_name
 	// of its sessions shows it, for example "build".
 	command string

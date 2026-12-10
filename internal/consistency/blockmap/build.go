@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +48,7 @@ func (t *Task) openTableNodes() ([]*nodeState, *tableInfo, error) {
 		return nil, nil, err
 	}
 	t.Schema, t.Table = schema, table
-	nodes, err := t.openNodes()
+	nodes, err := t.openNodes("")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -78,13 +79,13 @@ func tableRefusal(n *nodeState) error {
 // the blocks on every node and stores the block list on every node. All
 // nodes get the same blocks.
 //
-// Build hashes while blockmap listen runs, but stores the block list only
-// while it holds the slot of blockmap on every node: then no stream that
-// does not know the block list reads the slot. It waits up to SlotWait for
-// the slots to become free, and never stops the process that uses one.
-// While it holds the slots it stores the block list in one transaction per
-// node, with the blocks of the changes that came after its snapshot and
-// before the position of the slot marked dirty.
+// Build shows the claim b, and bu if the table already has a block list on
+// a node, because update can work with the old block list. Build hashes
+// while blockmap listen runs, but stores the block list of a node only
+// while it shows s there: no other blockmap command reads the slot then,
+// so no stream that does not know the new block list can skip the changes
+// of the table. It waits for s without a time limit and never stops the
+// command that has it.
 func (t *Task) Build() error {
 	t.command = "build"
 	nodes, info, err := t.openTableNodes()
@@ -92,13 +93,23 @@ func (t *Task) Build() error {
 		return err
 	}
 	defer closeNodes(nodes)
-	if err := t.claimTable(nodes, info.schema+"."+info.table, false, false); err != nil {
+	q := info.schema + "." + info.table
+	if err := t.claimNodes(nodes, claimSet(letterBuild), q); err != nil {
 		return err
+	}
+	replaces, err := t.hasBlockList(nodes, q)
+	if err != nil {
+		return err
+	}
+	if replaces {
+		if err := t.addClaim(nodes, claimSet(letterUpdate), q); err != nil {
+			return err
+		}
 	}
 	if err := t.checkBuild(nodes, info); err != nil {
 		return err
 	}
-	if err := t.warnSlotsInUse(nodes); err != nil {
+	if err := t.warnStreamInUse(nodes); err != nil {
 		return err
 	}
 	ref, err := t.referenceNode(nodes, info)
@@ -119,27 +130,50 @@ func (t *Task) Build() error {
 	if err != nil {
 		return err
 	}
-	return t.storeWhileHeld(nodes, info, blocks, hashes, snaps)
+	return t.storeOnNodes(nodes, info, blocks, hashes, snaps)
 }
 
-// storeWhileHeld holds the slot of blockmap on every node, stores the block
-// list on every node and releases the slots.
-func (t *Task) storeWhileHeld(nodes []*nodeState, info *tableInfo, blocks []slicer.Block, hashes map[string][][]byte,
-	snaps map[string]*buildSnapshot) error {
-	holds, err := t.holdSlots(nodes)
-	if err != nil {
-		return err
+// hasBlockList reports whether table q has a block list on any node. The
+// command must already show b when it asks: only build and teardown-table
+// add or remove a block list, and both stop while b is shown, so the answer
+// stays valid for the whole run. blockmap teardown with --force ignores the
+// claims and is not covered.
+func (t *Task) hasBlockList(nodes []*nodeState, q string) (bool, error) {
+	for _, n := range nodes {
+		names, err := builtTables(t.Ctx, n.pool)
+		if err != nil {
+			return false, fmt.Errorf("node %s: %w", n.name, err)
+		}
+		if slices.Contains(names, q) {
+			return true, nil
+		}
 	}
-	defer releaseSlots(holds)
-	return t.storeOnNodes(nodes, info, blocks, hashes, snaps, holds)
+	return false, nil
+}
+
+// warnStreamInUse warns about each node where another blockmap command,
+// such as listen, reads the slot of blockmap now. build waits for it before
+// it stores the block list there, and does not stop it.
+func (t *Task) warnStreamInUse(nodes []*nodeState) error {
+	for _, n := range nodes {
+		o, err := t.sharerOn(n, claimSet(letterStream))
+		if err != nil {
+			return err
+		}
+		if o != nil {
+			logger.Warn("node %s: %s reads slot %s; after the hashing, build waits until it ends; "+
+				"stop blockmap listen to let build finish, and start it again after build", n.name, o.holder(), n.slot)
+		}
+	}
+	return nil
 }
 
 // checkBuild returns an error when the options of build are not valid, or
 // the replica identity of the table on a node does not give the key of a
 // change.
 func (t *Task) checkBuild(nodes []*nodeState, info *tableInfo) error {
-	if t.BlockSize <= 0 || t.Workers <= 0 || t.SlotWait <= 0 {
-		return fmt.Errorf("block size, workers and slot wait must be positive")
+	if t.BlockSize <= 0 || t.Workers <= 0 {
+		return fmt.Errorf("block size and workers must be positive")
 	}
 	for _, n := range nodes {
 		if problem := info.shapes[n.name].IdentityProblem(); problem != "" {
@@ -343,61 +377,92 @@ func (t *Task) hashOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer.
 	return hashes, errors.Join(errs...)
 }
 
-// storeOnNodes stores the block list on every node, with one generation,
-// while build holds the slots of holds. On each node one transaction stores
-// the block list, marks dirty the blocks of the changes that the snapshot
-// of the node does not see, and checks that build still holds the slot of
-// the node and that the table is still in the publication of blockmap.
-// After the commit it checks the slot again. Its error names the nodes
-// where it stored the list: the lists of the table can then come from
-// different builds, and table-diff refuses them until build runs again.
+// storeOnNodes adds s to the claim of build on every node and then stores
+// the block list on every node, with one generation. It waits where another
+// blockmap command shows s and keeps the nodes that it already has, so it
+// stores nothing while one node is busy. Every command that waits for s
+// takes it in the order of the node names: with any other order, two such
+// commands could each hold s on one node and wait for each other forever.
+// build keeps s until its sessions end. Its error names the nodes where it
+// stored the list: the lists of the table can then come from different
+// builds, and table-diff refuses them until build runs again.
 func (t *Task) storeOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer.Block, hashes map[string][][]byte,
-	snaps map[string]*buildSnapshot, holds map[string]*slotHold) error {
+	snaps map[string]*buildSnapshot) error {
+	for _, n := range sortedByName(nodes) {
+		if _, err := t.takeStream(n, true); err != nil {
+			return err
+		}
+	}
 	generation := newGeneration()
 	var done []string
 	for _, n := range nodes {
-		if err := t.storeOnNode(n, info, blocks, hashes[n.name], snaps[n.name], holds[n.name], generation); err != nil {
+		if err := t.storeOnNode(n, info, blocks, hashes[n.name], snaps[n.name], generation); err != nil {
 			return t.partialError(done, n.name, fmt.Errorf("node %s: %w", n.name, err))
 		}
 		done = append(done, n.name)
 		logger.Info("Stored %d blocks of %s on node %s, generation %s",
 			len(blocks), t.QualifiedTableName, n.name, generation.Format(generationLayout))
-		if err := t.checkHoldAfterStore(n, info, holds[n.name]); err != nil {
-			return t.partialError(done, n.name, fmt.Errorf("node %s: %w", n.name, err))
-		}
 	}
 	return nil
 }
 
-// storeOnNode stores the block list on node n with the generation, in one
-// transaction.
+// errSlotInUse means that a process uses the slot of blockmap while build
+// shows s.
+var errSlotInUse = errors.New("a process uses the slot of blockmap")
+
+// storeOnNode stores the block list on node n with the generation, while
+// build shows s there. No other blockmap command reads the slot then, so
+// the slot does not move and the position read in the transaction is where
+// the next stream of the slot starts. The blocks of the changes that snap does not see and that
+// come before this position are marked dirty in the same transaction, so
+// the block list and these marks commit together. A process that uses the
+// slot, such as one outside blockmap or a walsender that has not ended yet,
+// makes build write this to the log and try again after a short pause,
+// until the wait limit is over.
 func (t *Task) storeOnNode(n *nodeState, info *tableInfo, blocks []slicer.Block, hashes [][]byte,
-	snap *buildSnapshot, hold *slotHold, generation time.Time) error {
-	return pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
-		if err := t.storeBlocks(tx, n, info, blocks, hashes, generation); err != nil {
-			return fmt.Errorf("failed to store the blocks: %w", err)
+	snap *buildSnapshot, generation time.Time) error {
+	for {
+		var pid *int32
+		err := pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
+			var err error
+			if pid, err = queries.GetActiveSlotPID(t.Ctx, tx, n.slot); err != nil || pid != nil {
+				return errors.Join(err, errSlotInUse)
+			}
+			target, err := slotPosition(t.Ctx, tx, n.slot)
+			if err != nil {
+				return err
+			}
+			if err := t.storeBlocks(tx, n, info, blocks, hashes, generation); err != nil {
+				return fmt.Errorf("failed to store the blocks: %w", err)
+			}
+			if err := t.catchUp(tx, n, info, snap, target); err != nil {
+				return fmt.Errorf("failed to read the changes after the snapshot of build: %w", err)
+			}
+			return t.checkInPublication(tx, n, info)
+		})
+		if pid == nil {
+			return err
 		}
-		if err := t.catchUp(tx, n, info, snap, hold.point); err != nil {
-			return fmt.Errorf("failed to read the changes after the snapshot of build: %w", err)
+		logger.Info("node %s: process %d uses slot %s; build waits until it ends", n.name, *pid, n.slot)
+		if err := t.pauseWait(n, fmt.Sprintf("process %d", *pid)); err != nil {
+			return err
 		}
-		return t.checkHold(tx, n, info, hold)
-	})
+	}
 }
 
-// checkHoldAfterStore marks every block of the new block list on node n
-// dirty if build no longer holds the slot after the commit of the list. If
-// build lost the slot before the commit, a stream that did not know the new
-// list may have read the slot and skipped the changes of the table.
-func (t *Task) checkHoldAfterStore(n *nodeState, info *tableInfo, h *slotHold) error {
-	held, err := t.holdsSlot(n.pool, n, h)
-	if err != nil || held {
+// checkInPublication returns an error if the table is no longer in the
+// publication of blockmap on node n. Without the table in the publication
+// the changes of the table are not in the slot, so nothing would mark its
+// blocks.
+func (t *Task) checkInPublication(tx pgx.Tx, n *nodeState, info *tableInfo) error {
+	var inPub bool
+	if err := tx.QueryRow(t.Ctx, inPublicationSQL, n.publication, info.schema, info.table).Scan(&inPub); err != nil { // nosemgrep
 		return err
 	}
-	if _, err := n.pool.Exec(t.Ctx, markAllSQL(info.schema, info.table)); err != nil { // nosemgrep
-		return fmt.Errorf("failed to mark the blocks of %s.%s dirty: %w", info.schema, info.table, err)
+	if !inPub {
+		return fmt.Errorf("%s.%s left publication %s during the build; "+
+			"its changes in the meantime are not in the slot; run blockmap build again", info.schema, info.table, n.publication)
 	}
-	logger.Warn("node %s: build lost slot %s while it stored the block list of %s.%s; all its blocks are marked dirty",
-		n.name, n.slot, info.schema, info.table)
 	return nil
 }
 
@@ -414,9 +479,7 @@ func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnap
 	}
 	only := &node{name: n.name, pool: n.pool, publication: n.publication,
 		tables: map[string]*tableInfo{info.schema + "." + info.table: info}}
-	if err := only.readOIDs(t.Ctx); err != nil {
-		return err
-	}
+	only.readOIDs()
 	used := false
 	connect := func(ctx context.Context, from pglogrepl.LSN) (replConn, error) {
 		if used {
