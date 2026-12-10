@@ -775,6 +775,9 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 		if err := queries.CreateCDCMetadataTable(m.Ctx, tx); err != nil {
 			return fmt.Errorf("create cdc metadata table: %w", err)
 		}
+		if err := queries.CreateSpoolMarkTable(m.Ctx, tx, m.aceSchema()); err != nil {
+			return err
+		}
 		if err := cdc.SetupPublication(m.Ctx, tx, publicationName); err != nil {
 			return fmt.Errorf("setup publication: %w", err)
 		}
@@ -2195,7 +2198,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			name := fmt.Sprint(nodeInfo["Name"])
 			if m.underListen(name) {
 				// mtree listen reads the slot of the node and keeps its
-				// trees; the diff compares the tree that it keeps.
+				// trees; the command works on the tree that it keeps.
 				skipped[i] = name
 				continue
 			}
@@ -2280,7 +2283,11 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			return err
 		}
 
-		tx, err := conn.Begin(m.Ctx)
+		// The isolation level is set here and not taken from the server or
+		// the role: under REPEATABLE READ or SERIALIZABLE the statements
+		// after the lock of the tree keep a snapshot from before the lock
+		// and miss the marks that CDC committed while the lock waited.
+		tx, err := conn.BeginTx(m.Ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
 			return err
 		}
@@ -2300,6 +2307,14 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 		if err := m.hashVersionError(hashVersion, nodeInfo["Name"]); err != nil {
 			return err
+		}
+		// The lock waits for the apply transactions of CDC that hold the
+		// tree, and makes the next ones wait until the commit. So each next
+		// statement, and each hash worker started after it, sees all marks
+		// that CDC committed, and CDC marks a later change only after this
+		// transaction has stored its hashes.
+		if err := queries.LockTree(m.Ctx, tx, mtreeTableName); err != nil {
+			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
 		}
 		hashEncoding, err := queries.GetHashEncoding(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
@@ -3002,8 +3017,8 @@ func (m *MerkleTreeTask) resultManifest() utils.DiffResultManifest {
 // data and rebuilds the parent chain, in one transaction on one node. Used
 // when a diff resolves a leaf-hash mismatch as a false positive: the data
 // matches, so only the stored hash is behind, and without a refresh the
-// phantom mismatch would recur on every diff until a full rebuild. Blocks
-// dirtied concurrently by CDC keep their dirty state and counters for the
+// phantom mismatch would recur on every diff until a full rebuild. Other
+// blocks that CDC marked dirty keep their dirty state and counters for the
 // next update.
 func (m *MerkleTreeTask) refreshStaleLeaves(pool *pgxpool.Pool, nodeName any, positions []int64) error { //nolint:gocyclo // linear mark->rehash->rebuild->clear pipeline; the count is per-step error returns, not branching logic
 	mtreeTableIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}
@@ -3015,7 +3030,11 @@ func (m *MerkleTreeTask) refreshStaleLeaves(pool *pgxpool.Pool, nodeName any, po
 	if err != nil {
 		return err
 	}
-	tx, err := conn.Begin(m.Ctx)
+	// The isolation level is set here and not taken from the server or the
+	// role: under REPEATABLE READ or SERIALIZABLE the statements after the
+	// lock of the tree keep a snapshot from before the lock and miss the
+	// marks that CDC committed while the lock waited.
+	tx, err := conn.BeginTx(m.Ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -3026,16 +3045,21 @@ func (m *MerkleTreeTask) refreshStaleLeaves(pool *pgxpool.Pool, nodeName any, po
 	if err := m.checkHashVersion(tx, nodeName, false /* allowOtherBasis */); err != nil {
 		return err
 	}
+	// The lock waits for the apply transactions of CDC that hold the tree,
+	// and makes the next ones wait until the commit, so a mark that CDC
+	// commits is not cleared by a hash that did not see its change.
+	if err := queries.LockTree(m.Ctx, tx, mtreeTableName); err != nil {
+		return fmt.Errorf("node %v: %w", nodeName, err)
+	}
 	if err := queries.MarkLeavesDirtyByPositions(m.Ctx, tx, mtreeTableName, positions); err != nil {
 		return err
 	}
 	// Reuse the update pipeline: fetch the (now dirty) block ranges, rehash
-	// them from the live table, rebuild parents, clear the flags -- but only
-	// for the requested positions. GetDirtyAndNewBlocks also returns blocks a
-	// concurrent CDC consumer dirtied; rehash-and-clear on those would zero
-	// their counters without split evaluation and could clear a dirty flag for
-	// a change committed after the hash read. Leaving them dirty hands them to
-	// the next update, which owns that logic.
+	// them from the live table, rebuild parents and clear the flags, but
+	// only for the requested positions. The dirty blocks also include blocks
+	// that CDC marked before the lock; a rehash and clear of those would
+	// zero their counters without the split check. Leaving them dirty hands
+	// them to the next update, which owns that logic.
 	blocks, err := queries.GetDirtyAndNewBlocks(m.Ctx, tx, mtreeTableName, m.SimplePrimaryKey, m.Key)
 	if err != nil {
 		return err

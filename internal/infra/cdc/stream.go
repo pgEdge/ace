@@ -146,6 +146,10 @@ type stream struct {
 	// another drain on the slot cannot store a later position before it.
 	// It may be nil.
 	checkpoint func(pos pglogrepl.LSN) error
+	// idle is called in the applier goroutine every idleInterval while no
+	// item comes. An error stops the stream as a failed apply does. It may
+	// be nil.
+	idle func() error
 
 	// State of the reading goroutine.
 	conn       replConn
@@ -208,6 +212,17 @@ func (s *stream) appliedLSN() pglogrepl.LSN {
 	return pglogrepl.LSN(s.applied.Load())
 }
 
+// applierFailed reports whether the applier has stopped with an error. After
+// it returns true, failErr holds the error.
+func (s *stream) applierFailed() bool {
+	select {
+	case <-s.failed:
+		return true
+	default:
+		return false
+	}
+}
+
 // run streams the changes from start and applies them until the stream
 // ends: a bounded drain ends at its target, a continuous stream when ctx is
 // cancelled, and both on an error. It returns true when a bounded drain has
@@ -244,17 +259,48 @@ func (s *stream) run(ctx context.Context, start pglogrepl.LSN) (bool, error) {
 	return s.receive(ctx)
 }
 
+// idleInterval is the time between two calls of the idle work of the
+// applier while no item comes.
+const idleInterval = time.Second
+
 // runApplier applies the items of the queue one by one, in stream order.
+// While no item comes, it does the idle work.
 func (s *stream) runApplier(done chan struct{}) {
 	defer close(done)
-	for item := range s.queue {
+	var tick <-chan time.Time
+	if s.idle != nil {
+		ticker := time.NewTicker(idleInterval)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+	fail := func(err error) {
+		s.failErr = err
+		close(s.failed)
+		s.cancelRecv()
+	}
+	for {
+		var item applyItem
+		select {
+		case it, ok := <-s.queue:
+			if !ok {
+				return
+			}
+			item = it
+		case <-tick:
+			if s.stop.Load() {
+				return
+			}
+			if err := s.idle(); err != nil {
+				fail(err)
+				return
+			}
+			continue
+		}
 		if s.stop.Load() {
 			return
 		}
 		if err := s.apply(item); err != nil {
-			s.failErr = err
-			close(s.failed)
-			s.cancelRecv()
+			fail(err)
 			return
 		}
 		if item.end > s.appliedLSN() {
@@ -365,7 +411,8 @@ func (s *stream) waitApplied(ctx context.Context) error {
 // current transaction that is already passed to the applier comes again as
 // well and is applied again, which adds its inserts and deletes to the
 // counters once more. Leaf hashes are computed again from the table, so no
-// change is lost.
+// change is lost. When the applier has failed, reconnect returns its error
+// and does not connect.
 func (s *stream) reconnect(ctx context.Context) error {
 	if err := s.passPending(ctx); err != nil {
 		return err
@@ -373,14 +420,23 @@ func (s *stream) reconnect(ctx context.Context) error {
 	if err := s.waitApplied(ctx); err != nil {
 		return err
 	}
+	// The applier can fail also when it has no item to apply, in its idle
+	// work. Then no new connection is needed: the stream ends with the error.
+	if s.applierFailed() {
+		return s.failErr
+	}
 	s.batch = nil
 	s.inTx = false
 	start := s.appliedLSN()
 	if s.connected {
 		logger.Info("No connection, trying to reconnect from LSN %s", start)
 	}
-	conn, interval, err := s.connect(ctx, start)
+	// The connect uses recvCtx, so that a failure of the applier stops it.
+	conn, interval, err := s.connect(s.recvCtx, start)
 	if err != nil {
+		if s.applierFailed() {
+			return s.failErr
+		}
 		if !s.continuous {
 			return err
 		}
@@ -388,6 +444,8 @@ func (s *stream) reconnect(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-s.failed:
+			return s.failErr
 		case <-time.After(s.retryDelay):
 		}
 		return nil

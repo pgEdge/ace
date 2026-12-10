@@ -532,9 +532,10 @@ func TestMtreeTeardownTableOnHeldConnection(t *testing.T) {
 	}
 }
 
-// TestMtreeTableHoldListen checks that mtree listen holds the tables that
-// CDC tracks, so that mtree update of such a table stops, also of a table
-// that CDC starts to track while listen runs.
+// TestMtreeTableHoldListen checks that mtree teardown stops while mtree
+// listen runs, that mtree update and mtree table-diff run next to listen,
+// and that listen holds a table that CDC starts to track while listen runs,
+// so that mtree teardown-table of that table stops.
 func TestMtreeTableHoldListen(t *testing.T) {
 	h := newHoldEnv(t, "mtree_hold_listen")
 	n1 := h.env.ServiceN1
@@ -554,8 +555,13 @@ func TestMtreeTableHoldListen(t *testing.T) {
 		<-watched
 	}()
 
-	requireBusy(t, h.checked("mtree_hold_listen", "update").UpdateMtree(true), n1, "mtree listen")
 	requireBusy(t, h.task("mtree_hold_listen", "teardown").MtreeTeardown(), n1, "mtree listen")
+
+	// mtree update runs next to listen. It does not read the slot on the
+	// nodes where listen holds the table: listen applies the changes.
+	update := h.checked("mtree_hold_listen", "update")
+	require.NoError(t, update.UpdateMtree(true))
+	assert.ElementsMatch(t, []string{n1, h.env.ServiceN2}, update.CDCSkippedNodes)
 
 	// mtree table-diff runs next to listen. It compares the trees that
 	// listen keeps, and its result is incomplete.
@@ -592,7 +598,7 @@ func TestMtreeTableHoldListen(t *testing.T) {
 		}
 	})
 	require.NoError(t, h.checked("mtree_hold_listen_new", "build").BuildMtree())
-	requireBusy(t, h.checked("mtree_hold_listen_new", "update").UpdateMtree(true), n1, "mtree listen")
+	requireBusy(t, h.task("mtree_hold_listen_new", "teardown-table").MtreeTeardownTable(), n1, "mtree listen")
 }
 
 // TestMtreeTableHoldListenConnLost checks that mtree listen stops when the
