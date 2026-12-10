@@ -245,12 +245,12 @@ func (t *Task) openSnapshot(n *nodeState) (*buildSnapshot, error) {
 		closeConn(conn)
 		return nil, fmt.Errorf("node %s: failed to create the temporary slot of build: %w", n.name, err)
 	}
-	point, err := pglogrepl.ParseLSN(res.ConsistentPoint)
-	if err != nil {
-		closeConn(conn)
+	snap := &buildSnapshot{conn: conn, slot: slot, name: res.SnapshotName}
+	if snap.point, err = pglogrepl.ParseLSN(res.ConsistentPoint); err != nil {
+		snap.close()
 		return nil, fmt.Errorf("node %s: failed to parse consistent point %s: %w", n.name, res.ConsistentPoint, err)
 	}
-	return &buildSnapshot{conn: conn, slot: slot, name: res.SnapshotName, point: point}, nil
+	return snap, nil
 }
 
 // nodeInfo returns the connection data of the node name of the task, or
@@ -269,12 +269,32 @@ func buildSlotName() string {
 	return "ace_blockmap_build_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 }
 
-// closeSnapshots closes the snapshots of build; their slots are dropped.
+// closeSnapshots drops the temporary slots of the snapshots of build and
+// closes their connections, so that no slot of build is left when build
+// ends. A connection that the read of its slot has already closed is
+// skipped: that read dropped the slot, or reported that it could not end
+// normally.
 func closeSnapshots(snaps map[string]*buildSnapshot) {
 	for name, s := range snaps {
-		closeConn(s.conn)
+		if !s.conn.IsClosed() {
+			s.close()
+		}
 		delete(snaps, name)
 	}
+}
+
+// close drops the temporary slot of s and closes its connection.
+func (s *buildSnapshot) close() {
+	if err := s.dropSlot(); err != nil {
+		logger.Warn("could not drop temporary slot %s: %v; the server drops it when the session ends", s.slot, err)
+	}
+	closeConn(s.conn)
+}
+
+// dropSlot drops the temporary slot of s on the connection of s, which owns
+// it. No stream of the slot may run on that connection.
+func (s *buildSnapshot) dropSlot() error {
+	return pglogrepl.DropReplicationSlot(context.Background(), s.conn, s.slot, pglogrepl.DropReplicationSlotOptions{})
 }
 
 // closeConn closes a replication connection within closeTimeout.
@@ -360,8 +380,8 @@ func (t *Task) checkHoldAfterStore(n *nodeState, info *tableInfo, h *slotHold) e
 // position where the next stream of the slot of blockmap starts: the
 // snapshot does not see them, and the next stream does not give them. It
 // reads them from the temporary slot of snap with the code of listen, for
-// this table only, and marks the blocks in tx. The read closes the
-// connection of snap.
+// this table only, and marks the blocks in tx. After a normal end of the
+// read, the slot is dropped; the read closes the connection of snap.
 func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnapshot, target pglogrepl.LSN) error {
 	if target <= snap.point {
 		return nil
@@ -385,6 +405,7 @@ func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnap
 	logger.Info("node %s: reading the changes of %s from %s to %s", n.name, t.QualifiedTableName, snap.point, target)
 	work := context.WithoutCancel(t.Ctx)
 	s := t.newStream(work, only, false, target, connect)
+	s.afterEnd = snap.dropSlot
 	// Only the applier uses tx. The receiver reads the keys of tables on
 	// other connections of the pool, so the two never use tx at once.
 	l := &listener{n: only}

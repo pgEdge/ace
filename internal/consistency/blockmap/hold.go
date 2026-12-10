@@ -37,13 +37,15 @@ const (
 // slotHold is the slot of blockmap on one node while build holds it. build
 // starts a stream of the slot and drops the changes, so no other process
 // can read the slot and the slot does not move. point is the position where
-// the next stream of the slot starts.
+// the next stream of the slot starts. failed is true when the stream failed
+// before the hold was released; it is set before done is closed.
 type slotHold struct {
-	slot  string
-	conn  *pgconn.PgConn
-	point pglogrepl.LSN
-	stop  context.CancelFunc
-	done  chan struct{}
+	slot   string
+	conn   *pgconn.PgConn
+	point  pglogrepl.LSN
+	stop   context.CancelFunc
+	done   chan struct{}
+	failed bool
 }
 
 // warnSlotsInUse warns about each node where a process uses the slot of
@@ -140,7 +142,7 @@ func (t *Task) holdSlot(n *nodeState) (*slotHold, int32, error) {
 	}
 	point, err := slotPosition(t.Ctx, n.pool, n.slot)
 	if err != nil {
-		closeConn(conn)
+		endAndClose(pgReplConn{conn: conn}, 0, nil)
 		return nil, 0, fmt.Errorf("node %s: %w", n.name, err)
 	}
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Ctx))
@@ -152,7 +154,8 @@ func (t *Task) holdSlot(n *nodeState) (*slotHold, int32, error) {
 
 // keep answers the server until ctx ends: it sends a status update with
 // the held position every statusInterval and when the server asks for one,
-// and drops the changes. It ends when the connection fails.
+// and drops the changes. It ends when the connection fails, and then sets
+// failed.
 func (h *slotHold) keep(ctx context.Context) {
 	defer close(h.done)
 	next := time.Now()
@@ -160,6 +163,7 @@ func (h *slotHold) keep(ctx context.Context) {
 		if !time.Now().Before(next) {
 			if err := (pgReplConn{conn: h.conn}).SendStatus(ctx, h.point); err != nil {
 				logger.Warn("failed to send a status update on slot %s: %v", h.slot, err)
+				h.failed = true
 				return
 			}
 			next = time.Now().Add(statusInterval)
@@ -168,6 +172,7 @@ func (h *slotHold) keep(ctx context.Context) {
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("the stream that holds slot %s failed: %v", h.slot, err)
+				h.failed = true
 			}
 			return
 		}
@@ -208,11 +213,18 @@ func askedForStatus(data []byte) bool {
 	return err == nil && k.ReplyRequested
 }
 
-// release ends the hold: the slot becomes free.
+// release ends the hold. If the stream works, release ends it by the
+// protocol with a last status update at the held position, and the slot is
+// free when release returns. A failed stream is closed as it is.
 func (h *slotHold) release() {
 	h.stop()
 	<-h.done
-	closeConn(h.conn)
+	c := pgReplConn{conn: h.conn}
+	if h.failed {
+		closeBroken(c)
+		return
+	}
+	endAndClose(c, h.point, nil)
 }
 
 // releaseSlots releases every slot of holds.

@@ -32,6 +32,8 @@ type replConn interface {
 	// SendStatus sends a standby status update with pos as the write, flush
 	// and apply positions.
 	SendStatus(ctx context.Context, pos pglogrepl.LSN) error
+	// SendCopyDone sends CopyDone: the client ends the stream.
+	SendCopyDone() error
 	Close(ctx context.Context) error
 }
 
@@ -56,8 +58,87 @@ func (c pgReplConn) SendStatus(ctx context.Context, pos pglogrepl.LSN) error {
 	return pglogrepl.SendStandbyStatusUpdate(ctx, c.conn, pglogrepl.StandbyStatusUpdate{WALWritePosition: pos})
 }
 
+// SendCopyDone bounds the write with a deadline on the connection, as
+// SendStatus does.
+func (c pgReplConn) SendCopyDone() error {
+	netConn := c.conn.Conn()
+	if err := netConn.SetWriteDeadline(time.Now().Add(statusWriteTimeout)); err != nil {
+		return err
+	}
+	defer netConn.SetWriteDeadline(time.Time{})
+	c.conn.Frontend().Send(&pgproto3.CopyDone{})
+	return c.conn.Frontend().Flush()
+}
+
 func (c pgReplConn) Close(ctx context.Context) error {
 	return c.conn.Close(ctx)
+}
+
+// endStream ends the stream of c by the protocol, as pg_recvlogical and the
+// apply worker of PostgreSQL do: it sends CopyDone and reads the rest of the
+// stream up to ReadyForQuery. The server releases the slot before it sends
+// ReadyForQuery, so the slot is free when endStream returns nil. The data
+// and keepalive messages that come after CopyDone are dropped without a
+// reply; the slot does not move, and the server sends every change that no
+// status update confirmed again to the next stream.
+//
+// The read has no time limit. After CopyDone the server can first send the
+// rest of the transaction that it decodes now. A lost network gives a read
+// error through TCP keepalive.
+func endStream(c replConn) error {
+	if err := c.SendCopyDone(); err != nil {
+		return fmt.Errorf("failed to send CopyDone: %w", err)
+	}
+	for {
+		msg, err := c.ReceiveMessage(context.Background())
+		if err != nil {
+			return fmt.Errorf("failed to read the end of the stream: %w", err)
+		}
+		switch msg := msg.(type) {
+		case *pgproto3.ReadyForQuery:
+			return nil
+		case *pgproto3.ErrorResponse:
+			logger.Warn("the server reported an error at the end of the replication stream: %s (SQLSTATE %s)",
+				msg.Message, msg.Code)
+		}
+	}
+}
+
+// endAndClose ends the stream of c by the protocol and closes c. If pos is
+// not zero, it first sends a last status update with pos; no status update
+// follows CopyDone. after, if not nil, runs on c after a normal end of the
+// stream. If a step fails, c is closed as it is, and the slot can stay busy
+// until the walsender of c exits.
+func endAndClose(c replConn, pos pglogrepl.LSN, after func() error) {
+	var err error
+	if pos != 0 {
+		err = c.SendStatus(context.Background(), pos)
+	}
+	if err == nil {
+		err = endStream(c)
+	}
+	if err == nil && after != nil {
+		err = after()
+	}
+	if err != nil {
+		logger.Warn("could not end the replication connection normally: %v; the slot can stay busy for a short time", err)
+	}
+	closeReplConn(c)
+}
+
+// closeBroken closes c, whose stream failed. The stream cannot end by the
+// protocol, so the slot can stay busy until the walsender of c exits.
+func closeBroken(c replConn) {
+	logger.Warn("closing the replication connection without a normal end of the stream; " +
+		"the slot can stay busy for a short time")
+	closeReplConn(c)
+}
+
+// closeReplConn closes c within closeTimeout.
+func closeReplConn(c replConn) {
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	c.Close(ctx)
 }
 
 // tableRef names a published table whose blocks are all to be marked
@@ -140,6 +221,9 @@ type stream struct {
 	loadKey func(rel *pglogrepl.RelationMessage) (*tableKey, error)
 	// apply does the work of one item. It runs in the applier goroutine.
 	apply func(item applyItem) error
+	// afterEnd, if not nil, runs on the connection after a normal end of the
+	// stream, before the connection is closed.
+	afterEnd func() error
 
 	// State of the reading goroutine.
 	conn       replConn
@@ -203,8 +287,9 @@ func (s *stream) appliedLSN() pglogrepl.LSN {
 // ends: a bounded drain ends at its target, a continuous stream when ctx is
 // cancelled, and both on an error. It returns true when a bounded drain has
 // received and applied everything up to its target. When run returns, the
-// applier has stopped and the connection is closed, and the applied
-// position of the stream is final.
+// applier has stopped, the stream has ended by the protocol if its
+// connection works, the connection is closed, and the applied position of
+// the stream is final.
 func (s *stream) run(ctx context.Context, start pglogrepl.LSN) (bool, error) {
 	s.relations = make(map[uint32]*pglogrepl.RelationMessage)
 	s.tableKeys = make(map[uint32]*tableKey)
@@ -226,10 +311,8 @@ func (s *stream) run(ctx context.Context, start pglogrepl.LSN) (bool, error) {
 		close(s.queue)
 		<-applierDone
 		if s.conn != nil {
-			if err := s.conn.SendStatus(context.WithoutCancel(ctx), s.appliedLSN()); err != nil {
-				logger.Debug("standby status update before close failed: %v", err)
-			}
-			s.dropConn()
+			endAndClose(s.conn, s.appliedLSN(), s.afterEnd)
+			s.conn = nil
 		}
 	}()
 	return s.receive(ctx)
@@ -266,11 +349,9 @@ func (s *stream) sendStatus(ctx context.Context) {
 	s.nextStatus = time.Now().Add(statusInterval)
 }
 
-// dropConn closes the connection, within closeTimeout.
+// dropConn closes the connection after it failed.
 func (s *stream) dropConn() {
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-	defer cancel()
-	s.conn.Close(ctx)
+	closeBroken(s.conn)
 	s.conn = nil
 }
 
