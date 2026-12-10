@@ -34,8 +34,9 @@ const maxFilterBlocks = 1000
 var ErrNoBlockList = errors.New("no block list")
 
 // narrowConns is the largest number of connections that the work with the
-// block lists of table-diff uses on a node at the same time: one of its
-// pool and one replication connection.
+// block lists of table-diff uses on a node at the same time: one session
+// of its pool and one replication connection while it reads the slot, or
+// the old and the new session while its claim changes.
 const narrowConns = 2
 
 // Narrow makes the block lists of the table of the task fresh on every node,
@@ -61,7 +62,7 @@ func (t *Task) Narrow() (string, error) {
 	}
 	q := schema + "." + table
 	nodes, err := t.loadNodes(func(states []*nodeState) error {
-		if err := t.claimTable(states, t.QualifiedTableName, true, false); err != nil {
+		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
 		}
 		return t.listGeneration(states, schema, table)
@@ -240,14 +241,9 @@ func (t *Task) freshOnNode(n *node, info *tableInfo) error {
 // not marked yet is found by a later comparison, and the node is added to
 // SlotSkippedNodes.
 func (t *Task) markIfFree(n *node) error {
-	pid, err := queries.GetActiveSlotPID(t.Ctx, n.pool, n.slot)
-	if err != nil {
+	read, err := t.streamIfFree(n)
+	if err != nil || read {
 		return err
-	}
-	if pid == nil {
-		if err := t.stream(t.Ctx, n, false); !errors.Is(err, ErrSlotBusy) {
-			return err
-		}
 	}
 	pos, err := slotPosition(t.Ctx, n.pool, n.slot)
 	if err != nil {

@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
-	"github.com/pgedge/ace/internal/consistency/claim"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
@@ -58,22 +57,24 @@ type nodeState struct {
 	slotPID *int32
 	// slotExists is true if the recorded slot exists on the node.
 	slotExists bool
+	// claim is the claim that the sessions of the command show on the node.
+	claim claimSet
 }
 
-// openNodes opens a pool to every node of the task and reads the state of
-// blockmap on it. It only reads. Before it reads, it connects to every
-// node, so that its error names all nodes that it cannot connect to. The
-// caller closes the pools.
-func (t *Task) openNodes() ([]*nodeState, error) {
+// openNodes opens a pool to every node of the task, with sessions that show
+// the claim c, and reads the state of blockmap on it. It only reads. Before
+// it reads, it connects to every node, so that its error names all nodes
+// that it cannot connect to. The caller closes the pools.
+func (t *Task) openNodes(c claimSet) ([]*nodeState, error) {
 	var nodes []*nodeState
 	for _, nodeInfo := range t.ClusterNodes {
 		name := fmt.Sprint(nodeInfo["Name"])
-		pool, err := t.openPool(nodeInfo, claim.Claim{})
+		pool, err := t.openPool(nodeInfo, c)
 		if err != nil {
 			closeNodes(nodes)
 			return nil, fmt.Errorf("failed to get connection pool for node %s: %w", name, err)
 		}
-		nodes = append(nodes, &nodeState{name: name, info: nodeInfo, pool: pool})
+		nodes = append(nodes, &nodeState{name: name, info: nodeInfo, pool: pool, claim: c})
 	}
 	if err := t.checkConnect(nodes); err != nil {
 		closeNodes(nodes)
@@ -198,12 +199,12 @@ func (t *Task) Init() error {
 	if err := checkNames(); err != nil {
 		return err
 	}
-	nodes, err := t.openTaskNodes()
+	nodes, err := t.openTaskNodes(claimSet(letterExclusive))
 	if err != nil {
 		return err
 	}
 	defer closeNodes(nodes)
-	if err := t.checkClaims(nodes, "", func(claim.Session) bool { return false }); err != nil {
+	if err := t.checkConflicts(nodes, ""); err != nil {
 		return fmt.Errorf("%w; no node was changed", err)
 	}
 	var todo []int
@@ -354,13 +355,13 @@ func createSlot(ctx context.Context, nodeInfo map[string]any, slot string) error
 	return nil
 }
 
-// openTaskNodes checks the options of the task and opens its nodes. The
-// caller closes the pools.
-func (t *Task) openTaskNodes() ([]*nodeState, error) {
+// openTaskNodes checks the options of the task and opens its nodes, with
+// sessions that show the claim c. The caller closes the pools.
+func (t *Task) openTaskNodes(c claimSet) ([]*nodeState, error) {
 	if err := t.validateCommon(); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
 	}
-	return t.openNodes()
+	return t.openNodes(c)
 }
 
 // slotBusyError returns an error for the first node where another process
@@ -378,21 +379,23 @@ func slotBusyError(nodes []*nodeState, hint string) error {
 // replication slot and the publication that blockmap init recorded there,
 // and the schema of blockmap with CASCADE. A node without the schema of
 // blockmap is not changed. Without Force, Teardown changes no node if
-// another blockmap command runs or another process uses the slot on one of
-// the nodes, and it stops at a node where a process takes the slot after
-// this check. On each node it drops the recorded slot first: without Force,
-// a process that uses the slot now stops the teardown of the node before
-// anything is dropped there. With Force, the process is ended.
+// another blockmap command runs on any node of the task, or if another
+// process uses the slot on one of the nodes. It checks the claims also on
+// nodes without blockmap, because an init can run there. It stops at a node
+// where a process takes the slot after this check. On each node it drops
+// the recorded slot first: without Force, a process that uses the slot now
+// stops the teardown of the node before anything is dropped there. With
+// Force, the process is ended.
 func (t *Task) Teardown() error {
 	t.command = "teardown"
-	nodes, err := t.openTaskNodes()
+	nodes, err := t.openTaskNodes(claimSet(letterExclusive))
 	if err != nil {
 		return err
 	}
 	defer closeNodes(nodes)
 	used := usedNodes(nodes)
 	if !t.Force {
-		if err := t.checkClaims(used, "", func(claim.Session) bool { return true }); err != nil {
+		if err := t.checkConflicts(nodes, ""); err != nil {
 			return fmt.Errorf("%w; no node was changed. HINT: wait for that command to end, or use --force", err)
 		}
 		if err := slotBusyError(used, "no node was changed. HINT: stop that process first, or use --force"); err != nil {
@@ -470,19 +473,20 @@ func (t *Task) dropSlot(n *nodeState) error {
 
 // TeardownTable removes the block list of the table of the task from every
 // node and takes the table out of the publication of blockmap. It does not
-// run while another process uses the slot on a node.
+// run while another blockmap command runs on a node of the task, or while
+// another process uses the slot on a node.
 func (t *Task) TeardownTable() error {
 	t.command = "teardown-table"
 	schema, table, err := splitTableName(t.QualifiedTableName)
 	if err != nil {
 		return err
 	}
-	nodes, err := t.openTaskNodes()
+	nodes, err := t.openTaskNodes(claimSet(letterExclusive))
 	if err != nil {
 		return err
 	}
 	defer closeNodes(nodes)
-	if err := t.claimTable(nodes, schema+"."+table, false, true); err != nil {
+	if err := t.checkConflicts(nodes, schema+"."+table); err != nil {
 		return err
 	}
 	if err := slotBusyError(nodes, "stop it before blockmap teardown-table"); err != nil {
