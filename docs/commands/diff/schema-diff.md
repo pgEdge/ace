@@ -47,6 +47,8 @@ table instead of its data or its mere presence.
 
 When `--ddl-only` is **not** set, every qualifying table invokes `table-diff` using the same block size, concurrency factor, output format, and override settings supplied here, so you get consistent behaviour between standalone and schema-driven comparisons.
 
+`--ddl-only` needs at least two selected nodes. With `--nodes all` on a cluster with one active node, the command fails.
+
 ### Scheduling runs
 
 Use `--schedule --every=<duration>` to keep a schema comparison running on a loop. This mode is only supported when ACE can run per-table diffs (omit `--ddl-only` and `--compare=structure`):

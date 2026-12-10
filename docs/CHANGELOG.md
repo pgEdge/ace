@@ -509,6 +509,11 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`schema-diff --ddl-only` reported success with one selected node.**
+  With `--nodes all` on a cluster with one active node, the command
+  printed `Not enough nodes to compare` and exited with success. Now it
+  fails with an error before it reads any node, as
+  `--compare=structure` does.
 - **`mtree build --analyse` did not run `ANALYZE`.** The option of the
   CLI and the `analyse` field of the HTTP API had no effect, so the build
   took the row estimates from the statistics the table already had.

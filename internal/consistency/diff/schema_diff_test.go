@@ -12,6 +12,7 @@
 package diff
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -435,5 +436,29 @@ func TestStructureDiffReport_OmitsEmptyMissingTables(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "missing_tables") {
 		t.Errorf("expected missing_tables to be omitted when empty, got: %s", encoded)
+	}
+}
+
+// unreachableNode is a node of the cluster config that nothing listens on.
+func unreachableNode(name string) map[string]any {
+	return map[string]any{
+		"Name":       name,
+		"PublicIP":   "127.0.0.1",
+		"Port":       "1",
+		"DBUser":     "ace",
+		"DBName":     "ace",
+		"DBPassword": "ace",
+	}
+}
+
+// With fewer than two selected nodes there is nothing to compare, and
+// --ddl-only fails before it reads any node instead of exiting with success.
+func TestSchemaObjectDiff_FewerThanTwoNodes(t *testing.T) {
+	for _, nodes := range [][]map[string]any{nil, {unreachableNode("n1")}} {
+		task := &SchemaDiffCmd{Ctx: context.Background(), SchemaName: "public", clusterNodes: nodes}
+		err := task.schemaObjectDiff()
+		if err == nil || !strings.Contains(err.Error(), "at least two nodes") {
+			t.Fatalf("schemaObjectDiff with %d node(s) = %v, want an error about at least two nodes", len(nodes), err)
+		}
 	}
 }
