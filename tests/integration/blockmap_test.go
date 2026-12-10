@@ -96,7 +96,7 @@ func TestBlockmapInitTeardown(t *testing.T) {
 		other.Release()
 	}
 	t.Cleanup(release)
-	_, err = other.Exec(ctx, "SELECT pg_catalog.set_config('application_name', 'ace bmap update w* 0123456789ab', false)")
+	_, err = other.Exec(ctx, "SELECT pg_catalog.set_config('application_name', 'ace bmap update u 0123456789ab', false)")
 	require.NoError(t, err)
 	err = newTestBlockmapTask([]string{serviceN1, serviceN2}).Teardown()
 	release()
@@ -115,6 +115,11 @@ func TestBlockmapInitTeardown(t *testing.T) {
 
 	// Teardown of a node without blockmap does nothing.
 	require.NoError(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Teardown())
+
+	// An init that runs on a node without blockmap stops teardown.
+	end := showOtherClaim(t, "ace bmap init x 0123456789ab")
+	require.ErrorIs(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Teardown(), utils.ErrTableBusy)
+	end()
 }
 
 func TestBlockmapInitRefusesForeignSchema(t *testing.T) {
@@ -670,7 +675,6 @@ func TestBlockmapBuildWhileListenRuns(t *testing.T) {
 	stopListen := startListen(t, 0)
 
 	task := newTestBlockmapTableTask(q)
-	task.SlotWait = 2 * time.Minute
 	built, joined, stop := startBuild(task)
 	defer stop()
 	waitForBuildSnapshot(t)
@@ -703,20 +707,42 @@ func TestBlockmapBuildWhileListenRuns(t *testing.T) {
 	require.Equal(t, []int64{0, 0}, dirty)
 }
 
-// TestBlockmapBuildSlotWaitEnds runs build while blockmap listen runs on
-// node 2 only, with a short slot wait. build gets the slot of node 1 but not
-// the one of node 2. It must stop, store nothing on either node and leave
-// listen alone.
-func TestBlockmapBuildSlotWaitEnds(t *testing.T) {
-	q := setupBlockmapTable(t, "bm_slot_wait", false)
+// TestBlockmapBuildWaitsForListen runs build while blockmap listen runs on
+// node 2 only. build waits for the stream of node 2 and keeps the stream of
+// node 1, so it stores nothing on either node until the user stops it, and
+// it leaves listen alone.
+func TestBlockmapBuildWaitsForListen(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_build_waits", false)
 	startListenOn(t, []string{serviceN2}, 0)
 	pid := slotPID(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	task := newTestBlockmapTableTask(q)
-	task.SlotWait = 2 * time.Second
-	require.ErrorContains(t, task.Build(), "did not free slot")
+	task.Ctx = ctx
+	require.ErrorIs(t, task.Build(), context.DeadlineExceeded)
 	require.Zero(t, metadataRowsOn(t, pgCluster.Node1Pool, q), "build must store nothing on node 1")
 	require.Zero(t, metadataRowsOn(t, pgCluster.Node2Pool, q), "build must store nothing on node 2")
 	require.Equal(t, pid, slotPID(t), "build must not stop listen")
+}
+
+// TestBlockmapListenWaitsForStream starts listen while a session of another
+// blockmap command shows s on node 2. listen must wait and must not read the
+// slot of node 2 until that command ends.
+func TestBlockmapListenWaitsForStream(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_listen_waits", false)
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	end := showOtherClaim(t, "ace bmap update us 0123456789ab")
+	ctx, cancel := context.WithCancel(context.Background())
+	task := newTestBlockmapTask([]string{serviceN1, serviceN2})
+	task.Ctx = ctx
+	done := make(chan error, 1)
+	go func() { done <- task.Listen(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	time.Sleep(2 * time.Second)
+	require.Nil(t, slotPID(t), "listen must not read the slot while another command shows s")
+	end()
+	require.Eventually(t, func() bool { return slotPID(t) != nil }, 30*time.Second, 100*time.Millisecond,
+		"listen did not read the slot after the other command ended")
 }
 
 // TestBlockmapListenConfirmsIdle writes only to a table without a block
@@ -1077,28 +1103,47 @@ func showOtherClaim(t *testing.T, name string) func() {
 
 // TestBlockmapClaims runs blockmap commands while a session of another
 // blockmap command shows its claim on node 2. A command must stop before it
-// changes anything when that claim is in its way, and run when it is not.
+// changes anything when that claim conflicts with its own, and run when it
+// does not.
 func TestBlockmapClaims(t *testing.T) {
-	ctx := context.Background()
 	q := setupBlockmapTable(t, "bm_claims", false)
 	require.NoError(t, newTestBlockmapTableTask(q).Build())
-	var oid uint32
-	require.NoError(t, pgCluster.Node2Pool.QueryRow(ctx, "SELECT $1::regclass::oid", q).Scan(&oid))
 	all := []string{serviceN1, serviceN2}
 
-	end := showOtherClaim(t, fmt.Sprintf("ace bmap build w%d 0123456789ab", oid))
+	// A build that replaces a block list shows bu.
+	end := showOtherClaim(t, "ace bmap build bu 0123456789ab")
 	require.ErrorIs(t, newTestBlockmapTableTask(q).Build(), utils.ErrTableBusy)
+	require.ErrorIs(t, newTestBlockmapTask(all).Update(), utils.ErrTableBusy)
 	require.ErrorIs(t, newTestBlockmapTableTask(q).TeardownTable(), utils.ErrTableBusy)
-	require.NoError(t, newTestBlockmapTask(all).Update(), "update does not claim one table")
 	end()
 
-	end = showOtherClaim(t, "ace bmap listen w* 0123456789ab")
+	// A build of new tables only shows b: update runs next to it.
+	end = showOtherClaim(t, "ace bmap build b 0123456789ab")
+	require.ErrorIs(t, newTestBlockmapTableTask(q).Build(), utils.ErrTableBusy)
+	require.NoError(t, newTestBlockmapTask(all).Update())
+	end()
+
+	// update shows u: a build that replaces a block list stops.
+	end = showOtherClaim(t, "ace bmap update u 0123456789ab")
+	require.ErrorIs(t, newTestBlockmapTableTask(q).Build(), utils.ErrTableBusy)
+	end()
+
+	// A stream shows s: teardown-table stops; update only hashes the dirty
+	// blocks again.
+	end = showOtherClaim(t, "ace bmap listen s 0123456789ab")
 	require.ErrorIs(t, newTestBlockmapTableTask(q).TeardownTable(), utils.ErrTableBusy)
 	require.Equal(t, 1, metadataRows(t, q), "a refused teardown-table must keep the block list")
-	require.NoError(t, newTestBlockmapTableTask(q).Build(), "build runs next to listen")
+	require.NoError(t, newTestBlockmapTask(all).Update())
 	end()
 
-	end = showOtherClaim(t, fmt.Sprintf("ace bmap teardown-table w%d 0123456789ab", oid))
+	// x is in the way of every command.
+	end = showOtherClaim(t, "ace bmap teardown-table x 0123456789ab")
+	require.ErrorIs(t, newTestBlockmapTask(all).Update(), utils.ErrTableBusy)
+	require.ErrorIs(t, newTestBlockmapTableTask(q).Build(), utils.ErrTableBusy)
+	end()
+
+	// A claim of another form is in the way of every command.
+	end = showOtherClaim(t, "ace bmap listen w* 0123456789ab")
 	require.ErrorIs(t, newTestBlockmapTask(all).Update(), utils.ErrTableBusy)
 	end()
 	require.NoError(t, newTestBlockmapTask(all).Update())
@@ -1122,7 +1167,7 @@ func TestBlockmapClaimSurvivesIdleTimeout(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	var claims int
 	require.NoError(t, pgCluster.Node2Pool.QueryRow(ctx,
-		"SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'ace bmap listen w* %'").Scan(&claims))
+		"SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'ace bmap listen s %'").Scan(&claims))
 	require.Positive(t, claims, "the server ended the idle sessions that show the claim of listen")
 }
 

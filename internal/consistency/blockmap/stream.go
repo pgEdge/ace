@@ -416,8 +416,7 @@ func (s *stream) waitApplied(ctx context.Context) error {
 // again, which does no harm: block hashes are computed again from the
 // table, so no change is lost. reconnect returns the error of the applier
 // once the applier has failed, and does not connect again. Some errors of
-// a connect end the stream: the slot no longer exists, another process uses
-// it, or the block lists changed.
+// a connect end the stream, such as a slot that no longer exists.
 func (s *stream) reconnect(ctx context.Context) error {
 	if err := s.passPending(ctx); err != nil {
 		return err
@@ -451,10 +450,11 @@ func (s *stream) reconnect(ctx context.Context) error {
 
 // connectEnds reports whether the error of a connect ends the stream. A
 // bounded drain does not connect again. A continuous stream ends when the
-// slot no longer exists or another process uses it, or when the block lists
-// changed.
+// slot no longer exists or the block lists changed. When another process
+// uses the slot, it tries again: the stream shows the claim s, so no other
+// blockmap command takes the slot.
 func (s *stream) connectEnds(err error) bool {
-	return !s.continuous || isNoSlotErr(err) || errors.Is(err, ErrSlotBusy) || errors.Is(err, ErrListsChanged)
+	return !s.continuous || isNoSlotErr(err) || errors.Is(err, ErrListsChanged)
 }
 
 // waitRetry waits retryDelay before the next connect. It returns the error

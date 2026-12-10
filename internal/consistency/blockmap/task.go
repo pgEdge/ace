@@ -90,9 +90,6 @@ type Task struct {
 	// poolSize is the size of the pool of each node, or 0 for the default
 	// size.
 	poolSize int
-	// SlotWait bounds the wait of build for the replication slot of
-	// blockmap on a node.
-	SlotWait time.Duration
 	// command is the name of the running command, as the application_name
 	// of its sessions shows it, for example "build".
 	command string
@@ -114,7 +111,6 @@ func NewTask() *Task {
 		RehashInterval: 10 * time.Second,
 		RehashBatch:    1000,
 		MaxDirtyPct:    30,
-		SlotWait:       10 * time.Minute,
 		Ctx:            context.Background(),
 	}
 }

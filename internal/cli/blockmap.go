@@ -82,7 +82,6 @@ func blockmapBuildFlags(commonFlags []cli.Flag) []cli.Flag {
 	return append([]cli.Flag{
 		&cli.IntFlag{Name: "block-size", Usage: "Rows per block", Value: 10000},
 		&cli.IntFlag{Name: "workers", Usage: "Hashing workers per node", Value: 4},
-		&cli.DurationFlag{Name: "slot-wait", Usage: "Longest wait for the replication slot of blockmap to become free before build stores the block list", Value: 10 * time.Minute},
 	}, commonFlags...)
 }
 
@@ -157,7 +156,6 @@ func BlockmapBuildCLI(cmd *cli.Command) error {
 	}
 	task.BlockSize = cmd.Int("block-size")
 	task.Workers = cmd.Int("workers")
-	task.SlotWait = cmd.Duration("slot-wait")
 	if err := task.Build(); err != nil {
 		return fmt.Errorf("error during blockmap build: %w", err)
 	}

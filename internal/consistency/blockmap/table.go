@@ -37,6 +37,8 @@ type tableInfo struct {
 	orders map[string]string
 	// shapes are the shapes of the table, per node.
 	shapes map[string]queries.TableShape
+	// oids are the oids of the table, per node.
+	oids map[string]uint32
 }
 
 // splitTableName returns the schema and the table of "schema.table".
@@ -55,6 +57,7 @@ func splitTableName(qualified string) (string, string, error) {
 
 // nodeTable is what one node tells about a table.
 type nodeTable struct {
+	oid       uint32
 	cols, key []string
 	keyCols   []keyColumn
 	castTypes map[string]string
@@ -74,6 +77,7 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 		schema: schema, table: table,
 		castTypes: map[string]map[string]string{},
 		shapes:    map[string]queries.TableShape{},
+		oids:      map[string]uint32{},
 	}
 	encodings := map[string]string{}
 	for _, n := range nodes {
@@ -83,6 +87,7 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 				return err
 			}
 			encodings[n.name] = nt.encoding
+			info.oids[n.name] = nt.oid
 			return info.addNode(n.name, nt)
 		})
 		if err != nil {
@@ -98,17 +103,31 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 	return info, nil
 }
 
-// readNodeTable reads schema.table on one node, in tx.
+// readNodeTable reads schema.table on one node, in tx. The queries find the
+// table by its name, each one again, so readNodeTable reads the oid of the
+// table before and after them: if the name came to another table in the
+// meantime, it returns an error instead of a definition made of two tables.
 func readNodeTable(ctx context.Context, tx pgx.Tx, schema, table string) (*nodeTable, error) {
+	oid, err := tableOID(ctx, tx, schema, table)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkPlainTable(ctx, tx, schema, table); err != nil {
 		return nil, err
 	}
-	nt := &nodeTable{}
+	nt := &nodeTable{oid: oid}
 	if err := nt.readColumns(ctx, tx, schema, table); err != nil {
 		return nil, err
 	}
 	if err := nt.readKey(ctx, tx, schema, table); err != nil {
 		return nil, err
+	}
+	again, err := tableOID(ctx, tx, schema, table)
+	if err != nil {
+		return nil, err
+	}
+	if again != oid {
+		return nil, fmt.Errorf("%s.%s was renamed while blockmap read it; start the command again", schema, table)
 	}
 	for _, k := range nt.key {
 		if slices.Contains(nt.notBase, k) {
@@ -187,6 +206,19 @@ func (nt *nodeTable) readKey(ctx context.Context, tx pgx.Tx, schema, table strin
 	}
 	nt.keyCols, err = readKeyColumns(ctx, tx, schema, table, nt.key)
 	return err
+}
+
+// tableOID returns the oid of schema.table, or an error if it does not
+// exist.
+func tableOID(ctx context.Context, tx pgx.Tx, schema, table string) (uint32, error) {
+	oid, found, err := queries.TableOID(ctx, tx, schema, table)
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, fmt.Errorf("table %s.%s not found", schema, table)
+	}
+	return oid, nil
 }
 
 // checkPlainTable returns an error if schema.table does not exist or is not

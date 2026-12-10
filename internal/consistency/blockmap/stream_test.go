@@ -184,22 +184,39 @@ func TestReconnectStopsWithoutSlot(t *testing.T) {
 	}
 }
 
-// TestReconnectStopsOnBusySlot checks that a continuous stream does not
-// connect again when another process uses the slot or when the block lists
-// changed: the stream would go on without a block list of a build.
-func TestReconnectStopsOnBusySlot(t *testing.T) {
-	for _, want := range []error{ErrSlotBusy, ErrListsChanged} {
-		calls := 0
-		s := failingStream(&calls)
-		s.connect = func(ctx context.Context, start pglogrepl.LSN) (replConn, error) {
-			calls++
-			return nil, fmt.Errorf("%w: test", want)
-		}
-		if err := s.reconnect(shortContext(t)); !errors.Is(err, want) {
-			t.Fatalf("reconnect returned %v, want %v", err, want)
-		}
-		if calls != 1 {
-			t.Fatalf("reconnect connected %d times, want 1", calls)
-		}
+// TestReconnectStopsOnChangedLists checks that a continuous stream does not
+// connect again when the block lists changed: the stream would go on
+// without a block list of a build.
+func TestReconnectStopsOnChangedLists(t *testing.T) {
+	calls := 0
+	s := failingStream(&calls)
+	s.connect = func(ctx context.Context, start pglogrepl.LSN) (replConn, error) {
+		calls++
+		return nil, fmt.Errorf("%w: test", ErrListsChanged)
+	}
+	if err := s.reconnect(shortContext(t)); !errors.Is(err, ErrListsChanged) {
+		t.Fatalf("reconnect returned %v, want %v", err, ErrListsChanged)
+	}
+	if calls != 1 {
+		t.Fatalf("reconnect connected %d times, want 1", calls)
+	}
+}
+
+// TestReconnectRetriesOnBusySlot checks that a continuous stream waits and
+// connects again when another process uses the slot: the stream shows the
+// claim s, so that process is not a blockmap command.
+func TestReconnectRetriesOnBusySlot(t *testing.T) {
+	calls := 0
+	s := failingStream(&calls)
+	s.retryDelay = time.Millisecond
+	s.connect = func(ctx context.Context, start pglogrepl.LSN) (replConn, error) {
+		calls++
+		return nil, fmt.Errorf("%w: test", ErrSlotBusy)
+	}
+	if err := s.reconnect(shortContext(t)); err != nil {
+		t.Fatalf("reconnect returned %v, want a wait for the next try", err)
+	}
+	if calls != 1 {
+		t.Fatalf("reconnect connected %d times, want 1", calls)
 	}
 }

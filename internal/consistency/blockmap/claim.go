@@ -14,6 +14,8 @@ package blockmap
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,24 +23,151 @@ import (
 	"github.com/pgedge/ace/internal/consistency/claim"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
-// The commands of blockmap show the command and what it works with in the
-// application_name of all their sessions: "ace bmap <command> <claim>
-// <tag>", with the claims of package claim. A command first shows its claim
-// and then looks for the sessions of other blockmap commands, so of two
-// commands that start at the same time at least one sees the other. A
-// session of blockmap teardown is in the way of every other command.
+// The commands of blockmap show what they do in the application_name of
+// all their sessions: "ace bmap <command> <claim> <tag>". The claim is a
+// set of letters, or "-" for none:
+//
+//	x  exclusive work with blockmap on the node: init, teardown,
+//	   teardown-table;
+//	s  the stream: reading the slot of blockmap with the block lists that
+//	   the reader knows;
+//	b  a build runs;
+//	u  an update runs, or a build replaces a block list that already exists.
+//
+// Two sessions conflict when one of them has x, or when they have a common
+// letter. A session of blockmap whose application_name has another form
+// conflicts with every session, as x does.
+//
+// A command first shows a new claim and then reads pg_stat_activity, outside
+// a transaction, so of two commands that add a letter at the same time at
+// least one sees the other. The claim is in the pool settings of the node,
+// so a connection that the pool opens again shows it too.
 
 // claimCommands is the first word of the commands of blockmap in the
 // application_name of their sessions. It is the short name of the command
-// group, so that the longest application_name, of teardown-table with the
-// largest OID, stays below the 63 bytes that PostgreSQL keeps.
+// group, so that the longest application_name stays below the 63 bytes that
+// PostgreSQL keeps.
 const claimCommands = "bmap"
+
+// Letters of a claim.
+const (
+	letterExclusive = 'x'
+	letterStream    = 's'
+	letterBuild     = 'b'
+	letterUpdate    = 'u'
+)
+
+// claimLetters are the letters of a claim, in the order of its text.
+const claimLetters = "bsux"
 
 // claimClearTimeout bounds the clearing of the claims of the sessions of a
 // pool before the pool is closed.
 const claimClearTimeout = 5 * time.Second
+
+// claimRetryEvery is the pause between two tries of a command that waits
+// for another blockmap command. No result depends on its value.
+const claimRetryEvery = 5 * time.Second
+
+// claimSet is a claim: a set of letters in the order of claimLetters.
+type claimSet string
+
+// String returns the claim as the application_name shows it.
+func (c claimSet) String() string {
+	if c == "" {
+		return "-"
+	}
+	return string(c)
+}
+
+// has reports whether c has the letter l.
+func (c claimSet) has(l byte) bool {
+	return strings.IndexByte(string(c), l) >= 0
+}
+
+// with returns c with the letter l.
+func (c claimSet) with(l byte) claimSet {
+	return makeClaim(string(c) + string(l))
+}
+
+// without returns c without the letter l.
+func (c claimSet) without(l byte) claimSet {
+	return claimSet(strings.ReplaceAll(string(c), string(l), ""))
+}
+
+// makeClaim returns the claim with the letters of s, in the order of
+// claimLetters.
+func makeClaim(s string) claimSet {
+	var b strings.Builder
+	for i := 0; i < len(claimLetters); i++ {
+		if strings.IndexByte(s, claimLetters[i]) >= 0 {
+			b.WriteByte(claimLetters[i])
+		}
+	}
+	return claimSet(b.String())
+}
+
+// parseClaim reads a claim from its text. It returns false for a text of
+// another form.
+func parseClaim(s string) (claimSet, bool) {
+	if s == "-" {
+		return "", true
+	}
+	if s == "" {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(claimLetters, s[i]) < 0 || strings.IndexByte(s[:i], s[i]) >= 0 {
+			return "", false
+		}
+	}
+	return makeClaim(s), true
+}
+
+// conflicts reports whether two claims conflict.
+func conflicts(a, b claimSet) bool {
+	return a.has(letterExclusive) || b.has(letterExclusive) || strings.ContainsAny(string(a), string(b))
+}
+
+// otherSession is a session of a blockmap command that pg_stat_activity
+// shows.
+type otherSession struct {
+	queries.ClaimSession
+	command string
+	claim   claimSet
+	tag     string
+}
+
+// parseSession reads the command, the claim and the tag of a session of
+// blockmap from its application_name. A session whose application_name has
+// another form gets the claim x and no tag.
+func parseSession(s queries.ClaimSession) otherSession {
+	words := strings.Fields(strings.TrimPrefix(s.AppName, claim.Prefix+claimCommands+" "))
+	o := otherSession{ClaimSession: s, claim: claimSet(letterExclusive)}
+	if len(words) > 0 {
+		o.command = words[0]
+	}
+	if len(words) == 3 {
+		if c, ok := parseClaim(words[1]); ok {
+			o.claim, o.tag = c, words[2]
+		}
+	}
+	return o
+}
+
+// holder describes the command of s for the error of a busy table and for
+// the log.
+func (s otherSession) holder() *types.TableHolder {
+	return &types.TableHolder{
+		Command:    "blockmap " + s.command,
+		Host:       s.ClientAddr,
+		StartedAt:  s.BackendStart,
+		BackendPID: s.PID,
+	}
+}
 
 // tag returns the tag of the sessions of the task.
 func (t *Task) tag() string {
@@ -50,14 +179,14 @@ func (t *Task) tag() string {
 
 // sessionName returns the application_name of the sessions of the command
 // of the task with the claim c.
-func (t *Task) sessionName(c claim.Claim) string {
-	return claim.Name(claimCommands+" "+t.command, c, t.tag())
+func (t *Task) sessionName(c claimSet) string {
+	return claim.Prefix + claimCommands + " " + t.command + " " + c.String() + " " + t.tag()
 }
 
 // openPool opens a pool to the node nodeInfo whose sessions show the claim
 // c. The pool and the server keep its sessions for the whole run, so that
 // the claim does not go away while the command runs.
-func (t *Task) openPool(nodeInfo map[string]any, c claim.Claim) (*pgxpool.Pool, error) {
+func (t *Task) openPool(nodeInfo map[string]any, c claimSet) (*pgxpool.Pool, error) {
 	return auth.GetClusterNodeConnection(t.Ctx, nodeInfo, auth.ConnectionOptions{
 		PoolSize:             t.poolSize,
 		KeepOpen:             true,
@@ -79,86 +208,123 @@ func closePool(pool *pgxpool.Pool) {
 	pool.Close()
 }
 
-// checkClaims returns a utils.TableBusyError for the first node where a
-// session of another blockmap command is in the way of the command of the
-// task: a session of blockmap teardown, or one for which inWay is true.
-// table names the table of the command, or is empty.
-func (t *Task) checkClaims(nodes []*nodeState, table string, inWay func(claim.Session) bool) error {
-	for _, n := range nodes {
-		others, err := claim.Others(t.Ctx, n.pool, claimCommands, t.tag())
-		if err != nil {
-			return fmt.Errorf("node %s: %w", n.name, err)
-		}
-		for _, s := range others {
-			if s.Command == claimCommands+" teardown" || inWay(s) {
-				return &utils.TableBusyError{Node: n.name, Table: table, Holder: s.Holder()}
-			}
-		}
+// setClaim makes the sessions of the command on node n show the claim c. It
+// opens a new pool with c and one session in it before it closes the old
+// pool, so the node never has a moment without a session of the command.
+func (t *Task) setClaim(n *nodeState, c claimSet) error {
+	if n.pool != nil && n.claim == c {
+		return nil
 	}
-	return nil
-}
-
-// showClaim makes every session of the command on node n show the claim c.
-// It closes the pool of the node and opens it again with c in the
-// application_name, with one session open, so the number of sessions does
-// not grow.
-func (t *Task) showClaim(n *nodeState, c claim.Claim) error {
-	closePool(n.pool)
 	pool, err := t.openPool(n.info, c)
 	if err != nil {
 		return fmt.Errorf("failed to get connection pool for node %s: %w", n.name, err)
 	}
-	n.pool = pool
 	if err := pool.Ping(t.Ctx); err != nil {
+		pool.Close()
 		return fmt.Errorf("node %s: %w", n.name, err)
 	}
+	if n.pool != nil {
+		closePool(n.pool)
+	}
+	n.pool, n.claim = pool, c
 	return nil
 }
 
-// claimTable shows on every node where the table q exists a claim of q,
-// for reading only if read. It returns a utils.TableBusyError if a session
-// of another command claims q on a node and one of the two can change it,
-// or, if withAll, claims every table of blockmap there.
-func (t *Task) claimTable(nodes []*nodeState, q string, read, withAll bool) error {
-	schema, table, err := splitTableName(q)
+// conflictOn returns a session of another blockmap command on node n whose
+// claim conflicts with c, or nil.
+func (t *Task) conflictOn(n *nodeState, c claimSet) (*otherSession, error) {
+	all, err := queries.ListClaimSessions(t.Ctx, n.pool, claim.Prefix+claimCommands+" ")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("node %s: %w", n.name, err)
 	}
-	own := make(map[string]claim.Claim, len(nodes))
-	for _, n := range nodes {
-		oid, found, err := queries.TableOID(t.Ctx, n.pool, schema, table)
-		if err != nil {
-			return fmt.Errorf("node %s: %w", n.name, err)
-		}
-		if !found {
+	for _, s := range all {
+		o := parseSession(s)
+		if o.tag == t.tag() {
 			continue
 		}
-		own[n.name] = claim.Claim{OID: oid, Read: read}
-		if err := t.showClaim(n, own[n.name]); err != nil {
-			return err
+		if conflicts(c, o.claim) {
+			return &o, nil
 		}
 	}
+	return nil, nil
+}
+
+// checkConflicts returns a utils.TableBusyError for the first node where a
+// session of another blockmap command conflicts with the claim of the
+// command on that node. table names the table of the command, or is empty.
+func (t *Task) checkConflicts(nodes []*nodeState, table string) error {
 	for _, n := range nodes {
-		c := own[n.name]
-		err := t.checkClaims([]*nodeState{n}, q, func(s claim.Session) bool {
-			return c.SameTable(s.Claim) || (withAll && s.Claim.All)
-		})
+		o, err := t.conflictOn(n, n.claim)
 		if err != nil {
 			return err
+		}
+		if o != nil {
+			return &utils.TableBusyError{Node: n.name, Table: table, Holder: o.holder()}
 		}
 	}
 	return nil
 }
 
-// claimAll shows on every node a claim of every table of blockmap. It
-// returns a utils.TableBusyError if blockmap teardown-table runs on a node.
-func (t *Task) claimAll(nodes []*nodeState) error {
+// claimNodes shows the claim c on every node and then returns a
+// utils.TableBusyError for the first node where a session of another
+// blockmap command conflicts with c.
+func (t *Task) claimNodes(nodes []*nodeState, c claimSet, table string) error {
 	for _, n := range nodes {
-		if err := t.showClaim(n, claim.Claim{All: true}); err != nil {
+		if err := t.setClaim(n, c); err != nil {
 			return err
 		}
 	}
-	return t.checkClaims(nodes, "", func(s claim.Session) bool {
-		return s.Command == claimCommands+" teardown-table"
-	})
+	return t.checkConflicts(nodes, table)
+}
+
+// takeStream adds s to the claim of the command on node n. If another
+// blockmap command shows s on the node, takeStream returns false, or, with
+// wait, writes this to the log and tries again every claimRetryEvery until
+// the stream is free or the context of the task ends. It adds s only when it
+// sees no other session with s, so two waiting commands do not add and
+// remove s all the time. A session that conflicts with the claim of the
+// command without s gives a utils.TableBusyError.
+func (t *Task) takeStream(n *nodeState, table string, wait bool) (bool, error) {
+	base := n.claim.without(letterStream)
+	want := base.with(letterStream)
+	for {
+		o, err := t.conflictOn(n, want)
+		if err == nil && o == nil {
+			if err = t.setClaim(n, want); err == nil {
+				if o, err = t.conflictOn(n, want); err == nil && o != nil {
+					err = t.setClaim(n, base)
+				}
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		if o == nil {
+			return true, nil
+		}
+		if conflicts(base, o.claim) {
+			return false, &utils.TableBusyError{Node: n.name, Table: table, Holder: o.holder()}
+		}
+		if !wait {
+			return false, nil
+		}
+		logger.Info("node %s: %s reads slot %s; waiting until it ends", n.name, o.holder(), n.slot)
+		select {
+		case <-t.Ctx.Done():
+			return false, t.Ctx.Err()
+		case <-time.After(claimRetryEvery):
+		}
+	}
+}
+
+// dropStream removes s from the claim of the command on node n.
+func (t *Task) dropStream(n *nodeState) error {
+	return t.setClaim(n, n.claim.without(letterStream))
+}
+
+// sortedByName returns the nodes in the order of their names.
+func sortedByName(nodes []*nodeState) []*nodeState {
+	out := slices.Clone(nodes)
+	slices.SortFunc(out, func(a, b *nodeState) int { return strings.Compare(a.name, b.name) })
+	return out
 }
