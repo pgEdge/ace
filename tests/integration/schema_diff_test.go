@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/consistency/diff"
+	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -158,4 +159,22 @@ func TestSchemaDiff_SkipTablesFile(t *testing.T) {
 	files := diffFilesForTable(t, skipTableName)
 	require.Empty(t, files,
 		"expected no diff file for table listed in skip file, found: %v", files)
+}
+
+// TestSchemaDiffDDLOnlyNeedsTwoNodes: --nodes=all on a cluster with one
+// active node selects one node, so schema-diff --ddl-only has nothing to
+// compare and must fail instead of exiting with success.
+func TestSchemaDiffDDLOnlyNeedsTwoNodes(t *testing.T) {
+	clusterName := "test_cluster_1node"
+	node := types.NodeGroup{Name: serviceN1, IsActive: "yes", PublicIP: pgCluster.Node1Host, Port: pgCluster.Node1Port, Path: "/usr/local/bin"}
+	node.SSH.OSUser = "pgedge"
+	writeClusterConfigJSON(t, clusterName, []types.NodeGroup{node})
+
+	task := newTestSchemaDiffTask(testSchema, "all")
+	task.ClusterName = clusterName
+	task.DDLOnly = true
+
+	err := task.SchemaTableDiff()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "at least two nodes")
 }

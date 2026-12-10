@@ -428,6 +428,12 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 func (task *SchemaDiffCmd) schemaObjectDiff() error {
 	var allNodeObjects []NodeSchemaReport
 
+	// One selected node, for example --nodes=all on a cluster with one
+	// active node, gives nothing to compare.
+	if len(task.clusterNodes) < 2 {
+		return fmt.Errorf("schema-diff --ddl-only needs at least two nodes, but %d node(s) were selected", len(task.clusterNodes))
+	}
+
 	for _, nodeInfo := range task.clusterNodes {
 		nodeName := nodeInfo["Name"].(string)
 		nodeWithDBInfo := make(map[string]any)

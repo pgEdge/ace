@@ -197,7 +197,11 @@ func TestSchemaObjectDiffStopped(t *testing.T) {
 	want := errors.New("interrupted by signal")
 	cancel(want)
 
-	task := &SchemaDiffCmd{Ctx: ctx, SchemaName: "public"}
+	task := &SchemaDiffCmd{
+		Ctx:          ctx,
+		SchemaName:   "public",
+		clusterNodes: []map[string]any{unreachableNode("n1"), unreachableNode("n2")},
+	}
 	if err := task.schemaObjectDiff(); !errors.Is(err, want) {
 		t.Fatalf("schemaObjectDiff = %v, want an error that wraps %v", err, want)
 	}
