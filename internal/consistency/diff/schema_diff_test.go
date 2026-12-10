@@ -12,6 +12,7 @@
 package diff
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/pgedge/ace/internal/consistency/schema"
+	utils "github.com/pgedge/ace/pkg/common"
 )
 
 // writeSkipFile is a helper that writes lines to a temp file and returns its path.
@@ -435,5 +437,59 @@ func TestStructureDiffReport_OmitsEmptyMissingTables(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "missing_tables") {
 		t.Errorf("expected missing_tables to be omitted when empty, got: %s", encoded)
+	}
+}
+
+// TestSchemaDiffRunChecks_OneSelectedNode verifies that a node list that the
+// cluster config resolves to one node fails before any node is read. Nothing
+// listens on the address of the only node, so a check that comes after the
+// first connection ends with a connection error instead.
+func TestSchemaDiffRunChecks_OneSelectedNode(t *testing.T) {
+	service := filepath.Join(t.TempDir(), "pg_service.conf")
+	content := "[onenode.n1]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n"
+	if err := os.WriteFile(service, []byte(content), 0o600); err != nil {
+		t.Fatalf("write service file: %v", err)
+	}
+	t.Setenv("ACE_PGSERVICEFILE", service)
+
+	task := &SchemaDiffCmd{Ctx: context.Background(), ClusterName: "onenode", SchemaName: "public", Nodes: "all"}
+	err := task.RunChecks(true)
+	if err == nil || !strings.Contains(err.Error(), "at least two nodes") {
+		t.Fatalf("RunChecks = %v, want an error about at least two nodes", err)
+	}
+}
+
+// TestSchemaStructureDiff_ReadsEverySelectedNode verifies that structure mode
+// reads every node that the cluster config selected. An empty --nodes list
+// selects every node of a pg_service file and leaves the node list empty.
+// Nothing listens on the address of the nodes, so a run that reads a table on
+// the selected nodes ends with a connection error, and a run that skips the
+// nodes reports an identical schema.
+func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
+	service := filepath.Join(t.TempDir(), "pg_service.conf")
+	content := "[twonode.n1]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n" +
+		"[twonode.n2]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n"
+	if err := os.WriteFile(service, []byte(content), 0o600); err != nil {
+		t.Fatalf("write service file: %v", err)
+	}
+	t.Setenv("ACE_PGSERVICEFILE", service)
+
+	task := &SchemaDiffCmd{Ctx: context.Background(), ClusterName: "twonode", SchemaName: "public", Nodes: ","}
+	nodeList, err := utils.ParseNodes(task.Nodes)
+	if err != nil {
+		t.Fatalf("ParseNodes: %v", err)
+	}
+	task.SetNodeList(nodeList)
+	if err := utils.ReadClusterInfo(task); err != nil {
+		t.Fatalf("ReadClusterInfo: %v", err)
+	}
+	if len(task.clusterNodes) != 2 {
+		t.Fatalf("cluster config selected %d node(s), want 2", len(task.clusterNodes))
+	}
+	task.tableList = []string{"t1"}
+
+	err = task.schemaStructureDiff()
+	if err == nil || !strings.Contains(err.Error(), "on node n1") {
+		t.Fatalf("schemaStructureDiff = %v, want an error from node n1", err)
 	}
 }
