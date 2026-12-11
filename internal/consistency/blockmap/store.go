@@ -47,8 +47,9 @@ type keyColumn struct {
 	collate string
 }
 
-// readKeyColumns returns the key columns of schema.table in the order of key.
-func readKeyColumns(ctx context.Context, db queries.DBQuerier, schema, table string, key []string) ([]keyColumn, error) {
+// readKeyColumns returns the key columns of the table with the oid oid, in
+// the order of key. schema and table name the table in errors.
+func readKeyColumns(ctx context.Context, db queries.DBQuerier, oid uint32, schema, table string, key []string) ([]keyColumn, error) {
 	rows, err := db.Query(ctx, `
 		SELECT a.attname,
 			pg_catalog.format_type(a.atttypid, a.atttypmod),
@@ -58,8 +59,8 @@ func readKeyColumns(ctx context.Context, db queries.DBQuerier, schema, table str
 		FROM pg_catalog.pg_attribute a
 			LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation
 			LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
-		WHERE a.attrelid = pg_catalog.format('%I.%I', $1::text, $2::text)::regclass
-			AND a.attname = ANY ($3) AND NOT a.attisdropped`, schema, table, key)
+		WHERE a.attrelid = $1
+			AND a.attname = ANY ($2) AND NOT a.attisdropped`, oid, key)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the key columns of %s.%s: %w", schema, table, err)
 	}

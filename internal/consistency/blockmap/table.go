@@ -13,6 +13,7 @@ package blockmap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,6 +38,8 @@ type tableInfo struct {
 	orders map[string]string
 	// shapes are the shapes of the table, per node.
 	shapes map[string]queries.TableShape
+	// oids are the oids of the table, per node.
+	oids map[string]uint32
 }
 
 // splitTableName returns the schema and the table of "schema.table".
@@ -55,6 +58,7 @@ func splitTableName(qualified string) (string, string, error) {
 
 // nodeTable is what one node tells about a table.
 type nodeTable struct {
+	oid       uint32
 	cols, key []string
 	keyCols   []keyColumn
 	castTypes map[string]string
@@ -74,6 +78,7 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 		schema: schema, table: table,
 		castTypes: map[string]map[string]string{},
 		shapes:    map[string]queries.TableShape{},
+		oids:      map[string]uint32{},
 	}
 	encodings := map[string]string{}
 	for _, n := range nodes {
@@ -83,6 +88,7 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 				return err
 			}
 			encodings[n.name] = nt.encoding
+			info.oids[n.name] = nt.oid
 			return info.addNode(n.name, nt)
 		})
 		if err != nil {
@@ -98,12 +104,21 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 	return info, nil
 }
 
-// readNodeTable reads schema.table on one node, in tx.
+// readNodeTable reads schema.table on one node, in tx, which must be a
+// repeatable read transaction. Every query reads the catalog in the
+// snapshot of tx, so all of them see the same table under the name, also
+// if tables are renamed in the meantime. A cast of a name to regclass looks
+// the name up in the current catalog, not in this snapshot: no query here
+// may use one.
 func readNodeTable(ctx context.Context, tx pgx.Tx, schema, table string) (*nodeTable, error) {
-	if err := checkPlainTable(ctx, tx, schema, table); err != nil {
+	oid, err := tableOID(ctx, tx, schema, table)
+	if err != nil {
 		return nil, err
 	}
-	nt := &nodeTable{}
+	if err := checkPlainTable(ctx, tx, oid, schema, table); err != nil {
+		return nil, err
+	}
+	nt := &nodeTable{oid: oid}
 	if err := nt.readColumns(ctx, tx, schema, table); err != nil {
 		return nil, err
 	}
@@ -136,18 +151,18 @@ func (nt *nodeTable) readColumns(ctx context.Context, tx pgx.Tx, schema, table s
 	if nt.orders, err = queries.GetCollationOrders(ctx, tx, schema, table); err != nil {
 		return err
 	}
-	if err := nt.readNotBase(ctx, tx, schema, table); err != nil {
+	if err := nt.readNotBase(ctx, tx); err != nil {
 		return err
 	}
 	nt.encoding, err = queries.ServerEncoding(ctx, tx)
 	return err
 }
 
-// notBaseSQL is the query of the columns of the table $1.$2 whose type,
-// after all domains, is not a base type or is an array.
+// notBaseSQL is the query of the columns of the table with the oid $1 whose
+// type, after all domains, is not a base type or is an array.
 const notBaseSQL = `WITH RECURSIVE col(attname, typid) AS (
 		SELECT a.attname, a.atttypid FROM pg_catalog.pg_attribute a
-		WHERE a.attrelid = pg_catalog.format('%I.%I', $1::text, $2::text)::regclass AND a.attnum > 0 AND NOT a.attisdropped
+		WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
 		UNION ALL
 		SELECT col.attname, t.typbasetype
 		FROM col JOIN pg_catalog.pg_type t ON t.oid = col.typid
@@ -160,8 +175,8 @@ const notBaseSQL = `WITH RECURSIVE col(attname, typid) AS (
 // base type or is an array, such as an enum, a composite or a range type.
 // The order of such a type can depend on more than its collation, and
 // blockmap does not compare it between nodes.
-func (nt *nodeTable) readNotBase(ctx context.Context, tx pgx.Tx, schema, table string) error {
-	rows, err := tx.Query(ctx, notBaseSQL, schema, table)
+func (nt *nodeTable) readNotBase(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, notBaseSQL, nt.oid)
 	if err != nil {
 		return err
 	}
@@ -185,13 +200,27 @@ func (nt *nodeTable) readKey(ctx context.Context, tx pgx.Tx, schema, table strin
 	if len(nt.key) == 0 {
 		return fmt.Errorf("%s.%s has no primary key", schema, table)
 	}
-	nt.keyCols, err = readKeyColumns(ctx, tx, schema, table, nt.key)
+	nt.keyCols, err = readKeyColumns(ctx, tx, nt.oid, schema, table, nt.key)
 	return err
 }
 
-// checkPlainTable returns an error if schema.table does not exist or is not
-// a plain table.
-func checkPlainTable(ctx context.Context, tx pgx.Tx, schema, table string) error {
+// tableOID returns the oid of schema.table, or an error if it does not
+// exist. It reads pg_class in the snapshot of tx.
+func tableOID(ctx context.Context, tx pgx.Tx, schema, table string) (uint32, error) {
+	var oid uint32
+	err := tx.QueryRow(ctx, tableOIDSQL, schema, table).Scan(&oid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("table %s.%s not found", schema, table)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to find table %s.%s: %w", schema, table, err)
+	}
+	return oid, nil
+}
+
+// checkPlainTable returns an error if the table schema.table with the oid
+// oid is not a plain table.
+func checkPlainTable(ctx context.Context, tx pgx.Tx, oid uint32, schema, table string) error {
 	tree, err := queries.GetRelationTree(ctx, tx, schema, table)
 	if err != nil {
 		return err
@@ -206,7 +235,7 @@ func checkPlainTable(ctx context.Context, tx pgx.Tx, schema, table string) error
 		return fmt.Errorf("%s.%s is not a plain table; blockmap supports only plain tables", schema, table)
 	}
 	var persistence string
-	if err := tx.QueryRow(ctx, persistenceSQL, schema, table).Scan(&persistence); err != nil {
+	if err := tx.QueryRow(ctx, persistenceSQL, oid).Scan(&persistence); err != nil {
 		return err
 	}
 	if persistence != "p" {
@@ -216,10 +245,10 @@ func checkPlainTable(ctx context.Context, tx pgx.Tx, schema, table string) error
 	return nil
 }
 
-// persistenceSQL is the query of the persistence of the table $1.$2: "p"
-// for a logged table.
+// persistenceSQL is the query of the persistence of the table with the oid
+// $1: "p" for a logged table.
 const persistenceSQL = `SELECT c.relpersistence::text FROM pg_catalog.pg_class c
-	WHERE c.oid = pg_catalog.format('%I.%I', $1::text, $2::text)::regclass`
+	WHERE c.oid = $1`
 
 // addNode adds what node tells about the table to info. The columns, the key,
 // the types and collations of the key and the order of the key collations

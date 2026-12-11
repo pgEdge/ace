@@ -49,7 +49,7 @@ func (t *Task) Narrow() (string, error) {
 	t.poolSize = 1
 	t.SlotSkippedNodes = nil
 	nodes, err := t.loadNodes(func(states []*nodeState) error {
-		return t.claimTable(states, t.QualifiedTableName, true, false)
+		return t.checkConflicts(states, t.QualifiedTableName)
 	})
 	if err != nil {
 		return "", narrowLoadError(err)
@@ -218,14 +218,9 @@ func (t *Task) freshOnNode(n *node, info *tableInfo) error {
 // not marked yet is found by a later comparison, and the node is added to
 // SlotSkippedNodes.
 func (t *Task) markIfFree(n *node) error {
-	pid, err := queries.GetActiveSlotPID(t.Ctx, n.pool, n.slot)
-	if err != nil {
+	read, err := t.streamIfFree(n)
+	if err != nil || read {
 		return err
-	}
-	if pid == nil {
-		if err := t.stream(t.Ctx, n, false); !errors.Is(err, ErrSlotBusy) {
-			return err
-		}
 	}
 	pos, err := slotPosition(t.Ctx, n.pool, n.slot)
 	if err != nil {
