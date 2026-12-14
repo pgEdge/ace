@@ -13,9 +13,11 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/pgedge/ace/internal/consistency/blockmap"
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/slicer"
 	utils "github.com/pgedge/ace/pkg/common"
@@ -57,5 +59,35 @@ func TestIncompleteError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "n1, n2") {
 		t.Fatalf("error %q does not name the nodes", err)
+	}
+}
+
+// TestNarrowError checks that table-diff stops when the table does not have
+// block lists of one build on every node, and when another blockmap command
+// is in the way, with the exit code of a busy table also when the error is
+// wrapped, and compares the whole table after any other problem with the
+// block lists.
+func TestNarrowError(t *testing.T) {
+	busy := &utils.TableBusyError{Node: "n1", Table: "public.t"}
+	for _, e := range []error{busy, fmt.Errorf("node n1: %w", busy)} {
+		err := narrowError(e)
+		var coded interface{ ExitCode() int }
+		if !errors.Is(err, utils.ErrTableBusy) || !errors.As(err, &coded) || coded.ExitCode() != utils.ExitTableBusy {
+			t.Fatalf("a busy table gave %v, want a stop with exit code %d", err, utils.ExitTableBusy)
+		}
+	}
+	partial := fmt.Errorf("%w: node n2 has none", blockmap.ErrNotOnAllNodes)
+	if err := narrowError(partial); !errors.Is(err, blockmap.ErrNotOnAllNodes) {
+		t.Fatalf("block lists on some nodes only gave %v, want a stop", err)
+	}
+	for _, e := range []error{
+		fmt.Errorf("%w: the nodes have no block list", blockmap.ErrNoBlockList),
+		fmt.Errorf("%w: hash version", blockmap.ErrStaleBlockList),
+		errors.New("1001 blocks of public.t differ, more than 1000"),
+		errors.New("lost connection"),
+	} {
+		if err := narrowError(e); err != nil {
+			t.Fatalf("%v gave %v, want a comparison of the whole table", e, err)
+		}
 	}
 }

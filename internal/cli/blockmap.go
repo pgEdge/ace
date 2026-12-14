@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -30,27 +31,41 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// blockmapCommand returns the blockmap command group.
+// blockmapCommand returns the blockmap command group. init, teardown, build
+// and teardown-table change every node of the cluster, so they take no
+// --nodes.
 func blockmapCommand(commonFlags []cli.Flag) *cli.Command {
+	allNodesFlags := withoutNodesFlag(commonFlags)
 	return &cli.Command{
 		Name:    "blockmap",
 		Aliases: []string{"bmap"},
 		Usage:   "Block map operations: block hashes of a table kept fresh by logical decoding",
 		Commands: []*cli.Command{
-			blockmapSubcommand("init", "Create the schema, the publication and the replication slot of blockmap",
-				"[cluster]", commonFlags, BlockmapInitCLI),
-			blockmapSubcommand("teardown", "Remove the schema, the publication and the replication slot of blockmap",
-				"[cluster]", blockmapTeardownFlags(commonFlags), BlockmapTeardownCLI),
+			blockmapSubcommand("init", "Create the schema, the publication and the replication slot of blockmap on every node",
+				"[cluster]", allNodesFlags, BlockmapInitCLI),
+			blockmapSubcommand("teardown", "Remove the schema, the publication and the replication slot of blockmap from every node",
+				"[cluster]", blockmapTeardownFlags(allNodesFlags), BlockmapTeardownCLI),
 			blockmapSubcommand("build", "Cut a table into blocks and store the block hashes on every node",
-				"[cluster] <table>", blockmapBuildFlags(commonFlags), BlockmapBuildCLI),
+				"[cluster] <table>", blockmapBuildFlags(allNodesFlags), BlockmapBuildCLI),
 			blockmapSubcommand("listen", "Keep the block lists fresh from the replication slot until stopped",
 				"[cluster]", blockmapListenFlags(commonFlags), BlockmapListenCLI),
 			blockmapSubcommand("update", "Read the replication slot up to now and make all block lists fresh",
 				"[cluster]", commonFlags, BlockmapUpdateCLI),
-			blockmapSubcommand("teardown-table", "Remove the block list of a table",
-				"[cluster] <table>", commonFlags, BlockmapTeardownTableCLI),
+			blockmapSubcommand("teardown-table", "Remove the block list of a table from every node",
+				"[cluster] <table>", allNodesFlags, BlockmapTeardownTableCLI),
 		},
 	}
+}
+
+// withoutNodesFlag returns flags without the --nodes flag.
+func withoutNodesFlag(flags []cli.Flag) []cli.Flag {
+	var out []cli.Flag
+	for _, f := range flags {
+		if !slices.Contains(f.Names(), "nodes") {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // blockmapSubcommand returns one command of the blockmap group.
@@ -248,11 +263,15 @@ func addBlockmapTableDiff(app *cli.Command) {
 
 // runTableDiffWithBlockmap runs table-diff on task. When the table has a
 // usable block list, it first compares the block lists and lets table-diff
-// compare only the rows of the blocks that differ. Without one, or after
-// any problem with it, table-diff compares the whole table. The run
+// compare only the rows of the blocks that differ. Some problems with the
+// block lists stop table-diff with an error. Without a block list, or after
+// any other problem with it, table-diff compares the whole table. The run
 // timeout of table-diff applies to the comparison of the rows.
 func runTableDiffWithBlockmap(task *diff.TableDiffTask) error {
-	filter, ok, skipped := narrowWithBlockmap(task.Ctx, task)
+	filter, ok, skipped, err := narrowWithBlockmap(task.Ctx, task)
+	if err != nil {
+		return err
+	}
 	if ok && filter == "FALSE" {
 		logger.Info("blockmap: all blocks of %s are equal on all nodes; no rows to compare", task.QualifiedTableName)
 		return incompleteError(skipped)
@@ -300,12 +319,13 @@ func narrowSkipReason(task *diff.TableDiffTask) string {
 
 // narrowWithBlockmap returns the filter of the blocks that differ, and true,
 // when the table of task has a usable block list and the comparison can use
-// it, and the nodes where it did not read the slot of blockmap. The work
-// stops when ctx ends.
-func narrowWithBlockmap(ctx context.Context, task *diff.TableDiffTask) (string, bool, []string) {
+// it, and the nodes where it did not read the slot of blockmap. It returns
+// an error when a problem with the block lists must stop table-diff. The
+// work stops when ctx ends.
+func narrowWithBlockmap(ctx context.Context, task *diff.TableDiffTask) (string, bool, []string, error) {
 	if reason := narrowSkipReason(task); reason != "" {
 		logger.Debug("blockmap: %s; comparing the whole table", reason)
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	bm := blockmap.NewTask()
 	bm.ClusterName = task.ClusterName
@@ -316,13 +336,26 @@ func narrowWithBlockmap(ctx context.Context, task *diff.TableDiffTask) (string, 
 	bm.Ctx = ctx
 	filter, err := bm.Narrow()
 	if err != nil {
-		if errors.Is(err, blockmap.ErrNoBlockList) {
-			logger.Debug("blockmap: %v; comparing the whole table", err)
-		} else {
-			logger.Warn("blockmap: %v; comparing the whole table", err)
-		}
-		return "", false, nil
+		return "", false, nil, narrowError(err)
 	}
 	logger.Info("blockmap: comparing only the rows of the blocks that differ")
-	return filter, true, bm.SlotSkippedNodes
+	return filter, true, bm.SlotSkippedNodes, nil
+}
+
+// narrowError returns the error that stops table-diff after the block
+// lists failed with err, or nil when table-diff compares the whole table.
+// It returns an error when the table does not have block lists of one
+// build on every selected node, so the blocks of the nodes can differ, or
+// when another blockmap command is in the way. Otherwise it logs err: as a
+// warning, unless no selected node has a block list of the table.
+func narrowError(err error) error {
+	switch {
+	case errors.Is(err, blockmap.ErrNotOnAllNodes), errors.Is(err, utils.ErrTableBusy):
+		return fmt.Errorf("blockmap: %w", err)
+	case errors.Is(err, blockmap.ErrNoBlockList):
+		logger.Debug("blockmap: %v; comparing the whole table", err)
+	default:
+		logger.Warn("blockmap: %v; comparing the whole table", err)
+	}
+	return nil
 }

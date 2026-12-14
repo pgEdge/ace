@@ -68,8 +68,9 @@ type nodeTable struct {
 
 // loadTable reads the table schema.table on every node and checks that the
 // nodes agree on its columns, its key and the types and collations of its
-// key.
-func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*tableInfo, error) {
+// key. basis is the basis encoding of the hashes; an empty basis means the
+// basis that fits the server encodings of the nodes.
+func loadTable(ctx context.Context, nodes []*nodeState, schema, table, basis string) (*tableInfo, error) {
 	info := &tableInfo{
 		schema: schema, table: table,
 		castTypes: map[string]map[string]string{},
@@ -89,12 +90,10 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table string) (*
 			return nil, fmt.Errorf("node %s: %w", n.name, err)
 		}
 	}
-	basis, forms, _, err := queries.HashForms(encodings)
-	if err != nil {
+	var err error
+	if info.basis, info.forms, _, err = queries.HashForms(encodings, basis); err != nil {
 		return nil, err
 	}
-	info.forms = forms
-	info.basis = basis
 	return info, nil
 }
 

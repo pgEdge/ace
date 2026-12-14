@@ -482,7 +482,7 @@ func (t *TableDiffTask) getBlockHashSQL(where string, form queries.HashForm) (st
 // node. A node that has to convert its values to UTF8 gets a warning, once
 // for the run.
 func (t *TableDiffTask) setHashForms(encodings map[string]string) error {
-	basis, forms, warnings, err := queries.HashForms(encodings)
+	basis, forms, warnings, err := queries.HashForms(encodings, "")
 	if err != nil {
 		return err
 	}

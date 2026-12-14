@@ -42,7 +42,8 @@ var ErrForeignSchema = errors.New("the schema exists, but blockmap init did not 
 var ErrNameInUse = errors.New("the name is in use, and blockmap init did not create it")
 
 // ErrStaleBlockList means that a block list was hashed with another hash
-// algorithm or basis encoding than the current run uses.
+// algorithm than the current run uses, or for another definition of its
+// table.
 var ErrStaleBlockList = errors.New("the block list must be built again")
 
 // ErrListsChanged means that the block lists of a node changed after a
@@ -52,6 +53,69 @@ var ErrListsChanged = errors.New("the block lists changed")
 // ErrSlotBusy means that another process, such as blockmap listen, uses the
 // replication slot of blockmap on a node.
 var ErrSlotBusy = errors.New("the replication slot of blockmap is used by another process")
+
+// ErrNotOnAllNodes means that blockmap or the block lists of a table are
+// not the same on the nodes. table-diff returns it when its table has a
+// block list on some of the selected nodes only, or block lists from
+// different builds. listen and update return it when blockmap exists on
+// some of the nodes only.
+var ErrNotOnAllNodes = errors.New("blockmap is not the same on the nodes")
+
+// generationLayout is the form in which messages show a generation.
+const generationLayout = "2006-01-02 15:04:05.000000 UTC"
+
+// newGeneration returns the generation of a new block list: the current
+// time in UTC, cut to microseconds, the precision that timestamptz stores.
+func newGeneration() time.Time {
+	return time.Now().UTC().Truncate(time.Microsecond)
+}
+
+// changesStructure reports whether the command of the task changes
+// something that must be the same on all nodes: blockmap itself, or the
+// blocks of a table. Such a command works only on every node of the
+// cluster. Every command that changes blockmap or a block list on a node
+// must be in this list.
+func (t *Task) changesStructure() bool {
+	switch t.command {
+	case "init", "teardown", "build", "teardown-table":
+		return true
+	}
+	return false
+}
+
+// requireAllNodes returns an error if a node in ClusterNodes is not in
+// selected. ClusterNodes must hold every active node of the cluster.
+func (t *Task) requireAllNodes(selected []map[string]any) error {
+	names := nodeNames(selected)
+	var missing []string
+	for _, name := range nodeNames(t.ClusterNodes) {
+		if !utils.Contains(names, name) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("blockmap %s must change every node of cluster %s, and node(s) %s are not selected",
+			t.command, t.ClusterName, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// partialError returns the error err of a command that changes the
+// structure and stopped at node after it changed the nodes done. The error
+// names the nodes done and asks to run the command again. When node is not
+// in done, the error says that node may be changed too: its change can be
+// applied even when the command gets an error, such as a lost answer to
+// COMMIT.
+func (t *Task) partialError(done []string, node string, err error) error {
+	msg := fmt.Sprintf("blockmap %s stopped at node %s", t.command, node)
+	if len(done) > 0 {
+		msg += fmt.Sprintf("; it changed node(s) %s", strings.Join(done, ", "))
+	}
+	if !utils.Contains(done, node) {
+		msg += fmt.Sprintf("; node %s may or may not be changed", node)
+	}
+	return fmt.Errorf("%w; %s. HINT: run blockmap %s again", err, msg, t.command)
+}
 
 // Task is one blockmap command.
 type Task struct {
@@ -129,8 +193,18 @@ func (t *Task) SetDatabase(db types.Database)       { t.Database = db }
 func (t *Task) GetClusterNodes() []map[string]any   { return t.ClusterNodes }
 func (t *Task) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
 
+// allNodes is a task that selects every active node of the cluster, even if
+// the task has a node list. A command that changes the structure reads the
+// cluster configuration through it.
+type allNodes struct{ *Task }
+
+func (allNodes) GetNodes() string      { return "all" }
+func (allNodes) GetNodeList() []string { return nil }
+
 // validateCommon reads the cluster and keeps the nodes of the task in
-// ClusterNodes, with the credentials of the database.
+// ClusterNodes, with the credentials of the database. A command that changes
+// the structure reads every node of the cluster and returns an error if the
+// task does not select all of them.
 func (t *Task) validateCommon() error {
 	if t.ClusterName == "" {
 		return fmt.Errorf("cluster_name is a required argument")
@@ -147,7 +221,11 @@ func (t *Task) validateCommon() error {
 	}
 	t.SetNodeList(nodeList)
 
-	if err := utils.ReadClusterInfo(t); err != nil {
+	var reader utils.ClusterConfigProvider = t
+	if t.changesStructure() {
+		reader = allNodes{t}
+	}
+	if err := utils.ReadClusterInfo(reader); err != nil {
 		return fmt.Errorf("error loading cluster information: %w", err)
 	}
 	logger.Info("Cluster %s exists", t.ClusterName)
@@ -155,6 +233,11 @@ func (t *Task) validateCommon() error {
 	clusterNodes := t.selectNodes(nodeList)
 	if err := checkNodeNames(nodeList, clusterNodes); err != nil {
 		return err
+	}
+	if t.changesStructure() {
+		if err := t.requireAllNodes(clusterNodes); err != nil {
+			return err
+		}
 	}
 	if len(clusterNodes) == 0 {
 		return fmt.Errorf("no node of cluster %s is selected", t.ClusterName)

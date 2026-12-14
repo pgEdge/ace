@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -50,15 +49,13 @@ type node struct {
 }
 
 // loadNodes opens the nodes of the task, shows the claim of the command
-// with claimNodes, and reads every table that has a block list. Every node
-// must have the same tables. The caller closes the pools.
+// with claimNodes, and reads the tables that have a block list on each
+// node. The nodes can have block lists of different tables. claimNodes
+// must return an error if blockmap does not exist on a node. The caller
+// closes the pools.
 func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
 	states, err := t.openTaskNodes()
 	if err != nil {
-		return nil, err
-	}
-	if err := t.checkStreamNodes(states); err != nil {
-		closeNodes(states)
 		return nil, err
 	}
 	if err := claimNodes(states); err != nil {
@@ -70,7 +67,7 @@ func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
 		err = readLists(t.Ctx, nodes)
 	}
 	if err == nil {
-		err = t.loadTables(states, nodes)
+		err = t.loadTables(nodes)
 	}
 	if err != nil {
 		closeNodes(states)
@@ -79,22 +76,43 @@ func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
 	return nodes, nil
 }
 
+// claimStream returns an error if the nodes cannot be streamed, and
+// otherwise shows on every node a claim of every table of blockmap.
+func (t *Task) claimStream(states []*nodeState) error {
+	if err := t.checkStreamNodes(states); err != nil {
+		return err
+	}
+	return t.claimAll(states)
+}
+
 // checkStreamNodes returns an error if the options of the task cannot work,
 // or if blockmap does not exist on a node. It checks all nodes before a
-// stream starts.
+// stream starts. If blockmap exists on some of the nodes only, the error
+// wraps ErrNotOnAllNodes.
 func (t *Task) checkStreamNodes(states []*nodeState) error {
 	if t.RehashBatch <= 0 || t.RehashInterval <= 0 {
 		return fmt.Errorf("the rehash batch and the rehash interval must be positive")
 	}
+	var with, without []string
 	for _, n := range states {
-		if err := tableRefusal(n); err != nil {
-			return err
+		if n.exists {
+			with = append(with, n.name)
+		} else {
+			without = append(without, n.name)
 		}
 	}
-	return nil
+	switch {
+	case len(without) == 0:
+		return nil
+	case len(with) == 0:
+		return tableRefusal(states[0])
+	}
+	return fmt.Errorf("%w: blockmap exists on node(s) %s, but not on node(s) %s. "+
+		"HINT: run blockmap init to add it to every node, or blockmap teardown to remove it from every node",
+		ErrNotOnAllNodes, strings.Join(with, ", "), strings.Join(without, ", "))
 }
 
-// nodesOf returns the nodes of states. Every node must have blockmap.
+// nodesOf returns the nodes of states.
 func (t *Task) nodesOf(states []*nodeState) ([]*node, error) {
 	var nodes []*node
 	for i, s := range states {
@@ -118,7 +136,7 @@ func readLists(ctx context.Context, nodes []*node) error {
 }
 
 // blockLists returns one text that names every block list of a node and
-// its build.
+// its generation.
 func blockLists(ctx context.Context, db queries.DBQuerier) (string, error) {
 	var lists string
 	err := db.QueryRow(ctx, blockListsSQL()).Scan(&lists)
@@ -142,22 +160,19 @@ func checkLists(ctx context.Context, n *node) error {
 	return nil
 }
 
-// loadTables reads every table with a block list and adds it to nodes.
-func (t *Task) loadTables(states []*nodeState, nodes []*node) error {
-	names, err := sameBuiltTables(t.Ctx, states)
-	if err != nil {
-		return err
-	}
-	for _, q := range names {
-		info, err := t.loadBuiltTable(states, q)
-		if err != nil {
-			return err
-		}
-		for _, n := range nodes {
-			n.tables[q] = info
-		}
-	}
+// loadTables reads on each node the tables with a block list of that node
+// and adds them to the node.
+func (t *Task) loadTables(nodes []*node) error {
 	for _, n := range nodes {
+		names, err := builtTables(t.Ctx, n.pool)
+		if err != nil {
+			return fmt.Errorf("node %s: failed to read the tables with a block list: %w", n.name, err)
+		}
+		for _, q := range names {
+			if n.tables[q], err = t.loadBuiltTable(n, q); err != nil {
+				return err
+			}
+		}
 		if err := n.readOIDs(t.Ctx); err != nil {
 			return err
 		}
@@ -178,42 +193,70 @@ func (n *node) readOIDs(ctx context.Context) error {
 	return nil
 }
 
-// loadBuiltTable reads the table q, "schema.table", on every node and
-// checks that its block list on every node can be compared with new hashes.
-func (t *Task) loadBuiltTable(states []*nodeState, q string) (*tableInfo, error) {
+// loadBuiltTable reads the table q, "schema.table", on node n and checks
+// that its block list on the node can be compared with new hashes. New
+// hashes use the basis encoding of the block list.
+func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 	schema, table, err := splitTableName(q)
 	if err != nil {
 		return nil, err
 	}
-	info, err := loadTable(t.Ctx, states, schema, table)
+	state, err := readListState(t.Ctx, n.pool, n.name, schema, table)
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range states {
-		if err := checkHashVersion(t.Ctx, s.pool, s.name, info); err != nil {
-			return nil, err
-		}
+	info, err := loadTable(t.Ctx, []*nodeState{n.state()}, schema, table, state.basis)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkHashVersion(n.name, info, state); err != nil {
+		return nil, err
 	}
 	return info, nil
 }
 
+// state returns the name, the configuration and the pool of node n as a
+// nodeState. Its other fields, such as the state of blockmap, are empty.
+func (n *node) state() *nodeState {
+	return &nodeState{name: n.name, info: n.info, pool: n.pool}
+}
+
+// listState is what a node stores about the block list of a table: the
+// hash version and the basis encoding of its hashes, and the definition of
+// the table that it was built for.
+type listState struct {
+	version int
+	basis   string
+	built   queries.TableShape
+}
+
+// readListState reads the state of the block list of table schema.table on
+// node nodeName.
+func readListState(ctx context.Context, db queries.DBQuerier, nodeName, schema, table string) (listState, error) {
+	var s listState
+	if err := db.QueryRow(ctx, listStateSQL(), schema, table).Scan(&s.version, &s.basis, &s.built); err != nil {
+		return listState{}, fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", nodeName, schema, table, err)
+	}
+	return s, nil
+}
+
 // checkHashVersion returns ErrStaleBlockList if the block list of the table
-// on a node was hashed with another algorithm or in another basis encoding than the one that this
-// run would use, or for another definition of the table: its hashes cannot
-// be compared with new ones.
-func checkHashVersion(ctx context.Context, db queries.DBQuerier, nodeName string, info *tableInfo) error {
-	var version int
-	var basis string
-	var built queries.TableShape
-	err := db.QueryRow(ctx, listStateSQL(), info.schema, info.table).Scan(&version, &basis, &built)
-	if err != nil {
-		return fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", nodeName, info.schema, info.table, err)
+// of info on node nodeName, with state s, was hashed with another algorithm
+// than the one that this run would use, or for another definition of the
+// table than the one in info: its hashes cannot be compared with new ones.
+func checkHashVersion(nodeName string, info *tableInfo, s listState) error {
+	if s.version != queries.CurrentHashVersion {
+		return fmt.Errorf("%w: the block list of %s.%s on node %s has hash version %d, and this run uses version %d; run blockmap build again",
+			ErrStaleBlockList, info.schema, info.table, nodeName, s.version, queries.CurrentHashVersion)
 	}
-	if version != queries.CurrentHashVersion || basis != info.basis {
-		return fmt.Errorf("%w: the block list of %s.%s on node %s has hash version %d in %s, and this run uses version %d in %s; run blockmap build again",
-			ErrStaleBlockList, info.schema, info.table, nodeName, version, basis, queries.CurrentHashVersion, info.basis)
-	}
-	if reason := definitionChange(built, info.shapes[nodeName]); reason != "" {
+	return staleDefinition(nodeName, info, s.built, info.shapes[nodeName])
+}
+
+// staleDefinition returns ErrStaleBlockList if cur, the shape of the table
+// of info on node nodeName, differs from built, the shape that the block
+// list of the node was built for.
+func staleDefinition(nodeName string, info *tableInfo, built, cur queries.TableShape) error {
+	if reason := definitionChange(built, cur); reason != "" {
 		return fmt.Errorf("%w: %s.%s changed on node %s after blockmap build: %s; run blockmap build again",
 			ErrStaleBlockList, info.schema, info.table, nodeName, reason)
 	}
@@ -239,28 +282,6 @@ func definitionChange(built, cur queries.TableShape) string {
 	return ""
 }
 
-// sameBuiltTables returns the tables with a block list. Every node must have
-// block lists of the same tables: a node would stop to mark the blocks of a
-// list that the other nodes have not, while its slot moves on.
-func sameBuiltTables(ctx context.Context, states []*nodeState) ([]string, error) {
-	names, err := builtTables(ctx, states[0].pool)
-	if err != nil {
-		return nil, err
-	}
-	for _, s := range states[1:] {
-		other, err := builtTables(ctx, s.pool)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Equal(names, other) {
-			return nil, fmt.Errorf("node %s has block lists of (%s) and node %s of (%s); "+
-				"run blockmap build or blockmap teardown-table so that every node has the same block lists",
-				states[0].name, strings.Join(names, ", "), s.name, strings.Join(other, ", "))
-		}
-	}
-	return names, nil
-}
-
 // builtTables returns the tables with a block list on a node.
 func builtTables(ctx context.Context, db queries.DBQuerier) ([]string, error) {
 	rows, err := db.Query(ctx, builtTablesSQL())
@@ -280,7 +301,7 @@ func (t *Task) Listen(ctx context.Context) error {
 	prev := t.Ctx
 	t.Ctx = ctx
 	defer func() { t.Ctx = prev }()
-	nodes, err := t.loadNodes(t.claimAll)
+	nodes, err := t.loadNodes(t.claimStream)
 	if err != nil {
 		return err
 	}
@@ -317,7 +338,7 @@ func (t *Task) Listen(ctx context.Context) error {
 // another session hashes at the same time is left to it.
 func (t *Task) Update() error {
 	t.command = "update"
-	nodes, err := t.loadNodes(t.claimAll)
+	nodes, err := t.loadNodes(t.claimStream)
 	if err != nil {
 		return err
 	}

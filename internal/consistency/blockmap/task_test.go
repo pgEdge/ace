@@ -12,6 +12,7 @@
 package blockmap
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -52,5 +53,55 @@ func TestCheckNames(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+// TestPartialError checks the error of a command that stopped at a node:
+// it names the nodes that are surely changed, says that the node where it
+// stopped may be changed when that is not sure, and keeps the cause.
+func TestPartialError(t *testing.T) {
+	task := &Task{command: "build"}
+	cause := errors.New("node n2: lost connection")
+	cases := []struct {
+		name    string
+		done    []string
+		node    string
+		changed string
+		maybe   bool
+	}{
+		{"error on the first node", nil, "n1", "", true},
+		{"error on a middle node", []string{"n1"}, "n2", "n1", true},
+		{"error after the change of a middle node", []string{"n1"}, "n1", "n1", false},
+		{"error after the change of the last node", []string{"n1", "n2"}, "n2", "n1, n2", false},
+	}
+	for _, c := range cases {
+		err := task.partialError(c.done, c.node, cause)
+		msg := err.Error()
+		if !errors.Is(err, cause) {
+			t.Errorf("%s: got %v, want the cause", c.name, err)
+		}
+		if strings.Contains(msg, "it changed node(s) "+c.changed) != (c.changed != "") {
+			t.Errorf("%s: got %q, want changed node(s) %q", c.name, msg, c.changed)
+		}
+		if strings.Contains(msg, "node "+c.node+" may or may not be changed") != c.maybe {
+			t.Errorf("%s: got %q, want the doubt about node %s: %v", c.name, msg, c.node, c.maybe)
+		}
+		if !strings.Contains(msg, "stopped at node "+c.node) || !strings.Contains(msg, "run blockmap build again") {
+			t.Errorf("%s: got %q", c.name, msg)
+		}
+	}
+}
+
+// TestChangesStructure checks which commands must change every node.
+func TestChangesStructure(t *testing.T) {
+	for _, c := range []string{"init", "teardown", "build", "teardown-table"} {
+		if !(&Task{command: c}).changesStructure() {
+			t.Fatalf("%s must change every node", c)
+		}
+	}
+	for _, c := range []string{"listen", "update", "table-diff"} {
+		if (&Task{command: c}).changesStructure() {
+			t.Fatalf("%s must not need every node", c)
+		}
 	}
 }

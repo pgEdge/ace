@@ -17,10 +17,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pgedge/ace/db/queries"
-	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 )
@@ -29,9 +29,9 @@ import (
 // compares one by one. With more of them it compares the whole table.
 const maxFilterBlocks = 1000
 
-// ErrNoBlockList means that a node has no usable block list of the table,
+// ErrNoBlockList means that no selected node has a block list of the table,
 // so table-diff compares the whole table.
-var ErrNoBlockList = errors.New("no usable block list")
+var ErrNoBlockList = errors.New("no block list")
 
 // narrowConns is the largest number of connections that the work with the
 // block lists of table-diff uses on a node at the same time: one of its
@@ -42,29 +42,41 @@ const narrowConns = 2
 // compares them, and returns a filter for table-diff that keeps only the
 // rows of the blocks that differ. The filter is "FALSE" when all blocks are
 // equal. The filter can have no rows on a node: the rows of the blocks are
-// missing there. An error means that table-diff must compare the whole table; it wraps
-// ErrNoBlockList when the table has no usable block list.
+// missing there. An error that wraps ErrNotOnAllNodes means that the table
+// does not have block lists of one build on every node, and one that wraps
+// utils.ErrTableBusy means that another blockmap command is in the way. An
+// error that wraps ErrNoBlockList means that no node has a block list of
+// the table. Any other error means that the block lists cannot be used. A
+// node without blockmap counts as a node without a block list of the
+// table. Narrow checks the block lists of the table on the nodes before it
+// reads any block list, so an error with a block list of another table
+// cannot hide a block list of the table on some nodes only.
 func (t *Task) Narrow() (string, error) {
 	t.command = "table-diff"
 	t.poolSize = 1
 	t.SlotSkippedNodes = nil
-	nodes, err := t.loadNodes(func(states []*nodeState) error {
-		return t.claimTable(states, t.QualifiedTableName, true, false)
-	})
-	if err != nil {
-		return "", narrowLoadError(err)
-	}
-	defer closePools(nodes)
-	if err := t.checkConnLimit(nodes); err != nil {
-		return "", err
-	}
 	schema, table, err := splitTableName(t.QualifiedTableName)
 	if err != nil {
 		return "", err
 	}
 	q := schema + "." + table
-	buildID, err := t.checkBlockLists(nodes, q)
+	nodes, err := t.loadNodes(func(states []*nodeState) error {
+		if err := t.claimTable(states, t.QualifiedTableName, true, false); err != nil {
+			return err
+		}
+		return t.listGeneration(states, schema, table)
+	})
 	if err != nil {
+		return "", err
+	}
+	defer closePools(nodes)
+	if err := t.checkDirtyShares(nodes, q); err != nil {
+		return "", err
+	}
+	// The checks above need one connection of a node, so they find a
+	// problem of the block lists also under a low limit. The work below
+	// needs narrowConns.
+	if err := t.checkConnLimit(nodes); err != nil {
 		return "", err
 	}
 	if err := t.freshOnNodes(nodes, q); err != nil {
@@ -74,37 +86,34 @@ func (t *Task) Narrow() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A build in the meantime gives blocks with the same numbers and other
-	// bounds, so the hashes and the bounds must come from one build.
-	if err := t.sameBuild(nodes, q, buildID); err != nil {
-		return "", err
-	}
 	if err := t.sameShape(nodes, q); err != nil {
 		return "", err
 	}
 	return filter, nil
 }
 
-// sameShape returns ErrStaleBlockList if table q changed on a node since
-// the nodes were loaded. A change of a column type rewrites the rows
-// without a change in the slot, so the hashes do not show it.
+// sameShape returns ErrStaleBlockList if table q on a node no longer has
+// the definition that its block list was built for. A change of a column
+// type rewrites the rows without a change in the slot, so the hashes do
+// not show it. The claim of table-diff keeps the block lists as they were
+// read, and their shapes were checked then, so it reads again only the
+// definition of the table and compares it with the shape read then.
 func (t *Task) sameShape(nodes []*node, q string) error {
 	for _, n := range nodes {
-		now := *n.tables[q]
-		shape, err := queries.GetTableShape(t.Ctx, n.pool, now.schema, now.table)
+		info := n.tables[q]
+		shape, err := queries.GetTableShape(t.Ctx, n.pool, info.schema, info.table)
 		if err != nil {
-			return fmt.Errorf("%w: node %s: %v", ErrNoBlockList, n.name, err)
+			return fmt.Errorf("node %s: %w", n.name, err)
 		}
-		now.shapes = map[string]queries.TableShape{n.name: shape}
-		if err := checkHashVersion(t.Ctx, n.pool, n.name, &now); err != nil {
+		if err := staleDefinition(n.name, info, info.shapes[n.name], shape); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkConnLimit returns ErrNoBlockList if a strict limit of connections of
-// a node, from MaxConnections or from ace.yaml, is below narrowConns.
+// checkConnLimit returns an error if a strict limit of connections of a
+// node, from MaxConnections or from ace.yaml, is below narrowConns.
 func (t *Task) checkConnLimit(nodes []*node) error {
 	cfg := config.Get()
 	for _, n := range nodes {
@@ -113,77 +122,90 @@ func (t *Task) checkConnLimit(nodes []*node) error {
 			limit, set = cfg.ConnectionsFor(t.ClusterName, n.name)
 		}
 		if set && limit < narrowConns {
-			return fmt.Errorf("%w: the limit of %d connections on node %s is below the %d that the block lists need",
-				ErrNoBlockList, limit, n.name, narrowConns)
+			return fmt.Errorf("the limit of %d connections on node %s is below the %d that the block lists need",
+				limit, n.name, narrowConns)
 		}
 	}
 	return nil
 }
 
-// narrowLoadError returns the error for table-diff when the nodes or their
-// block lists cannot be loaded. A stale block list and a busy table keep
-// their errors; any other error means that the table has no usable block
+// listGeneration reads the generation of the block list of table
+// schema.table on each node. It returns nil only if every node has a block
+// list of the table and they all have one generation; it returns
+// ErrNoBlockList if no node has one. A node without blockmap has no block
 // list.
-func narrowLoadError(err error) error {
-	if errors.Is(err, ErrStaleBlockList) || errors.Is(err, utils.ErrTableBusy) {
-		return err
+func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
+	lists := make([]nodeList, len(states))
+	for i, n := range states {
+		lists[i].node = n.name
+		if !n.exists {
+			continue
+		}
+		err := n.pool.QueryRow(t.Ctx, generationSQL(), schema, table).Scan(&lists[i].gen)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", n.name, schema, table, err)
+		}
+		lists[i].found = true
 	}
-	return fmt.Errorf("%w: %v", ErrNoBlockList, err)
+	return oneGeneration(lists, schema+"."+table)
 }
 
-// checkBlockLists checks that every node has a block list of table q, all
-// from one build, and that not too many of its blocks are dirty. It returns
-// the id of the build.
-func (t *Task) checkBlockLists(nodes []*node, q string) (string, error) {
-	var buildID string
-	for _, n := range nodes {
-		info := n.tables[q]
-		if info == nil {
-			return "", fmt.Errorf("%w: node %s has no block list of %s", ErrNoBlockList, n.name, q)
-		}
-		id, err := t.buildID(n, info)
-		if err != nil {
-			return "", err
-		}
-		if buildID == "" {
-			buildID = id
-		} else if id != buildID {
-			return "", fmt.Errorf("%w: the block lists of %s on the nodes come from different builds; run blockmap build again", ErrNoBlockList, q)
-		}
-		if err := t.checkDirtyShare(n, info); err != nil {
-			return "", err
-		}
-	}
-	return buildID, nil
+// nodeList is the block list of a table on one node: found is false if the
+// node has none, and gen is its generation.
+type nodeList struct {
+	node  string
+	found bool
+	gen   time.Time
 }
 
-// sameBuild returns an error if the block list of table q on a node no
-// longer comes from the build buildID.
-func (t *Task) sameBuild(nodes []*node, q, buildID string) error {
+// oneGeneration returns nil if every node has a block list of table q and
+// they all have one generation. With no block list of q on any node it
+// returns ErrNoBlockList. With a block list of q on some nodes only, or
+// with block lists of different generations, it returns ErrNotOnAllNodes:
+// a command did not change every node, and the blocks of the nodes can
+// differ. Block lists of one generation come from one build,
+// which stored them only after the nodes agreed on the table, so they have
+// the same bounds and the same basis encoding.
+func oneGeneration(lists []nodeList, q string) error {
+	var with, without, gens []string
+	same := true
+	for _, l := range lists {
+		if !l.found {
+			without = append(without, l.node)
+			continue
+		}
+		with = append(with, l.node)
+		gens = append(gens, fmt.Sprintf("%s: %s", l.node, l.gen.UTC().Format(generationLayout)))
+		// lists[0] can have no list; the case of missing lists comes
+		// first below, so same is then not used.
+		same = same && l.gen.Equal(lists[0].gen)
+	}
+	switch {
+	case len(with) == 0:
+		return fmt.Errorf("%w: the nodes have no block list of %s", ErrNoBlockList, q)
+	case len(without) > 0:
+		return fmt.Errorf("%w: node(s) %s have a block list of %s, and node(s) %s have none. "+
+			"HINT: run blockmap build %s, or blockmap teardown-table %s",
+			ErrNotOnAllNodes, strings.Join(with, ", "), q, strings.Join(without, ", "), q, q)
+	case !same:
+		return fmt.Errorf("%w: the block lists of %s on the nodes come from different builds (%s), so their blocks can differ. "+
+			"HINT: run blockmap build %s again", ErrNotOnAllNodes, q, strings.Join(gens, ", "), q)
+	}
+	return nil
+}
+
+// checkDirtyShares returns an error if too many blocks of the block list of
+// table q are dirty on a node.
+func (t *Task) checkDirtyShares(nodes []*node, q string) error {
 	for _, n := range nodes {
-		id, err := t.buildID(n, n.tables[q])
-		if err != nil {
+		if err := t.checkDirtyShare(n, n.tables[q]); err != nil {
 			return err
 		}
-		if id != buildID {
-			return fmt.Errorf("%w: blockmap build of %s ran on node %s during the comparison", ErrNoBlockList, q, n.name)
-		}
 	}
 	return nil
-}
-
-// buildID returns the build id of the block list of the table on node n.
-func (t *Task) buildID(n *node, info *tableInfo) (string, error) {
-	var id string
-	err := n.pool.QueryRow(t.Ctx, buildIDSQL(), info.schema, info.table).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("%w: node %s has no block list of %s.%s",
-			ErrNoBlockList, n.name, info.schema, info.table)
-	}
-	if err != nil {
-		return "", fmt.Errorf("%w: node %s: %v", ErrNoBlockList, n.name, err)
-	}
-	return id, nil
 }
 
 // freshOnNodes makes the block list of table q fresh on every node.
@@ -273,8 +295,8 @@ func (t *Task) differentBlocks(nodes []*node, q string) ([]int64, error) {
 		}
 		lists[i] = list
 		if len(list) != len(lists[0]) {
-			return nil, fmt.Errorf("%w: node %s has %d blocks of %s and node %s has %d",
-				ErrNoBlockList, n.name, len(list), q, nodes[0].name, len(lists[0]))
+			return nil, fmt.Errorf("node %s has %d blocks of %s and node %s has %d",
+				n.name, len(list), q, nodes[0].name, len(lists[0]))
 		}
 	}
 	return blocksThatDiffer(ids, lists, dirty), nil

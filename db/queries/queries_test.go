@@ -13,6 +13,7 @@ package queries
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -429,7 +430,7 @@ func TestHashBasis(t *testing.T) {
 }
 
 func TestHashForms(t *testing.T) {
-	basis, forms, warnings, err := HashForms(map[string]string{"n1": "UTF8", "n2": "EUC_JP", "n3": "SQL_ASCII"})
+	basis, forms, warnings, err := HashForms(map[string]string{"n1": "UTF8", "n2": "EUC_JP", "n3": "SQL_ASCII"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,6 +448,51 @@ func TestHashForms(t *testing.T) {
 	}
 	if _, err := HashFormFor("UTF8", "LATIN1"); err == nil {
 		t.Error("HashFormFor(UTF8, LATIN1) must fail")
+	}
+}
+
+// TestHashFormsStoredBasis checks that new hashes use the basis encoding of
+// stored hashes, and that a node that cannot give the bytes of the
+// stored basis is refused.
+func TestHashFormsStoredBasis(t *testing.T) {
+	cases := []struct {
+		name      string
+		encodings map[string]string
+		stored    string
+		basis     string
+		forms     map[string]HashForm
+		fails     bool
+	}{
+		{"stored UTF8 on a LATIN1 node", map[string]string{"n1": "LATIN1"}, "UTF8",
+			"UTF8", map[string]HashForm{"n1": HashFormUTF8}, false},
+		{"no stored basis on a LATIN1 node", map[string]string{"n1": "LATIN1"}, "",
+			"LATIN1", map[string]HashForm{"n1": HashFormBytes}, false},
+		{"no stored basis on LATIN1 and UTF8 nodes", map[string]string{"n1": "LATIN1", "n2": "UTF8"}, "",
+			"UTF8", map[string]HashForm{"n1": HashFormUTF8, "n2": HashFormBytes}, false},
+		{"stored LATIN1 on a SQL_ASCII node", map[string]string{"n1": "SQL_ASCII"}, "LATIN1",
+			"LATIN1", map[string]HashForm{"n1": HashFormBytes}, false},
+		{"stored LATIN1 on a UTF8 node", map[string]string{"n1": "UTF8"}, "LATIN1",
+			"", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			basis, forms, _, err := HashForms(tc.encodings, tc.stored)
+			if tc.fails {
+				if err == nil || !strings.Contains(err.Error(), "node n1") {
+					t.Fatalf("expected an error that names node n1, got basis %q, forms %v, error %v", basis, forms, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if basis != tc.basis {
+				t.Fatalf("basis %q, want %q", basis, tc.basis)
+			}
+			if !maps.Equal(forms, tc.forms) {
+				t.Fatalf("forms %v, want %v", forms, tc.forms)
+			}
+		})
 	}
 }
 
