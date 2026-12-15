@@ -555,7 +555,7 @@ func connectFunc(n *node) func(ctx context.Context, from pglogrepl.LSN) (replCon
 		if err := pglogrepl.StartReplication(ctx, c, pgx.Identifier{n.slot}.Sanitize(), from, startOptions(n.publication)); err != nil {
 			closeConn(c)
 			if isSlotBusyErr(err) {
-				return nil, fmt.Errorf("%w: %v", ErrSlotBusy, err)
+				return nil, fmt.Errorf("node %s: %w: %v", n.name, ErrSlotBusy, err)
 			}
 			return nil, fmt.Errorf("StartReplication failed: %w", err)
 		}
