@@ -351,8 +351,8 @@ func builtTables(ctx context.Context, db queries.DBQuerier) ([]string, error) {
 // RehashInterval it also hashes again up to RehashBatch dirty blocks of
 // each node, in block order and table by table, around and around. A block
 // that another session hashes at the same time is left to it. Listen shows
-// the claim s on every node for its whole run. It waits until it can show
-// s, and reads the block lists only after that.
+// the claim s on every node for its whole run. It waits up to SlotWait
+// until it can show s, and reads the block lists only after that.
 func (t *Task) Listen(ctx context.Context) error {
 	t.command = "listen"
 	prev := t.Ctx

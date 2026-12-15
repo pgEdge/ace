@@ -84,8 +84,8 @@ func tableRefusal(n *nodeState) error {
 // while blockmap listen runs, but stores the block list of a node only
 // while it shows s there: no other blockmap command reads the slot then,
 // so no stream that does not know the new block list can skip the changes
-// of the table. It waits for s without a time limit and never stops the
-// command that has it.
+// of the table. It waits up to SlotWait for s and never stops the command
+// that has it.
 func (t *Task) Build() error {
 	t.command = "build"
 	nodes, info, err := t.openTableNodes()
