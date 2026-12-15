@@ -105,10 +105,10 @@ func loadTable(ctx context.Context, nodes []*nodeState, schema, table, basis str
 
 // readNodeTable reads schema.table on one node, in tx, which must be a
 // repeatable read transaction. Every query reads the catalog in the
-// snapshot of tx, so all of them see the same table under the name, also
-// if tables are renamed in the meantime. A cast of a name to regclass looks
-// the name up in the current catalog, not in this snapshot: no query here
-// may use one.
+// snapshot of tx, so all of them see the same table under the name, even
+// if tables are renamed after the snapshot. A cast of a name to regclass
+// finds the name in the current catalog, not in this snapshot: no query
+// here may use one.
 func readNodeTable(ctx context.Context, tx pgx.Tx, schema, table string) (*nodeTable, error) {
 	oid, err := tableOID(ctx, tx, schema, table)
 	if err != nil {

@@ -185,7 +185,7 @@ func TestReconnectStopsWithoutSlot(t *testing.T) {
 }
 
 // TestReconnectStopsOnChangedLists checks that a continuous stream does not
-// connect again when the block lists changed: the stream would go on
+// connect again when the block lists changed: the stream would continue
 // without a block list of a build.
 func TestReconnectStopsOnChangedLists(t *testing.T) {
 	calls := 0

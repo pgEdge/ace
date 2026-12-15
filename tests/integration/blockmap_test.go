@@ -1021,8 +1021,8 @@ func TestBlockmapBuildWhileListenRuns(t *testing.T) {
 
 // TestBlockmapBuildWaitsForListen runs build while blockmap listen runs on
 // node 2 only. build waits for the stream of node 2 and keeps the stream of
-// node 1, so it stores nothing on either node until the user stops it, and
-// it leaves listen alone.
+// node 1, so it stores nothing on either node while it waits, and it
+// leaves listen alone.
 func TestBlockmapBuildWaitsForListen(t *testing.T) {
 	q := setupBlockmapTable(t, "bm_build_waits", false)
 	startListenOn(t, []string{serviceN2}, 0)
