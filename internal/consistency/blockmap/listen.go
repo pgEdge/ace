@@ -22,30 +22,19 @@ import (
 
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/logger"
 )
 
-// node is one node of a listen or a drain: its pool and the block lists of
-// its tables, by "schema.table". lists describes the block lists of the
-// node before they were read: a stream checks it each time it gets the
-// slot. It is empty for the catch-up of build.
+// node is one node of a listen or a drain: the state of the node and the
+// block lists of its tables, by "schema.table". lists describes the block
+// lists of the node before they were read: a stream checks it each time it
+// gets the slot. It is empty for the catch-up of build.
 type node struct {
-	name string
-	info map[string]any
-	// st is the state of the node. A change of the claim replaces st.pool
-	// and closes the old pool, so pool must be copied from st.pool after
-	// each such change.
-	st     *nodeState
-	pool   *pgxpool.Pool
+	*nodeState
 	tables map[string]*tableInfo
 	lists  string
-	// slot and publication are the names that blockmap init recorded on the
-	// node.
-	slot        string
-	publication string
 	// byOID holds the tables by their oid on the node. A change is matched
 	// to its table by oid, so a table that is renamed while a stream runs
 	// keeps its marks.
@@ -110,9 +99,8 @@ func (t *Task) checkStreamNodes(states []*nodeState) error {
 // nodesOf returns the nodes of states.
 func (t *Task) nodesOf(states []*nodeState) ([]*node, error) {
 	var nodes []*node
-	for i, s := range states {
-		nodes = append(nodes, &node{name: s.name, info: t.ClusterNodes[i], st: s, pool: s.pool, tables: map[string]*tableInfo{},
-			slot: s.slot, publication: s.publication})
+	for _, s := range states {
+		nodes = append(nodes, &node{nodeState: s, tables: map[string]*tableInfo{}})
 	}
 	return nodes, nil
 }
@@ -183,38 +171,34 @@ func (n *node) readOIDs() {
 	}
 }
 
-// takeNodeStream adds s to the claim of the command on node n if no other
-// blockmap command shows s there, and reports whether it did.
-func (t *Task) takeNodeStream(n *node) (bool, error) {
-	ok, err := t.takeStream(n.st, false)
-	n.pool = n.st.pool
-	return ok, err
+// takeStreamWhereFree adds s to the claim of the command on every node
+// where no other blockmap command shows s. It runs before the command reads
+// the block lists. A build stores block lists only while it shows s on
+// every node, so while the command shows s on one node, no build stores,
+// and the block lists that the command reads stay the same for its whole
+// run.
+func (t *Task) takeStreamWhereFree(states []*nodeState) error {
+	for _, n := range states {
+		if _, err := t.takeStream(n, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// dropNodeStream removes s from the claim of the command on node n.
-func (t *Task) dropNodeStream(n *node) error {
-	err := t.dropStream(n.st)
-	n.pool = n.st.pool
-	return err
-}
-
-// streamIfFree reads the slot of node n up to now, if no other process
-// reads it, and reports whether it did. The command shows s while it reads.
+// streamIfFree reads the slot of node n up to now, if the command shows s
+// there and no process outside blockmap reads the slot, and reports
+// whether it did.
 func (t *Task) streamIfFree(n *node) (bool, error) {
-	ok, err := t.takeNodeStream(n)
-	if err != nil || !ok {
-		return false, err
+	if !n.claim.has(letterStream) {
+		return false, nil
 	}
-	err = t.stream(t.Ctx, n, false)
+	err := t.stream(t.Ctx, n, false)
 	// A slot that another process reads counts as a slot not read.
-	busy := errors.Is(err, ErrSlotBusy)
-	if busy {
-		err = nil
+	if errors.Is(err, ErrSlotBusy) {
+		return false, nil
 	}
-	if derr := t.dropNodeStream(n); err == nil {
-		err = derr
-	}
-	return err == nil && !busy, err
+	return err == nil, err
 }
 
 // claimListen returns an error if the nodes cannot be streamed or if a
@@ -240,12 +224,16 @@ func (t *Task) claimListen(states []*nodeState) error {
 }
 
 // claimUpdate returns an error if the nodes cannot be streamed, and
-// otherwise shows the claim u on every node.
+// otherwise shows the claim u on every node and then adds s where no other
+// blockmap command shows it.
 func (t *Task) claimUpdate(states []*nodeState) error {
 	if err := t.checkStreamNodes(states); err != nil {
 		return err
 	}
-	return t.claimNodes(states, claimSet(letterUpdate), "")
+	if err := t.claimNodes(states, claimSet(letterUpdate), ""); err != nil {
+		return err
+	}
+	return t.takeStreamWhereFree(states)
 }
 
 // loadBuiltTable reads the table q, "schema.table", on node n and checks
@@ -260,7 +248,7 @@ func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := loadTable(t.Ctx, []*nodeState{n.state()}, schema, table, state.basis)
+	info, err := loadTable(t.Ctx, []*nodeState{n.nodeState}, schema, table, state.basis)
 	if err != nil {
 		return nil, err
 	}
@@ -268,12 +256,6 @@ func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 		return nil, err
 	}
 	return info, nil
-}
-
-// state returns the name, the configuration and the pool of node n as a
-// nodeState. Its other fields, such as the state of blockmap, are empty.
-func (n *node) state() *nodeState {
-	return &nodeState{name: n.name, info: n.info, pool: n.pool}
 }
 
 // listState is what a node stores about the block list of a table: the
@@ -394,7 +376,9 @@ func (t *Task) Listen(ctx context.Context) error {
 // changes, and update only hashes the dirty blocks again. A block that
 // another session hashes at the same time is left to it. Update shows the
 // claim u for its whole run, so it does not run next to a build that
-// replaces a block list, and adds s while it reads the slot.
+// replaces a block list. It adds s at its start, before it reads the block
+// lists, on every node where no other blockmap command shows s, and keeps
+// it until it ends.
 func (t *Task) Update() error {
 	t.command = "update"
 	nodes, err := t.loadNodes(t.claimUpdate)

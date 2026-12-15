@@ -477,8 +477,7 @@ func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnap
 	if target <= snap.point {
 		return nil
 	}
-	only := &node{name: n.name, pool: n.pool, publication: n.publication,
-		tables: map[string]*tableInfo{info.schema + "." + info.table: info}}
+	only := &node{nodeState: n, tables: map[string]*tableInfo{info.schema + "." + info.table: info}}
 	only.readOIDs()
 	used := false
 	connect := func(ctx context.Context, from pglogrepl.LSN) (replConn, error) {

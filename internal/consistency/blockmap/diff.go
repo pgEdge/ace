@@ -65,6 +65,9 @@ func (t *Task) Narrow() (string, error) {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
 		}
+		if err := t.takeStreamWhereFree(states); err != nil {
+			return err
+		}
 		return t.listGeneration(states, schema, table)
 	})
 	if err != nil {
