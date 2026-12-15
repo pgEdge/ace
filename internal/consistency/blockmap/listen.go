@@ -29,7 +29,7 @@ import (
 
 // node is one node of a listen or a drain: the state of the node and the
 // block lists of its tables, by "schema.table". lists describes the block
-// lists of the node before they were read: a stream checks it each time it
+// lists that the command read at its start: a stream checks it each time it
 // gets the slot. It is empty for the catch-up of build.
 type node struct {
 	*nodeState
@@ -176,7 +176,8 @@ func (n *node) readOIDs() {
 // the block lists. A build stores block lists only while it shows s on
 // every node, so while the command shows s on one node, no build stores,
 // and the block lists that the command reads stay the same for its whole
-// run.
+// run. A command that shows s on no node reads no slot, so it does not
+// depend on this.
 func (t *Task) takeStreamWhereFree(states []*nodeState) error {
 	for _, n := range states {
 		if _, err := t.takeStream(n, false); err != nil {
