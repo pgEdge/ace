@@ -45,14 +45,13 @@ func initSchemaSQL() []string {
 		`CREATE TABLE ` + sch + `.` + metadataTable + ` (
 			schema_name text NOT NULL,
 			table_name text NOT NULL,
-			build_id text NOT NULL,
+			generation timestamptz NOT NULL,
 			key text[] NOT NULL,
 			num_blocks bigint NOT NULL,
 			block_table text NOT NULL,
 			hash_version int NOT NULL,
 			hash_basis text NOT NULL,
 			shape jsonb NOT NULL,
-			built_at timestamptz NOT NULL DEFAULT current_timestamp,
 			PRIMARY KEY (schema_name, table_name)
 		)`,
 	}
@@ -125,19 +124,19 @@ func deleteMetadataSQL() string {
 }
 
 // upsertMetadataSQL returns the statement that stores the metadata row of a
-// built table: $1 schema, $2 table, $3 build id, $4 key, $5 number of
+// built table: $1 schema, $2 table, $3 generation, $4 key, $5 number of
 // blocks, $6 block table, $7 hash version, $8 hash basis, $9 shape of the
 // table on the node.
 func upsertMetadataSQL() string {
 	return `INSERT INTO ` + metadataTableName() + `
-		(schema_name, table_name, build_id, key, num_blocks,
+		(schema_name, table_name, generation, key, num_blocks,
 			block_table, hash_version, hash_basis, shape)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (schema_name, table_name) DO UPDATE SET
-			build_id = EXCLUDED.build_id, key = EXCLUDED.key,
+			generation = EXCLUDED.generation, key = EXCLUDED.key,
 			block_table = EXCLUDED.block_table, hash_version = EXCLUDED.hash_version,
 			hash_basis = EXCLUDED.hash_basis, shape = EXCLUDED.shape,
-			num_blocks = EXCLUDED.num_blocks, built_at = current_timestamp`
+			num_blocks = EXCLUDED.num_blocks`
 }
 
 // insertBlocksSQL returns the statement that adds blocks to the block table
@@ -223,9 +222,11 @@ func listStateSQL() string {
 }
 
 // blockListsSQL returns the query of one text that names every block list
-// and its build.
+// and its generation. The generation is written in UTC, so two reads of
+// the text can be compared whatever the time zone of their sessions.
 func blockListsSQL() string {
-	return `SELECT coalesce(string_agg(format('%I.%I %s', schema_name, table_name, build_id),
+	return `SELECT coalesce(string_agg(format('%I.%I %s', schema_name, table_name,
+			to_char(generation AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')),
 		', ' ORDER BY schema_name, table_name), '') FROM ` + metadataTableName()
 }
 
@@ -234,10 +235,10 @@ func builtTablesSQL() string {
 	return `SELECT schema_name || '.' || table_name FROM ` + metadataTableName() + ` ORDER BY 1`
 }
 
-// buildIDSQL returns the query of the build id of the block list of the
-// table $1.$2.
-func buildIDSQL() string {
-	return `SELECT build_id FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
+// generationSQL returns the query of the generation of the block list of
+// the table $1.$2.
+func generationSQL() string {
+	return `SELECT generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
 }
 
 // blockHashesSQL returns the query of the hashes and the dirty flags of the

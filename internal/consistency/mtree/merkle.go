@@ -1514,7 +1514,7 @@ func (m *MerkleTreeTask) RunChecks(skipValidation bool) error {
 		encodings[nodeName] = enc
 	}
 
-	basis, forms, warnings, err := queries.HashForms(encodings)
+	basis, forms, warnings, err := queries.HashForms(encodings, "")
 	if err != nil {
 		return err
 	}

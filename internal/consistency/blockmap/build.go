@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pglogrepl"
@@ -56,7 +57,7 @@ func (t *Task) openTableNodes() ([]*nodeState, *tableInfo, error) {
 			return nil, nil, err
 		}
 	}
-	info, err := loadTable(t.Ctx, nodes, schema, table)
+	info, err := loadTable(t.Ctx, nodes, schema, table, "")
 	if err != nil {
 		closeNodes(nodes)
 		return nil, nil, err
@@ -342,33 +343,45 @@ func (t *Task) hashOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer.
 	return hashes, errors.Join(errs...)
 }
 
-// storeOnNodes stores the block list on every node, with one build id,
+// storeOnNodes stores the block list on every node, with one generation,
 // while build holds the slots of holds. On each node one transaction stores
 // the block list, marks dirty the blocks of the changes that the snapshot
 // of the node does not see, and checks that build still holds the slot of
 // the node and that the table is still in the publication of blockmap.
+// After the commit it checks the slot again. Its error names the nodes
+// where it stored the list: the lists of the table can then come from
+// different builds, and table-diff refuses them until build runs again.
 func (t *Task) storeOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer.Block, hashes map[string][][]byte,
 	snaps map[string]*buildSnapshot, holds map[string]*slotHold) error {
-	buildID := uuid.NewString()
+	generation := newGeneration()
+	var done []string
 	for _, n := range nodes {
-		err := pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
-			if err := t.storeBlocks(tx, n, info, blocks, hashes[n.name], buildID); err != nil {
-				return fmt.Errorf("failed to store the blocks: %w", err)
-			}
-			if err := t.catchUp(tx, n, info, snaps[n.name], holds[n.name].point); err != nil {
-				return fmt.Errorf("failed to read the changes after the snapshot of build: %w", err)
-			}
-			return t.checkHold(tx, n, info, holds[n.name])
-		})
-		if err != nil {
-			return fmt.Errorf("node %s: %w", n.name, err)
+		if err := t.storeOnNode(n, info, blocks, hashes[n.name], snaps[n.name], holds[n.name], generation); err != nil {
+			return t.partialError(done, n.name, fmt.Errorf("node %s: %w", n.name, err))
 		}
+		done = append(done, n.name)
+		logger.Info("Stored %d blocks of %s on node %s, generation %s",
+			len(blocks), t.QualifiedTableName, n.name, generation.Format(generationLayout))
 		if err := t.checkHoldAfterStore(n, info, holds[n.name]); err != nil {
-			return fmt.Errorf("node %s: %w", n.name, err)
+			return t.partialError(done, n.name, fmt.Errorf("node %s: %w", n.name, err))
 		}
-		logger.Info("Stored %d blocks of %s on node %s", len(blocks), t.QualifiedTableName, n.name)
 	}
 	return nil
+}
+
+// storeOnNode stores the block list on node n with the generation, in one
+// transaction.
+func (t *Task) storeOnNode(n *nodeState, info *tableInfo, blocks []slicer.Block, hashes [][]byte,
+	snap *buildSnapshot, hold *slotHold, generation time.Time) error {
+	return pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
+		if err := t.storeBlocks(tx, n, info, blocks, hashes, generation); err != nil {
+			return fmt.Errorf("failed to store the blocks: %w", err)
+		}
+		if err := t.catchUp(tx, n, info, snap, hold.point); err != nil {
+			return fmt.Errorf("failed to read the changes after the snapshot of build: %w", err)
+		}
+		return t.checkHold(tx, n, info, hold)
+	})
 }
 
 // checkHoldAfterStore marks every block of the new block list on node n
@@ -550,8 +563,9 @@ func hashWorkers(workers, blocks, conns int) int {
 }
 
 // storeBlocks replaces the block list of the table on node n in one
-// transaction.
-func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []slicer.Block, hashes [][]byte, buildID string) error {
+// transaction, with the generation.
+func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []slicer.Block, hashes [][]byte,
+	generation time.Time) error {
 	shape, err := json.Marshal(info.shapes[n.name])
 	if err != nil {
 		return err
@@ -570,7 +584,7 @@ func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []sl
 		}
 	}
 	_, err = tx.Exec(t.Ctx, upsertMetadataSQL(), // nosemgrep
-		info.schema, info.table, buildID, info.key, len(blocks),
+		info.schema, info.table, generation, info.key, len(blocks),
 		blockTableBase(info.schema, info.table), queries.CurrentHashVersion, info.basis, shape)
 	return err
 }

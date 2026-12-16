@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -55,10 +56,14 @@ type nodeState struct {
 	// slotPID is the backend of the walsender that holds the recorded slot,
 	// or nil.
 	slotPID *int32
+	// slotExists is true if the recorded slot exists on the node.
+	slotExists bool
 }
 
 // openNodes opens a pool to every node of the task and reads the state of
-// blockmap on it. It only reads. The caller closes the pools.
+// blockmap on it. It only reads. Before it reads, it connects to every
+// node, so that its error names all nodes that it cannot connect to. The
+// caller closes the pools.
 func (t *Task) openNodes() ([]*nodeState, error) {
 	var nodes []*nodeState
 	for _, nodeInfo := range t.ClusterNodes {
@@ -68,14 +73,45 @@ func (t *Task) openNodes() ([]*nodeState, error) {
 			closeNodes(nodes)
 			return nil, fmt.Errorf("failed to get connection pool for node %s: %w", name, err)
 		}
-		n := &nodeState{name: name, info: nodeInfo, pool: pool}
-		nodes = append(nodes, n)
+		nodes = append(nodes, &nodeState{name: name, info: nodeInfo, pool: pool})
+	}
+	if err := t.checkConnect(nodes); err != nil {
+		closeNodes(nodes)
+		return nil, err
+	}
+	for _, n := range nodes {
 		if err := readNodeState(t.Ctx, n); err != nil {
 			closeNodes(nodes)
 			return nil, err
 		}
 	}
 	return nodes, nil
+}
+
+// checkConnect connects to every node and returns an error that names all
+// nodes that it cannot connect to, or nil.
+func (t *Task) checkConnect(nodes []*nodeState) error {
+	var failed []string
+	for _, n := range nodes {
+		if err := n.pool.Ping(t.Ctx); err != nil {
+			// After the end of ctx every ping fails; the cause is
+			// the error, not the nodes.
+			if cause := context.Cause(t.Ctx); cause != nil {
+				return cause
+			}
+			failed = append(failed, fmt.Sprintf("%s (%v)", n.name, err))
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	if t.changesStructure() {
+		return fmt.Errorf("blockmap %s must change every node, and it cannot connect to node(s) %s; no node was changed. "+
+			"HINT: make the node available again, or remove it from the cluster configuration to work without it",
+			t.command, strings.Join(failed, ", "))
+	}
+	return fmt.Errorf("cannot connect to node(s) %s. HINT: select the other nodes with --nodes",
+		strings.Join(failed, ", "))
 }
 
 // readNodeState fills n from the catalog of its node.
@@ -102,6 +138,11 @@ func readNodeState(ctx context.Context, n *nodeState) error {
 	}
 	if n.slotPID, err = queries.GetActiveSlotPID(ctx, n.pool, n.slot); err != nil {
 		return fmt.Errorf("node %s: failed to check replication slot %s: %w", n.name, n.slot, err)
+	}
+	err = n.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = $1)`,
+		n.slot).Scan(&n.slotExists)
+	if err != nil {
+		return fmt.Errorf("node %s: failed to look for replication slot %s: %w", n.name, n.slot, err)
 	}
 	return nil
 }
@@ -144,10 +185,14 @@ func checkSchema(ctx context.Context, db queries.DBQuerier, sch, nodeName string
 	return true, nil
 }
 
-// Init creates on every node of the task the schema of blockmap, its CDC
-// metadata table, its publication and its replication slot. It changes no
-// node if the schema of blockmap exists on one of them, or if a
-// publication or a slot with the name of blockmap exists there.
+// Init creates on every node of the cluster where blockmap does not exist
+// the schema of blockmap, its CDC metadata table, its publication and its
+// replication slot. A node where blockmap exists is not changed, so init
+// can run again after it changed only some nodes, or after a node joined
+// the cluster. Init changes no node if it finds on a node an object that
+// it would create and use alone but did not create there, if the recorded
+// slot is missing on a node with blockmap, or if blockmap exists on every
+// node.
 func (t *Task) Init() error {
 	t.command = "init"
 	if err := checkNames(); err != nil {
@@ -161,15 +206,27 @@ func (t *Task) Init() error {
 	if err := t.checkClaims(nodes, "", func(claim.Session) bool { return false }); err != nil {
 		return fmt.Errorf("%w; no node was changed", err)
 	}
-	for _, n := range nodes {
+	var todo []int
+	for i, n := range nodes {
 		if err := initRefusal(n); err != nil {
 			return err
 		}
-	}
-	for i, n := range nodes {
-		if err := t.initNode(n, t.ClusterNodes[i]); err != nil {
-			return err
+		if n.exists {
+			logger.Info("blockmap is already initialised on node %s", n.name)
+			continue
 		}
+		todo = append(todo, i)
+	}
+	if len(todo) == 0 {
+		return fmt.Errorf("%w on every node; no node was changed. "+
+			"HINT: to start change tracking again from nothing, run 'blockmap teardown' first", ErrAlreadyInitialised)
+	}
+	var done []string
+	for _, i := range todo {
+		if err := t.initNode(nodes[i], t.ClusterNodes[i]); err != nil {
+			return t.partialError(done, nodes[i].name, err)
+		}
+		done = append(done, nodes[i].name)
 	}
 	return nil
 }
@@ -179,10 +236,11 @@ func (t *Task) Init() error {
 func initRefusal(n *nodeState) error {
 	cfg := config.Get().BlockMap
 	switch {
+	case n.exists && !n.slotExists:
+		return fmt.Errorf("node %s: blockmap exists, but its replication slot %s does not; no node was changed. "+
+			"HINT: run 'blockmap teardown', then 'blockmap init'", n.name, n.slot)
 	case n.exists:
-		return fmt.Errorf("node %s: %w; no node was changed. "+
-			"HINT: to start change tracking again from nothing, run 'blockmap teardown' first",
-			n.name, ErrAlreadyInitialised)
+		return nil
 	case n.pubTaken:
 		return fmt.Errorf("node %s: publication %s: %w; no node was changed. "+
 			"HINT: set blockmap.publication_name in ace.yaml to a name that is not in use",
@@ -322,7 +380,9 @@ func slotBusyError(nodes []*nodeState, hint string) error {
 // blockmap is not changed. Without Force, Teardown changes no node if
 // another blockmap command runs or another process uses the slot on one of
 // the nodes, and it stops at a node where a process takes the slot after
-// this check.
+// this check. On each node it drops the recorded slot first: without Force,
+// a process that uses the slot now stops the teardown of the node before
+// anything is dropped there. With Force, the process is ended.
 func (t *Task) Teardown() error {
 	t.command = "teardown"
 	nodes, err := t.openTaskNodes()
@@ -339,9 +399,16 @@ func (t *Task) Teardown() error {
 			return err
 		}
 	}
+	var done []string
 	for _, n := range used {
-		if err := t.teardownNode(n); err != nil {
-			return err
+		if err := t.dropSlot(n); err != nil {
+			return t.partialError(done, n.name, err)
+		}
+		// The node is changed once its slot is dropped, even if a later
+		// drop fails.
+		done = append(done, n.name)
+		if err := t.dropObjects(n); err != nil {
+			return t.partialError(done, n.name, err)
 		}
 	}
 	return nil
@@ -360,16 +427,10 @@ func usedNodes(nodes []*nodeState) []*nodeState {
 	return used
 }
 
-// teardownNode does the work of blockmap teardown on one node where
-// blockmap exists. It drops the recorded slot first: without Force, a
-// process that uses the slot now stops the teardown of the node before
-// anything is dropped there. With Force, the process is ended. A slot that a
-// failed init did not create is no error.
-func (t *Task) teardownNode(n *nodeState) error {
+// dropObjects drops the recorded publication and the schema of blockmap on
+// node n, after its slot is dropped.
+func (t *Task) dropObjects(n *nodeState) error {
 	cfg := config.Get().BlockMap
-	if err := t.dropSlot(n); err != nil {
-		return err
-	}
 	if _, err := n.pool.Exec(t.Ctx, dropPublicationSQL(n.publication)); err != nil {
 		return fmt.Errorf("node %s: failed to drop publication %s: %w", n.name, n.publication, err)
 	}
@@ -388,7 +449,8 @@ func isSlotBusyErr(err error) bool {
 }
 
 // dropSlot drops the recorded slot of node n. Without Force it does not end
-// a process that uses the slot: the drop then fails.
+// a process that uses the slot: the drop then fails. A missing slot, such
+// as one that a failed init did not create, is no error.
 func (t *Task) dropSlot(n *nodeState) error {
 	if t.Force {
 		if err := queries.DropReplicationSlot(t.Ctx, n.pool, n.slot); err != nil {
@@ -398,8 +460,7 @@ func (t *Task) dropSlot(n *nodeState) error {
 	}
 	_, err := n.pool.Exec(t.Ctx, dropSlotSQL, n.slot)
 	if isSlotBusyErr(err) {
-		return fmt.Errorf("node %s: %w; nothing was dropped on this node, but the nodes before it are torn down. "+
-			"HINT: stop that process and run blockmap teardown again, or use --force", n.name, ErrSlotBusy)
+		return fmt.Errorf("node %s: %w. HINT: stop that process, or use --force", n.name, ErrSlotBusy)
 	}
 	if err != nil {
 		return fmt.Errorf("node %s: failed to drop replication slot %s: %w", n.name, n.slot, err)
@@ -427,17 +488,18 @@ func (t *Task) TeardownTable() error {
 	if err := slotBusyError(nodes, "stop it before blockmap teardown-table"); err != nil {
 		return err
 	}
-	for _, n := range nodes {
-		if !n.exists {
-			continue
-		}
+	var done []string
+	used := usedNodes(nodes)
+	for _, n := range used {
 		err := pgx.BeginFunc(t.Ctx, n.pool, func(tx pgx.Tx) error {
 			return removeBlockList(t.Ctx, tx, n.publication, schema, table)
 		})
 		if err != nil {
-			return fmt.Errorf("node %s: failed to remove the block list of %s: %w", n.name, t.QualifiedTableName, err)
+			return t.partialError(done, n.name,
+				fmt.Errorf("node %s: failed to remove the block list of %s: %w", n.name, t.QualifiedTableName, err))
 		}
 		logger.Info("Block list of %s removed from node %s", t.QualifiedTableName, n.name)
+		done = append(done, n.name)
 	}
 	return nil
 }

@@ -144,18 +144,23 @@ func HashFormFor(enc, basis string) (HashForm, error) {
 
 // HashForms returns the basis encoding of the row hash for nodes with the
 // given server encodings, by node name, the hash form of each node, and a
-// warning for each node that has to convert its values to UTF8.
-func HashForms(encodings map[string]string) (string, map[string]HashForm, []string, error) {
+// warning for each node that has to convert its values to UTF8. A
+// non-empty basis, such as the basis encoding of stored hashes, is used as
+// it is, and a node that cannot hash its values in it is an error; an empty
+// basis means the basis that fits the encodings.
+func HashForms(encodings map[string]string, basis string) (string, map[string]HashForm, []string, error) {
 	nodes := make([]string, 0, len(encodings))
 	for n := range encodings {
 		nodes = append(nodes, n)
 	}
 	sort.Strings(nodes)
-	list := make([]string, len(nodes))
-	for i, n := range nodes {
-		list[i] = encodings[n]
+	if basis == "" {
+		list := make([]string, len(nodes))
+		for i, n := range nodes {
+			list[i] = encodings[n]
+		}
+		basis = HashBasis(list)
 	}
-	basis := HashBasis(list)
 	forms := make(map[string]HashForm, len(nodes))
 	var warnings []string
 	for _, n := range nodes {

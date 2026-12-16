@@ -104,14 +104,11 @@ func lockDirtyBlock(ctx context.Context, tx pgx.Tx, info *tableInfo, id int64) (
 // after info was read, and hashes of the columns of info would be wrong in
 // it.
 func checkBuiltFor(ctx context.Context, tx pgx.Tx, info *tableInfo, node string) error {
-	var version int
-	var basis string
-	var built queries.TableShape
-	err := tx.QueryRow(ctx, listStateSQL(), info.schema, info.table).Scan(&version, &basis, &built)
+	s, err := readListState(ctx, tx, node, info.schema, info.table)
 	if err != nil {
-		return fmt.Errorf("failed to read the block list of %s.%s: %w", info.schema, info.table, err)
+		return err
 	}
-	if version != queries.CurrentHashVersion || basis != info.basis || definitionChange(built, info.shapes[node]) != "" {
+	if checkHashVersion(node, info, s) != nil || s.basis != info.basis {
 		return fmt.Errorf("%w: blockmap build stored a new block list of %s.%s on node %s after this process read the table; start it again",
 			ErrListsChanged, info.schema, info.table, node)
 	}

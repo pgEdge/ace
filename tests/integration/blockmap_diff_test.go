@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgedge/ace/internal/consistency/blockmap"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -51,13 +50,13 @@ func testBlockmapNarrow(t *testing.T, composite bool) {
 	limited := newTestBlockmapTableTask(q)
 	limited.MaxConnections = 1
 	_, err = limited.Narrow()
-	require.ErrorIs(t, err, blockmap.ErrNoBlockList, "one connection per node is too few for the block lists")
+	require.ErrorContains(t, err, "is below the 2 that the block lists need", "one connection per node is too few for the block lists")
 	var oid uint32
 	require.NoError(t, pgCluster.Node2Pool.QueryRow(ctx, "SELECT $1::regclass::oid", q).Scan(&oid))
 	end := showOtherClaim(t, fmt.Sprintf("ace bmap build w%d 0123456789ab", oid))
 	_, err = newTestBlockmapTableTask(q).Narrow()
 	end()
-	require.ErrorIs(t, err, utils.ErrTableBusy, "table-diff compares the whole table while build works with it")
+	require.ErrorIs(t, err, utils.ErrTableBusy, "table-diff stops while build works with its table")
 
 	// A change on node 2 only, without listen: the diff reads the slot.
 	_, err = pgCluster.Node2Pool.Exec(ctx, "UPDATE "+q+" SET city = 'changed' WHERE index = 4321")

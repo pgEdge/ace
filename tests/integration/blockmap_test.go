@@ -13,7 +13,9 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +26,7 @@ import (
 	"github.com/pgedge/ace/internal/consistency/blockmap"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
+	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -453,31 +456,280 @@ func TestBlockmapRefusesChangedColumns(t *testing.T) {
 	require.ErrorIs(t, err, blockmap.ErrStaleBlockList)
 }
 
-// TestBlockmapRefusesDifferentLists removes the block list of a table on
-// one node only. listen and update must stop before they confirm any
-// position of the slot.
-func TestBlockmapRefusesDifferentLists(t *testing.T) {
+// dropBlockListOnNode removes the block list of q from one node only, as a
+// teardown-table that stopped after the other nodes does.
+func dropBlockListOnNode(t *testing.T, pool *pgxpool.Pool, q string) {
+	t.Helper()
 	ctx := context.Background()
-	q := setupBlockmapTable(t, "bm_customers_lists", false)
-	require.NoError(t, newTestBlockmapTableTask(q).Build())
-	one := newTestBlockmapTask([]string{serviceN2})
-	one.QualifiedTableName = q
-	require.NoError(t, one.TeardownTable())
-
-	slotLSN := func() string {
-		var lsn string
-		require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx,
-			"SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
-			config.Get().BlockMap.Slot()).Scan(&lsn))
-		return lsn
-	}
-	before := slotLSN()
-	_, err := pgCluster.Node1Pool.Exec(ctx, "UPDATE "+q+" SET city = 'changed' WHERE index = 1234")
+	cfg := config.Get().BlockMap
+	bt := blockTableOf(t, q)
+	schema, table, _ := strings.Cut(q, ".")
+	_, err := pool.Exec(ctx, "ALTER PUBLICATION "+pgx.Identifier{cfg.Publication()}.Sanitize()+" DROP TABLE "+q)
 	require.NoError(t, err)
-	err = newTestBlockmapTask([]string{serviceN1, serviceN2}).Update()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "the same block lists")
-	require.Equal(t, before, slotLSN(), "the slot must not move")
+	_, err = pool.Exec(ctx, "DROP TABLE "+bt)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "DELETE FROM "+cfg.SchemaName()+".ace_blockmap_metadata WHERE schema_name = $1 AND table_name = $2",
+		schema, table)
+	require.NoError(t, err)
+}
+
+// TestBlockmapListsPerNode builds block lists of two tables and removes the
+// block list of one of them, u, on node 2 only. Each node must keep its own
+// block lists fresh: update and listen must mark the changes of u on node
+// 1. table-diff of the other table must use its block lists, and table-diff
+// of u must stop with an error, not compare the whole table, also when a
+// block list on node 1 is stale.
+func TestBlockmapListsPerNode(t *testing.T) {
+	ctx := context.Background()
+	q := setupBlockmapTable(t, "bm_lists_t", false)
+	u := testSchema + ".bm_lists_u"
+	t.Cleanup(func() {
+		for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+			_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+u)
+		}
+	})
+	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		require.NoError(t, createTestTable(ctx, pool, testSchema, "bm_lists_u"))
+		_, err := pool.Exec(ctx, "TRUNCATE "+u)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, "INSERT INTO "+u+" SELECT * FROM "+testSchema+".customers")
+		require.NoError(t, err)
+	}
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	require.NoError(t, newTestBlockmapTableTask(u).Build())
+	bt := blockTableOf(t, u)
+	dropBlockListOnNode(t, pgCluster.Node2Pool, u)
+
+	before := nodeBlockHashes(t, pgCluster.Node1Pool, bt)
+	changedBlocks := func() int {
+		changed := 0
+		for id, h := range nodeBlockHashes(t, pgCluster.Node1Pool, bt) {
+			if h != before[id] {
+				changed++
+			}
+		}
+		return changed
+	}
+	_, err := pgCluster.Node1Pool.Exec(ctx, "UPDATE "+u+" SET city = 'changed' WHERE index = 1234")
+	require.NoError(t, err)
+	_, err = pgCluster.Node2Pool.Exec(ctx, "UPDATE "+q+" SET city = 'changed' WHERE index = 1234")
+	require.NoError(t, err)
+	require.NoError(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Update())
+	require.Equal(t, 1, changedBlocks(), "update must hash again the changed block of u on node 1")
+
+	stop, running := runListen(t)
+	_, err = pgCluster.Node1Pool.Exec(ctx, "UPDATE "+u+" SET city = 'changed' WHERE index = 4321")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return changedBlocks() == 2 }, 30*time.Second, 100*time.Millisecond,
+		"listen did not hash again the changed block of u on node 1")
+	require.True(t, running(), "a block list on one node only must not stop listen")
+	require.NoError(t, stop())
+
+	filter, err := newTestBlockmapTableTask(q).Narrow()
+	require.NoError(t, err)
+	require.NotEqual(t, "FALSE", filter, "the changed block of the other table must differ")
+	_, err = newTestBlockmapTableTask(u).Narrow()
+	require.ErrorIs(t, err, blockmap.ErrNotOnAllNodes)
+	require.ErrorContains(t, err, "node(s) "+serviceN2+" have none")
+
+	// A stale block list of the other table, and then of u itself, must
+	// not change the error.
+	for _, stale := range []string{q, u} {
+		_, err = pgCluster.Node1Pool.Exec(ctx, "VACUUM FULL "+stale)
+		require.NoError(t, err)
+		_, err = newTestBlockmapTableTask(u).Narrow()
+		require.ErrorIs(t, err, blockmap.ErrNotOnAllNodes, "with a stale block list of %s", stale)
+	}
+}
+
+// TestBlockmapRefusesOtherGeneration gives the block list of a table on one
+// node another generation, as a build that stopped after the other nodes
+// leaves it. table-diff must stop with an error that names the generation
+// of each node, and a new build must make the lists usable again.
+func TestBlockmapRefusesOtherGeneration(t *testing.T) {
+	ctx := context.Background()
+	q := setupBlockmapTable(t, "bm_customers_gen", false)
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	schema, table, _ := strings.Cut(q, ".")
+	_, err := pgCluster.Node2Pool.Exec(ctx, "UPDATE "+config.Get().BlockMap.SchemaName()+
+		".ace_blockmap_metadata SET generation = generation - interval '1 microsecond' WHERE schema_name = $1 AND table_name = $2",
+		schema, table)
+	require.NoError(t, err)
+
+	_, err = newTestBlockmapTableTask(q).Narrow()
+	require.ErrorIs(t, err, blockmap.ErrNotOnAllNodes)
+	require.Contains(t, err.Error(), serviceN1+": ")
+	require.Contains(t, err.Error(), serviceN2+": ")
+	require.Contains(t, err.Error(), "run blockmap build "+q+" again")
+	// A limit of connections too low for the block lists gives the same
+	// error.
+	one := newTestBlockmapTableTask(q)
+	one.MaxConnections = 1
+	_, err = one.Narrow()
+	require.ErrorIs(t, err, blockmap.ErrNotOnAllNodes)
+
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	filter, err := newTestBlockmapTableTask(q).Narrow()
+	require.NoError(t, err)
+	require.Equal(t, "FALSE", filter)
+}
+
+// TestBlockmapStructureNeedsAllNodes checks that the commands that change
+// the structure refuse a task that does not select every node, and change
+// nothing then.
+func TestBlockmapStructureNeedsAllNodes(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_customers_all", false)
+	one := newTestBlockmapTask([]string{serviceN1})
+	one.QualifiedTableName = q
+	require.ErrorContains(t, one.Build(), "must change every node")
+	require.ErrorContains(t, one.TeardownTable(), "must change every node")
+	require.ErrorContains(t, one.Teardown(), "must change every node")
+	require.ErrorContains(t, one.Init(), "must change every node")
+	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		schema, publication, slot, _ := blockmapObjects(t, pool)
+		require.True(t, schema && publication && slot, "a refused command must not change a node")
+	}
+	_, err := readBlockTable(q)
+	require.ErrorIs(t, err, pgx.ErrNoRows, "a refused build must not store a block list")
+}
+
+// TestBlockmapInitCompletesNodes removes blockmap from one node, as an init
+// that stopped after the other node leaves it. The node counts as a node
+// without block lists: table-diff must stop with an error for a table with
+// a block list on the other node, and compare the whole table for a table
+// with no block list. init must add blockmap to that node only.
+func TestBlockmapInitCompletesNodes(t *testing.T) {
+	ctx := context.Background()
+	q := setupBlockmapTable(t, "bm_customers_init", false)
+	u := testSchema + ".bm_customers_init_nolist"
+	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		require.NoError(t, createTestTable(ctx, pool, testSchema, "bm_customers_init_nolist"))
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS "+u) })
+	}
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	cfg := config.Get().BlockMap
+	_, err := pgCluster.Node2Pool.Exec(ctx,
+		"SELECT pg_catalog.pg_drop_replication_slot($1)", cfg.Slot())
+	require.NoError(t, err)
+	_, err = pgCluster.Node2Pool.Exec(ctx, "DROP PUBLICATION "+pgx.Identifier{cfg.Publication()}.Sanitize())
+	require.NoError(t, err)
+	_, err = pgCluster.Node2Pool.Exec(ctx, "DROP SCHEMA "+cfg.SchemaName()+" CASCADE")
+	require.NoError(t, err)
+	var slotBefore string
+	require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx,
+		"SELECT restart_lsn::text FROM pg_replication_slots WHERE slot_name = $1", cfg.Slot()).Scan(&slotBefore))
+
+	_, err = newTestBlockmapTableTask(q).Narrow()
+	require.ErrorIs(t, err, blockmap.ErrNotOnAllNodes)
+	_, err = newTestBlockmapTableTask(u).Narrow()
+	require.ErrorIs(t, err, blockmap.ErrNoBlockList)
+	require.NotErrorIs(t, err, blockmap.ErrNotOnAllNodes)
+	require.ErrorContains(t, newTestBlockmapTableTask(q).Build(), "has no blockmap")
+
+	require.NoError(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Init())
+	schema, publication, slot, metadata := blockmapObjects(t, pgCluster.Node2Pool)
+	require.True(t, schema && publication && slot && metadata, "init must complete node 2")
+	var slotAfter string
+	require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx,
+		"SELECT restart_lsn::text FROM pg_replication_slots WHERE slot_name = $1", cfg.Slot()).Scan(&slotAfter))
+	require.Equal(t, slotBefore, slotAfter, "init must not change node 1")
+
+	// A node with blockmap but without its slot is refused.
+	_, err = pgCluster.Node2Pool.Exec(ctx,
+		"SELECT pg_catalog.pg_drop_replication_slot($1)", cfg.Slot())
+	require.NoError(t, err)
+	require.ErrorContains(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Init(), "replication slot")
+}
+
+// execWithoutDDLReplication runs stmts on pool in one transaction in which
+// Spock does not replicate DDL.
+func execWithoutDDLReplication(t *testing.T, pool *pgxpool.Pool, stmts ...string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SELECT set_config('spock.enable_ddl_replication', 'off', true),
+		set_config('spock.include_ddl_repset', 'off', true)`)
+	require.NoError(t, err)
+	for _, s := range stmts {
+		_, err = tx.Exec(ctx, s) // nosemgrep
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit(ctx))
+}
+
+// TestBlockmapTeardownFailsAfterSlotDrop makes the drop of the publication
+// fail on node 2, after teardown dropped the slot there. The error must
+// name both nodes as changed, and a second teardown must remove blockmap
+// from both nodes.
+func TestBlockmapTeardownFailsAfterSlotDrop(t *testing.T) {
+	setupBlockmapTable(t, "bm_customers_teardown", false)
+	fn := testSchema + ".bm_refuse_drop_publication"
+	execWithoutDDLReplication(t, pgCluster.Node2Pool,
+		"CREATE FUNCTION "+fn+"() RETURNS event_trigger LANGUAGE plpgsql AS "+
+			"$$BEGIN RAISE EXCEPTION 'the test refuses DROP PUBLICATION'; END$$",
+		"CREATE EVENT TRIGGER bm_refuse_drop_publication ON ddl_command_start "+
+			"WHEN TAG IN ('DROP PUBLICATION') EXECUTE FUNCTION "+fn+"()")
+	allowDrop := func() {
+		execWithoutDDLReplication(t, pgCluster.Node2Pool,
+			"DROP EVENT TRIGGER IF EXISTS bm_refuse_drop_publication", "DROP FUNCTION IF EXISTS "+fn+"()")
+	}
+	t.Cleanup(allowDrop)
+
+	err := newTestBlockmapTask([]string{serviceN1, serviceN2}).Teardown()
+	require.ErrorContains(t, err, "it changed node(s) "+serviceN1+", "+serviceN2)
+	schema, publication, slot, _ := blockmapObjects(t, pgCluster.Node2Pool)
+	require.True(t, schema && publication && !slot,
+		"node 2 after the failed teardown: schema=%v publication=%v slot=%v", schema, publication, slot)
+
+	allowDrop()
+	require.NoError(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Teardown())
+	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		schema, publication, slot, _ := blockmapObjects(t, pool)
+		require.False(t, schema || publication || slot,
+			"after the second teardown: schema=%v publication=%v slot=%v", schema, publication, slot)
+	}
+}
+
+// TestBlockmapUnreachableNode adds to the cluster a node that cannot be
+// reached. The commands that change the structure must refuse to run,
+// name the node and change nothing.
+func TestBlockmapUnreachableNode(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_customers_down", false)
+	cluster := writeClusterWithDeadNode(t)
+	task := newTestBlockmapTask(nil)
+	task.ClusterName = cluster
+	task.QualifiedTableName = q
+	task.BlockSize = 1000
+	err := task.Build()
+	require.ErrorContains(t, err, "cannot connect to node(s) n-dead")
+	require.ErrorContains(t, err, "no node was changed")
+	_, err = readBlockTable(q)
+	require.ErrorIs(t, err, pgx.ErrNoRows, "a refused build must not store a block list")
+}
+
+// writeClusterWithDeadNode writes a cluster file with the nodes of the test
+// cluster and a node "n-dead" on a port where no server listens, and
+// returns the name of the cluster.
+func writeClusterWithDeadNode(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(pgCluster.ClusterName + ".json")
+	require.NoError(t, err)
+	var cfg types.ClusterConfig
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	name := pgCluster.ClusterName + "_dead"
+	cfg.ClusterName = name
+	dead := cfg.NodeGroups[0]
+	dead.Name = "n-dead"
+	dead.PublicIP = "127.0.0.1"
+	dead.Port = "1"
+	cfg.NodeGroups = append(cfg.NodeGroups, dead)
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(name+".json", out, 0o644))
+	t.Cleanup(func() { _ = os.Remove(name + ".json") })
+	return name
 }
 
 // TestBlockmapUnchangedToastKey updates a row whose key is stored out of
@@ -1113,6 +1365,8 @@ func TestBlockmapClaims(t *testing.T) {
 
 	end := showOtherClaim(t, fmt.Sprintf("ace bmap build w%d 0123456789ab", oid))
 	require.ErrorIs(t, newTestBlockmapTableTask(q).Build(), utils.ErrTableBusy)
+	_, err := newTestBlockmapTableTask(q).Narrow()
+	require.ErrorIs(t, err, utils.ErrTableBusy)
 	require.ErrorIs(t, newTestBlockmapTableTask(q).TeardownTable(), utils.ErrTableBusy)
 	require.NoError(t, newTestBlockmapTask(all).Update(), "update does not claim one table")
 	end()
@@ -1125,6 +1379,8 @@ func TestBlockmapClaims(t *testing.T) {
 
 	end = showOtherClaim(t, fmt.Sprintf("ace bmap teardown-table w%d 0123456789ab", oid))
 	require.ErrorIs(t, newTestBlockmapTask(all).Update(), utils.ErrTableBusy)
+	_, err = newTestBlockmapTableTask(q).Narrow()
+	require.ErrorIs(t, err, utils.ErrTableBusy)
 	end()
 	require.NoError(t, newTestBlockmapTask(all).Update())
 }
