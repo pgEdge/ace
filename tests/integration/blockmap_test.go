@@ -401,6 +401,31 @@ func TestBlockmapUpdateMovesKey(t *testing.T) {
 	require.Equal(t, []int64{0, 0}, dirty)
 }
 
+// TestBlockmapFreesSlots checks that build and update leave the slot of
+// blockmap free on both nodes when they return, and that no temporary slot
+// of build is left.
+func TestBlockmapFreesSlots(t *testing.T) {
+	ctx := context.Background()
+	q := setupBlockmapTable(t, "bm_customers_free", false)
+	requireFree := func(command string) {
+		t.Helper()
+		for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+			var busy int
+			require.NoError(t, pool.QueryRow(ctx,
+				"SELECT count(*) FROM pg_replication_slots WHERE (slot_name = $1 AND active) OR slot_name LIKE 'ace_blockmap_build_%'",
+				config.Get().BlockMap.Slot()).Scan(&busy))
+			require.Zero(t, busy, "%s must leave the slot of blockmap free and no temporary slot", command)
+		}
+	}
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	requireFree("build")
+
+	_, err := pgCluster.Node2Pool.Exec(ctx, "UPDATE "+q+" SET city = 'changed' WHERE index = 1234")
+	require.NoError(t, err)
+	require.NoError(t, newTestBlockmapTask([]string{serviceN1, serviceN2}).Update())
+	requireFree("update")
+}
+
 // TestBlockmapRefusesReplicaIdentityFull checks that build refuses a table
 // whose replica identity does not give the key of a change.
 func TestBlockmapRefusesReplicaIdentityFull(t *testing.T) {

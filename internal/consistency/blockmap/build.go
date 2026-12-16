@@ -245,12 +245,12 @@ func (t *Task) openSnapshot(n *nodeState) (*buildSnapshot, error) {
 		closeConn(conn)
 		return nil, fmt.Errorf("node %s: failed to create the temporary slot of build: %w", n.name, err)
 	}
-	point, err := pglogrepl.ParseLSN(res.ConsistentPoint)
-	if err != nil {
-		closeConn(conn)
+	snap := &buildSnapshot{conn: conn, slot: slot, name: res.SnapshotName}
+	if snap.point, err = pglogrepl.ParseLSN(res.ConsistentPoint); err != nil {
+		snap.close()
 		return nil, fmt.Errorf("node %s: failed to parse consistent point %s: %w", n.name, res.ConsistentPoint, err)
 	}
-	return &buildSnapshot{conn: conn, slot: slot, name: res.SnapshotName, point: point}, nil
+	return snap, nil
 }
 
 // nodeInfo returns the connection data of the node name of the task, or
@@ -269,19 +269,52 @@ func buildSlotName() string {
 	return "ace_blockmap_build_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 }
 
-// closeSnapshots closes the snapshots of build; their slots are dropped.
+// closeSnapshots drops the temporary slots of the snapshots of build and
+// closes their connections, so that no slot of build is left when build
+// ends.
 func closeSnapshots(snaps map[string]*buildSnapshot) {
 	for name, s := range snaps {
-		closeConn(s.conn)
+		s.close()
 		delete(snaps, name)
 	}
 }
 
-// closeConn closes a replication connection within closeTimeout.
-func closeConn(conn *pgconn.PgConn) {
+// close drops the temporary slot of s and closes its connection. It does
+// nothing when the connection is already closed, so the read of the slot
+// and the end of build can both call it.
+func (s *buildSnapshot) close() {
+	if s.conn.IsClosed() {
+		return
+	}
+	if err := s.dropSlot(); err != nil {
+		logger.Warn("could not drop temporary slot %s: %v; the server drops it when the session ends", s.slot, err)
+	}
+	closeConn(s.conn)
+}
+
+// dropSlot drops the temporary slot of s on the connection of s, which owns
+// it. No stream of the slot may run on that connection. The drop waits at
+// most closeTimeout, so a lost node does not hold build at its end; after a
+// failed drop the server drops the slot when the session ends.
+func (s *buildSnapshot) dropSlot() error {
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	conn.Close(ctx)
+	return pglogrepl.DropReplicationSlot(ctx, s.conn, s.slot, pglogrepl.DropReplicationSlotOptions{})
+}
+
+// snapReplConn is the replConn of the read of the temporary slot of snap.
+// The connection and the slot belong to snap, so Close drops the slot and
+// closes the connection as snap does.
+type snapReplConn struct {
+	pgReplConn
+	snap *buildSnapshot
+}
+
+// Close drops the temporary slot and closes the connection of snap. It does
+// not use ctx: the drop and the close have their own time limits.
+func (c snapReplConn) Close(ctx context.Context) error {
+	c.snap.close()
+	return nil
 }
 
 // hashOnNodes hashes blocks on every node at the same time, in the snapshot
@@ -360,8 +393,8 @@ func (t *Task) checkHoldAfterStore(n *nodeState, info *tableInfo, h *slotHold) e
 // position where the next stream of the slot of blockmap starts: the
 // snapshot does not see them, and the next stream does not give them. It
 // reads them from the temporary slot of snap with the code of listen, for
-// this table only, and marks the blocks in tx. The read closes the
-// connection of snap.
+// this table only, and marks the blocks in tx. When the read ends, the slot
+// is dropped and the connection of snap is closed.
 func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnapshot, target pglogrepl.LSN) error {
 	if target <= snap.point {
 		return nil
@@ -380,7 +413,7 @@ func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnap
 		if err := pglogrepl.StartReplication(ctx, snap.conn, snap.slot, from, startOptions(n.publication)); err != nil {
 			return nil, fmt.Errorf("failed to read temporary slot %s: %w", snap.slot, err)
 		}
-		return pgReplConn{conn: snap.conn}, nil
+		return snapReplConn{pgReplConn: pgReplConn{conn: snap.conn}, snap: snap}, nil
 	}
 	logger.Info("node %s: reading the changes of %s from %s to %s", n.name, t.QualifiedTableName, snap.point, target)
 	work := context.WithoutCancel(t.Ctx)
