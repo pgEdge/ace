@@ -175,7 +175,7 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.T
 // on no node, a build that replaces the block lists can store them while
 // table-diff reads the hashes and the bounds, and these can then come from
 // different builds. Each build gives a new generation, so the same
-// generation after the reads means that no build stored in the meantime.
+// generation after the reads means that no build stored between the reads.
 // The error does not wrap the error of the read, so that table-diff then
 // compares the whole table and does not stop.
 func (t *Task) sameGeneration(nodes []*node, schema, table string, gen time.Time) error {

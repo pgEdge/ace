@@ -352,7 +352,8 @@ func (t *Task) takeStream(n *nodeState, wait bool) (bool, error) {
 }
 
 // checkSlotWait returns an error if SlotWait is negative. Zero means no
-// limit, so a negative value would turn the limit off without a word.
+// limit, and a negative value would also turn the limit off, with no
+// message.
 func (t *Task) checkSlotWait() error {
 	if t.SlotWait < 0 {
 		return fmt.Errorf("the slot wait must not be negative; 0 means no limit")
