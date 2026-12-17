@@ -176,8 +176,10 @@ func (n *node) readOIDs() {
 // the block lists. A build stores block lists only while it shows s on
 // every node, so while the command shows s on one node, no build stores,
 // and the block lists that the command reads stay the same for its whole
-// run. A command that shows s on no node reads no slot, so it does not
-// depend on this.
+// run. A command that shows s on no node reads no slot and does not have
+// this guarantee: table-diff then checks after its reads that the
+// generation of its block lists did not change, and update does not run
+// next to a build that replaces a block list, because both show u.
 func (t *Task) takeStreamWhereFree(states []*nodeState) error {
 	for _, n := range states {
 		if _, err := t.takeStream(n, false); err != nil {

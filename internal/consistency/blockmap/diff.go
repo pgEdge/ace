@@ -62,6 +62,7 @@ func (t *Task) Narrow() (string, error) {
 	}
 	q := schema + "." + table
 	var limitErr error
+	var gen time.Time
 	nodes, err := t.loadNodes(func(states []*nodeState) error {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
@@ -74,7 +75,9 @@ func (t *Task) Narrow() (string, error) {
 				return err
 			}
 		}
-		return t.listGeneration(states, schema, table)
+		var err error
+		gen, err = t.listGeneration(states, schema, table)
+		return err
 	})
 	if err != nil {
 		return "", err
@@ -96,6 +99,9 @@ func (t *Task) Narrow() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := t.sameGeneration(nodes, schema, table, gen); err != nil {
+		return "", err
+	}
 	if err := t.sameShape(nodes, q); err != nil {
 		return "", err
 	}
@@ -105,9 +111,10 @@ func (t *Task) Narrow() (string, error) {
 // sameShape returns ErrStaleBlockList if table q on a node no longer has
 // the definition that its block list was built for. A change of a column
 // type rewrites the rows without a change in the slot, so the hashes do
-// not show it. The claim of table-diff keeps the block lists as they were
-// read, and their shapes were checked then, so it reads again only the
-// definition of the table and compares it with the shape read then.
+// not show it. The generation of the block lists is checked after they are
+// read, and their shapes were checked when they were read, so it reads
+// again only the definition of the table and compares it with the shape
+// read then.
 func (t *Task) sameShape(nodes []*node, q string) error {
 	for _, n := range nodes {
 		info := n.tables[q]
@@ -143,8 +150,8 @@ func (t *Task) checkConnLimit(nodes []*nodeState) error {
 // schema.table on each node. It returns nil only if every node has a block
 // list of the table and they all have one generation; it returns
 // ErrNoBlockList if no node has one. A node without blockmap has no block
-// list.
-func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
+// list. It also returns the generation of the first node.
+func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.Time, error) {
 	lists := make([]nodeList, len(states))
 	for i, n := range states {
 		lists[i].node = n.name
@@ -156,11 +163,34 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", n.name, schema, table, err)
+			return time.Time{}, fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", n.name, schema, table, err)
 		}
 		lists[i].found = true
 	}
-	return oneGeneration(lists, schema+"."+table)
+	return lists[0].gen, oneGeneration(lists, schema+"."+table)
+}
+
+// sameGeneration returns an error if the block lists of table schema.table
+// no longer have the generation gen on every node. When table-diff shows s
+// on no node, a build that replaces the block lists can store them while
+// table-diff reads the hashes and the bounds, and these can then come from
+// different builds. Each build gives a new generation, so the same
+// generation after the reads means that no build stored in the meantime.
+// The error does not wrap the error of the read, so that table-diff then
+// compares the whole table and does not stop.
+func (t *Task) sameGeneration(nodes []*node, schema, table string, gen time.Time) error {
+	states := make([]*nodeState, len(nodes))
+	for i, n := range nodes {
+		states[i] = n.nodeState
+	}
+	now, err := t.listGeneration(states, schema, table)
+	if err == nil && !now.Equal(gen) {
+		err = fmt.Errorf("a build stored new block lists")
+	}
+	if err != nil {
+		return fmt.Errorf("the block list of %s.%s changed while table-diff read it: %v", schema, table, err)
+	}
+	return nil
 }
 
 // nodeList is the block list of a table on one node: found is false if the
