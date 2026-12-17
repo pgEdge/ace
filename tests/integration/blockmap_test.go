@@ -255,8 +255,8 @@ func readBlockTable(q string) (string, error) {
 }
 
 // nodeBlockHashes returns the hash of each block in the block table bt of a
-// node.
-func nodeBlockHashes(t *testing.T, pool *pgxpool.Pool, bt string) map[int64]string {
+// node, by the start of the block.
+func nodeBlockHashes(t *testing.T, pool *pgxpool.Pool, bt string) map[string]string {
 	t.Helper()
 	m, err := readNodeBlockHashes(pool, bt)
 	require.NoError(t, err)
@@ -264,16 +264,16 @@ func nodeBlockHashes(t *testing.T, pool *pgxpool.Pool, bt string) map[int64]stri
 }
 
 // readNodeBlockHashes returns the hash of each block in the block table bt
-// of a node.
-func readNodeBlockHashes(pool *pgxpool.Pool, bt string) (map[int64]string, error) {
-	rows, err := pool.Query(context.Background(), "SELECT block_id, encode(hash, 'hex') FROM "+bt)
+// of a node, by the start of the block.
+func readNodeBlockHashes(pool *pgxpool.Pool, bt string) (map[string]string, error) {
+	rows, err := pool.Query(context.Background(), "SELECT (to_jsonb(b) - 'hash' - 'dirty')::text, encode(hash, 'hex') FROM "+bt+" b")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	m := map[int64]string{}
+	m := map[string]string{}
 	for rows.Next() {
-		var id int64
+		var id string
 		var h string
 		if err := rows.Scan(&id, &h); err != nil {
 			return nil, err
@@ -283,26 +283,26 @@ func readNodeBlockHashes(pool *pgxpool.Pool, bt string) (map[int64]string, error
 	return m, rows.Err()
 }
 
-// blockDiffers returns the numbers of the blocks of q whose hash differs
+// blockDiffers returns the starts of the blocks of q whose hash differs
 // between the nodes, and the number of dirty blocks on each node.
-func blockDiffers(t *testing.T, q string) (differ []int64, dirty []int64) {
+func blockDiffers(t *testing.T, q string) (differ []string, dirty []int64) {
 	t.Helper()
 	differ, dirty, err := readBlockDiffers(q)
 	require.NoError(t, err)
 	return differ, dirty
 }
 
-// readBlockDiffers returns the numbers of the blocks of q whose hash
+// readBlockDiffers returns the starts of the blocks of q whose hash
 // differs between the nodes, and the number of dirty blocks on each node.
 // It returns an error instead of failing the test, so that a poll can try
 // again.
-func readBlockDiffers(q string) (differ []int64, dirty []int64, err error) {
+func readBlockDiffers(q string) (differ []string, dirty []int64, err error) {
 	ctx := context.Background()
 	bt, err := readBlockTable(q)
 	if err != nil {
 		return nil, nil, err
 	}
-	var lists []map[int64]string
+	var lists []map[string]string
 	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
 		list, err := readNodeBlockHashes(pool, bt)
 		if err != nil {

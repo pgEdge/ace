@@ -54,6 +54,8 @@ func blockmapCommand(commonFlags []cli.Flag) *cli.Command {
 				"[cluster]", commonFlags, BlockmapUpdateCLI),
 			blockmapSubcommand("teardown-table", "Remove the block list of a table from every node",
 				"[cluster] <table>", allNodesFlags, BlockmapTeardownTableCLI),
+			blockmapSubcommand("check", "Check the structure of the block lists of a table, or of all tables, on the nodes",
+				"[cluster] [table]", commonFlags, BlockmapCheckCLI),
 		},
 	}
 }
@@ -221,6 +223,43 @@ func BlockmapTeardownTableCLI(cmd *cli.Command) error {
 	return nil
 }
 
+func BlockmapCheckCLI(cmd *cli.Command) error {
+	clusterName, table, err := blockmapCheckArgs(cmd.Args().Slice())
+	if err != nil {
+		return err
+	}
+	task := blockmap.NewTask()
+	task.ClusterName = clusterName
+	task.QualifiedTableName = table
+	task.DBName = cmd.String("dbname")
+	task.Nodes = cmd.String("nodes")
+	task.QuietMode = cmd.Bool("quiet")
+	if err := task.Check(); err != nil {
+		return fmt.Errorf("error during blockmap check: %w", err)
+	}
+	return nil
+}
+
+// blockmapCheckArgs returns the cluster and the table of the arguments of
+// blockmap check. The table is optional. A table name has the form
+// schema.table, so a single argument with a dot is the table of the default
+// cluster, also when a cluster has the same name. A single argument without
+// a dot is the cluster.
+func blockmapCheckArgs(args []string) (string, string, error) {
+	required := 0
+	if len(args) == 2 || (len(args) == 1 && strings.Contains(args[0], ".")) {
+		required = 1
+	}
+	clusterName, positional, err := resolveClusterArg("blockmap check", "<table>", "[cluster] [table]", required, args)
+	if err != nil {
+		return "", "", err
+	}
+	if required == 0 {
+		return clusterName, "", nil
+	}
+	return clusterName, positional[0], nil
+}
+
 // newBlockmapTableTask returns a task on the table of cmd with the common
 // options of cmd.
 func newBlockmapTableTask(cmd *cli.Command, name string) (*blockmap.Task, error) {
@@ -348,12 +387,13 @@ func narrowWithBlockmap(ctx context.Context, task *diff.TableDiffTask) (string, 
 // narrowError returns the error that stops table-diff after the block
 // lists failed with err, or nil when table-diff compares the whole table.
 // It returns an error when the table does not have block lists of one
-// build on every selected node, so the blocks of the nodes can differ, or
-// when another blockmap command is in the way. Otherwise it logs err: as a
-// warning, unless no selected node has a block list of the table.
+// build on every selected node, so the blocks of the nodes can differ,
+// when the block lists fail the structural check, or when another blockmap
+// command is in the way. Otherwise it logs err: as a warning, unless no
+// selected node has a block list of the table.
 func narrowError(err error) error {
 	switch {
-	case errors.Is(err, blockmap.ErrNotOnAllNodes), errors.Is(err, utils.ErrTableBusy):
+	case errors.Is(err, blockmap.ErrNotOnAllNodes), errors.Is(err, blockmap.ErrStructure), errors.Is(err, utils.ErrTableBusy):
 		return fmt.Errorf("blockmap: %w", err)
 	case errors.Is(err, blockmap.ErrNoBlockList):
 		logger.Debug("blockmap: %v; comparing the whole table", err)

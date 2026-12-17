@@ -20,14 +20,65 @@ import (
 )
 
 // TestBlocksThatDiffer checks that a block differs when its hash differs
-// on a node, and also when it is dirty with equal hashes.
+// on a node, and also when it is dirty on a node with equal hashes.
 func TestBlocksThatDiffer(t *testing.T) {
-	ids := []int64{0, 1, 2, 3}
-	a := map[int64][]byte{0: {1}, 1: {2}, 2: {3}, 3: {4}}
-	b := map[int64][]byte{0: {1}, 1: {9}, 2: {3}, 3: {4}}
-	got := blocksThatDiffer(ids, []map[int64][]byte{a, b}, map[int64]bool{2: true})
-	if !slices.Equal(got, []int64{1, 2}) {
+	a := nodeBlocks{node: "n1", hashes: [][]byte{{1}, {2}, {3}, {4}}, dirty: []bool{false, false, false, false}}
+	b := nodeBlocks{node: "n2", hashes: [][]byte{{1}, {9}, {3}, {4}}, dirty: []bool{false, false, true, false}}
+	a.starts = make([]blockStart, 4)
+	b.starts = a.starts
+	got := blocksThatDiffer([]nodeBlocks{a, b})
+	if !slices.Equal(got, []int{1, 2}) {
 		t.Fatalf("blocksThatDiffer gave %v, want [1 2]", got)
+	}
+}
+
+// TestCheckGeneration checks that a block list of another generation is
+// refused with an error that does not wrap ErrStructure, and that a list
+// with no blocks passes, so that the structural check refuses it.
+func TestCheckGeneration(t *testing.T) {
+	gen := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
+	one := []blockStart{start(nil)}
+	same := nodeBlocks{node: "n1", gen: gen, starts: one}
+	other := nodeBlocks{node: "n2", gen: gen.Add(time.Microsecond), starts: one}
+	empty := nodeBlocks{node: "n2"}
+	if err := checkGeneration("public.t", []nodeBlocks{same, same}, gen); err != nil {
+		t.Fatalf("lists of one generation: %v", err)
+	}
+	err := checkGeneration("public.t", []nodeBlocks{same, other}, gen)
+	if err == nil || errors.Is(err, ErrStructure) || !strings.Contains(err.Error(), "node n2") {
+		t.Fatalf("a list of another generation gave %v", err)
+	}
+	if err := checkGeneration("public.t", []nodeBlocks{same, empty}, gen); err != nil {
+		t.Fatalf("a list with no blocks: %v", err)
+	}
+	if err := checkStructure("public.t", []nodeBlocks{same, empty}); !errors.Is(err, ErrStructure) {
+		t.Fatalf("the structural check of a list with no blocks gave %v", err)
+	}
+}
+
+// TestRangeFilter checks that the end of a block is the start of the next
+// block, that the first block has no lower bound and the last block no
+// upper bound, and that one block that covers the whole key space keeps
+// all rows.
+func TestRangeFilter(t *testing.T) {
+	starts := []blockStart{start(nil), start(ptr("10")), start(ptr("20"))}
+	cast := []string{"int4"}
+	cases := []struct {
+		differ []int
+		want   string
+	}{
+		{[]int{0}, `(("id") < ('10'::int4))`},
+		{[]int{1}, `(("id") >= ('10'::int4) AND ("id") < ('20'::int4))`},
+		{[]int{2}, `(("id") >= ('20'::int4))`},
+		{[]int{0, 2}, `(("id") < ('10'::int4)) OR (("id") >= ('20'::int4))`},
+	}
+	for _, c := range cases {
+		if got := rangeFilter([]string{"id"}, cast, starts, c.differ); got != c.want {
+			t.Errorf("rangeFilter(%v) = %s, want %s", c.differ, got, c.want)
+		}
+	}
+	if got := rangeFilter([]string{"id"}, cast, starts[:1], []int{0}); got != "TRUE" {
+		t.Errorf("rangeFilter of one block = %s, want TRUE", got)
 	}
 }
 
