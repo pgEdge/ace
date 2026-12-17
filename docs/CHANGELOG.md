@@ -531,6 +531,12 @@ All notable changes to ACE will be captured in this document. This project follo
   new option `mtree.cdc.spool_max_mb` limits their size: when they
   reach it, `mtree listen` waits for the command. A configuration reload
   that changes `spool_dir` is refused as a whole.
+- **`schema-diff --ddl-only` reported success with one selected node.**
+  With `--nodes all` on a cluster with one active node, the command
+  printed `Not enough nodes to compare` and exited with success. Now
+  `schema-diff` fails with an error in every mode when fewer than two
+  nodes are selected, before it connects to any node. `--compare=structure`
+  now reads the same nodes as the other modes.
 - **`mtree build --analyse` did not run `ANALYZE`.** The option of the
   CLI and the `analyse` field of the HTTP API had no effect, so the build
   took the row estimates from the statistics the table already had.

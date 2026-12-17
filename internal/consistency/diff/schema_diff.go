@@ -272,8 +272,12 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 	if err := utils.ReadClusterInfo(c); err != nil {
 		return err
 	}
-	if len(c.clusterNodes) == 0 {
-		return fmt.Errorf("no nodes found in cluster config")
+	// The cluster config can resolve the node list to fewer than two nodes,
+	// for example --nodes=all on a cluster with one active node, and such a
+	// run has nothing to compare. Keep this check before the first
+	// connection: otherwise an error from reading a node hides it.
+	if len(c.clusterNodes) < 2 {
+		return fmt.Errorf("schema-diff needs at least two nodes to compare, but %d node(s) were selected", len(c.clusterNodes))
 	}
 
 	// Query tables from every node and build a union.
@@ -465,6 +469,8 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 		return fmt.Errorf("schema diff stopped before all nodes were read: %w", cause)
 	}
 
+	// The loop above skips a node that cannot be read, so fewer than two
+	// nodes can be left here even when more were selected.
 	if len(allNodeObjects) < 2 {
 		fmt.Println("{\"status\": \"Not enough nodes to compare (at least 2 required).\"}")
 		return nil
@@ -612,9 +618,6 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 
 	for _, nodeInfo := range task.clusterNodes {
 		nodeName, _ := nodeInfo["Name"].(string)
-		if !utils.Contains(task.nodeList, nodeName) {
-			continue
-		}
 
 		nodeWithDBInfo := make(map[string]any)
 		maps.Copy(nodeWithDBInfo, nodeInfo)
@@ -630,10 +633,6 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 			return fmt.Errorf("could not connect to node %s: %w", nodeName, err)
 		}
 		conns = append(conns, nodeConn{name: nodeName, pool: pool})
-	}
-
-	if len(conns) < 2 {
-		return fmt.Errorf("schema-diff --compare=structure needs at least two reachable nodes")
 	}
 
 	compareTables := task.tableList
