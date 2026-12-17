@@ -87,24 +87,6 @@ func readKeyColumns(ctx context.Context, db queries.DBQuerier, oid uint32, schem
 	return cols, nil
 }
 
-// startCols returns "s_1, s_2, ..." for n key columns, each with suffix.
-func startCols(n int, suffix string) string {
-	parts := make([]string, n)
-	for i := range parts {
-		parts[i] = fmt.Sprintf("s_%d%s", i+1, suffix)
-	}
-	return strings.Join(parts, ", ")
-}
-
-// endCols returns "e_1, e_2, ..." for n key columns.
-func endCols(n int) string {
-	parts := make([]string, n)
-	for i := range parts {
-		parts[i] = fmt.Sprintf("e_%d", i+1)
-	}
-	return strings.Join(parts, ", ")
-}
-
 // joinComma joins parts with ", ".
 func joinComma(parts []string) string {
 	return strings.Join(parts, ", ")

@@ -514,6 +514,8 @@ func (t *Task) catchUp(tx pgx.Tx, n *nodeState, info *tableInfo, snap *buildSnap
 
 // cutBlocks cuts the table into blocks on the node ref and returns them in
 // key order. The first block has no start and the last block has no end.
+// It returns an error if the end of a block is not the start of the next
+// block.
 func (t *Task) cutBlocks(ref *nodeState, info *tableInfo) ([]slicer.Block, error) {
 	cfg := slicer.Config{
 		Schema:    info.schema,
@@ -558,6 +560,14 @@ func (t *Task) cutBlocks(ref *nodeState, info *tableInfo) ([]slicer.Block, error
 	// the last one has no end.
 	sorted[0].Start = nil
 	sorted[len(sorted)-1].End = nil
+	// The block list stores only the start of a block, and the end of a
+	// block is the start of the next one. The cut must give such blocks.
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i].Start == nil || !slices.Equal(sorted[i-1].End, sorted[i].Start) {
+			return nil, fmt.Errorf("node %s: the cut gave a block that ends at %v and a next block that starts at %v",
+				ref.name, sorted[i-1].End, sorted[i].Start)
+		}
+	}
 	return sorted, nil
 }
 
@@ -654,29 +664,24 @@ func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []sl
 	return err
 }
 
-// insertBlocks adds the blocks with their hashes to the block table.
+// insertBlocks adds the blocks with their hashes to the block table. A
+// block is stored by its start: its end is the start of the next block.
 func insertBlocks(ctx context.Context, tx pgx.Tx, info *tableInfo, blocks []slicer.Block, hashes [][]byte) error {
 	n := len(info.key)
-	ids := make([]int64, len(blocks))
 	starts := make([][]*string, n)
-	ends := make([][]*string, n)
 	for k := 0; k < n; k++ {
 		starts[k] = make([]*string, len(blocks))
-		ends[k] = make([]*string, len(blocks))
 	}
 	for i, b := range blocks {
-		ids[i] = int64(i)
+		if b.Start == nil {
+			continue
+		}
 		for k := 0; k < n; k++ {
-			if b.Start != nil {
-				starts[k][i] = &b.Start[k]
-			}
-			if b.End != nil {
-				ends[k][i] = &b.End[k]
-			}
+			starts[k][i] = &b.Start[k]
 		}
 	}
-	args := []any{ids}
-	for _, col := range append(starts, ends...) {
+	var args []any
+	for _, col := range starts {
 		args = append(args, col)
 	}
 	args = append(args, hashes)
