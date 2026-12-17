@@ -351,6 +351,15 @@ func (t *Task) takeStream(n *nodeState, wait bool) (bool, error) {
 	}
 }
 
+// checkSlotWait returns an error if SlotWait is negative. Zero means no
+// limit, so a negative value would turn the limit off without a word.
+func (t *Task) checkSlotWait() error {
+	if t.SlotWait < 0 {
+		return fmt.Errorf("the slot wait must not be negative; 0 means no limit")
+	}
+	return nil
+}
+
 // pauseWait pauses a command that waits for the slot of blockmap on node n
 // before its next try. It returns an error when the context of the task
 // ends, or when the command has waited SlotWait since its first failed try:
