@@ -61,12 +61,18 @@ func (t *Task) Narrow() (string, error) {
 		return "", err
 	}
 	q := schema + "." + table
+	var limitErr error
 	nodes, err := t.loadNodes(func(states []*nodeState) error {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
 		}
-		if err := t.takeStreamWhereFree(states); err != nil {
-			return err
+		// A change of the claim opens one more session on a node, so
+		// under a limit below narrowConns the command does not add s. It
+		// then only checks the block lists and does not use them.
+		if limitErr = t.checkConnLimit(states); limitErr == nil {
+			if err := t.takeStreamWhereFree(states); err != nil {
+				return err
+			}
 		}
 		return t.listGeneration(states, schema, table)
 	})
@@ -80,8 +86,8 @@ func (t *Task) Narrow() (string, error) {
 	// The checks above need one connection of a node, so they find a
 	// problem of the block lists also under a low limit. The work below
 	// needs narrowConns.
-	if err := t.checkConnLimit(nodes); err != nil {
-		return "", err
+	if limitErr != nil {
+		return "", limitErr
 	}
 	if err := t.freshOnNodes(nodes, q); err != nil {
 		return "", err
@@ -118,7 +124,7 @@ func (t *Task) sameShape(nodes []*node, q string) error {
 
 // checkConnLimit returns an error if a strict limit of connections of a
 // node, from MaxConnections or from ace.yaml, is below narrowConns.
-func (t *Task) checkConnLimit(nodes []*node) error {
+func (t *Task) checkConnLimit(nodes []*nodeState) error {
 	cfg := config.Get()
 	for _, n := range nodes {
 		limit, set := t.MaxConnections, t.MaxConnections > 0
