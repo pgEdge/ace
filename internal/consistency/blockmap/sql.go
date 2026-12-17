@@ -139,58 +139,141 @@ func upsertMetadataSQL() string {
 			num_blocks = EXCLUDED.num_blocks`
 }
 
+// A block is known by its start: the start bounds of a block list are
+// unique, and the end of a block is the start of the next block in key
+// order. The first block has an open start, NULL in all start columns, and
+// the last block has no end. Every block list is read in key order, with
+// the open start first.
+
 // insertBlocksSQL returns the statement that adds blocks to the block table
-// of the table. $1 is an array of block ids, then come one text array per
-// start column, one per end column, and an array of hashes.
+// of the table. $1... are one text array per start column, then comes an
+// array of hashes.
 func insertBlocksSQL(info *tableInfo) string {
 	n := len(info.key)
-	unnest := []string{"$1::bigint[]"}
-	alias := []string{"id"}
-	var sel []string
-	for i, side := range []string{"s", "e"} {
-		for k := 0; k < n; k++ {
-			unnest = append(unnest, fmt.Sprintf("$%d::text[]", 2+i*n+k))
-			alias = append(alias, fmt.Sprintf("%s_%d", side, k+1))
-			sel = append(sel, fmt.Sprintf("u.%s_%d::%s", side, k+1, info.keyCols[k].typ))
-		}
+	var unnest, alias, sel []string
+	for k := 0; k < n; k++ {
+		unnest = append(unnest, fmt.Sprintf("$%d::text[]", k+1))
+		alias = append(alias, fmt.Sprintf("s_%d", k+1))
+		sel = append(sel, fmt.Sprintf("u.s_%d::%s", k+1, info.keyCols[k].typ))
 	}
-	unnest = append(unnest, fmt.Sprintf("$%d::bytea[]", 2+2*n))
+	unnest = append(unnest, fmt.Sprintf("$%d::bytea[]", n+1))
 	alias = append(alias, "h")
-	return `INSERT INTO ` + blockTableName(info.schema, info.table) + ` (block_id, ` +
-		startCols(n, "") + `, ` + endCols(n) + `, hash)
-		SELECT u.id, ` + joinComma(sel) + `, u.h FROM unnest(` + joinComma(unnest) + `) AS u(` + joinComma(alias) + `)`
+	return `INSERT INTO ` + blockTableName(info.schema, info.table) + ` (` + startListSQL(n, "", "") + `, hash)
+		SELECT ` + joinComma(sel) + `, u.h FROM unnest(` + joinComma(unnest) + `) AS u(` + joinComma(alias) + `)`
 }
 
-// boundColumnsSQL returns "s_1::text, ..., e_1::text, ..." for n key
-// columns: the start and the end of a block as text.
-func boundColumnsSQL(n int) string {
-	var texts []string
-	for _, side := range []string{"s", "e"} {
-		for i := 1; i <= n; i++ {
-			texts = append(texts, fmt.Sprintf("%s_%d::text", side, i))
-		}
+// startTextSQL returns "a.s_1::text, a.s_2::text, ..." for n key columns
+// of the block table with the alias a: the start of a block as text.
+func startTextSQL(n int, a string) string {
+	return startListSQL(n, a, "::text")
+}
+
+// startListSQL returns "a.s_1, a.s_2, ..." for n key columns of the block
+// table with the alias a, with each column followed by suffix. With an
+// empty alias the columns have no alias.
+func startListSQL(n int, a, suffix string) string {
+	if a != "" {
+		a += "."
 	}
-	return strings.Join(texts, ", ")
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("%ss_%d%s", a, i+1, suffix)
+	}
+	return strings.Join(parts, ", ")
 }
 
-// dirtyBlockIDsSQL returns the query of the dirty blocks of the table after
-// block $1, at most $2 of them, or all for a NULL $2, in block order.
-func dirtyBlockIDsSQL(info *tableInfo) string {
-	return `SELECT block_id FROM ` + blockTableName(info.schema, info.table) +
-		` WHERE dirty AND block_id > $1 ORDER BY block_id LIMIT $2`
+// startRowSQL returns "(a.s_1, a.s_2, ...)" for n key columns of the block
+// table with the alias a.
+func startRowSQL(n int, a string) string {
+	return "(" + startListSQL(n, a, "") + ")"
 }
 
-// lockDirtyBlockSQL returns the query that locks block $1 of the table if it
-// is dirty and no other session holds it, and gives its bounds as text.
-func lockDirtyBlockSQL(info *tableInfo) string {
-	return `SELECT ` + boundColumnsSQL(len(info.key)) + ` FROM ` + blockTableName(info.schema, info.table) +
-		` WHERE block_id = $1 AND dirty FOR UPDATE SKIP LOCKED`
+// keyOrderSQL returns the ORDER BY list of the block table with the alias
+// a in key order, with the open start first.
+func keyOrderSQL(n int, a string) string {
+	return startListSQL(n, a, " NULLS FIRST")
 }
 
-// storeHashSQL returns the statement that stores the hash $2 of block $1
-// and clears its dirty flag.
-func storeHashSQL(info *tableInfo) string {
-	return `UPDATE ` + blockTableName(info.schema, info.table) + ` SET hash = $2, dirty = false WHERE block_id = $1`
+// paramRowSQL returns a row of the parameters $first, $first+1, ... with
+// the types and the collations of the key columns of the table, for a start
+// given as text.
+func paramRowSQL(info *tableInfo, first int) string {
+	parts := make([]string, len(info.keyCols))
+	for i, c := range info.keyCols {
+		parts[i] = strings.TrimSpace(fmt.Sprintf("$%d::text::%s %s", first+i, c.typ, c.collate))
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
+}
+
+// blockCondSQL returns the condition that selects the block of the table
+// with the alias a that starts at start, and the parameters of the
+// condition. The parameters are numbered from first. A nil start is the
+// open start of the first block. NULL is never equal to NULL, so the open
+// start is found with IS NULL, which also uses the index on the start. The
+// first start column alone is enough: the block table lets a start be NULL
+// in all its columns or in none.
+func blockCondSQL(info *tableInfo, a string, start []string, first int) (string, []any) {
+	if start == nil {
+		return a + ".s_1 IS NULL", nil
+	}
+	return startRowSQL(len(info.key), a) + " = " + paramRowSQL(info, first), startArgs(start)
+}
+
+// startArgs returns the parameters of a start given as text.
+func startArgs(start []string) []any {
+	args := make([]any, len(start))
+	for i, v := range start {
+		args[i] = v
+	}
+	return args
+}
+
+// dirtyBlocksSQL returns the query of the starts of the dirty blocks of the
+// table after pos, in key order, and its parameters. The last parameter is
+// the largest number of blocks, or NULL for all of them.
+func dirtyBlocksSQL(info *tableInfo, pos blockPos, limit any) (string, []any) {
+	n := len(info.key)
+	cond := "b.dirty"
+	var args []any
+	switch {
+	case !pos.set:
+	case pos.start == nil:
+		// A row comparison with NULL is never true, so the blocks after the
+		// open start are the blocks with a start.
+		cond += " AND b.s_1 IS NOT NULL"
+	default:
+		cond += " AND " + startRowSQL(n, "b") + " > " + paramRowSQL(info, 1)
+		args = startArgs(pos.start)
+	}
+	args = append(args, limit)
+	return `SELECT ` + startTextSQL(n, "b") + ` FROM ` + blockTableName(info.schema, info.table) + ` b
+		WHERE ` + cond + ` ORDER BY ` + keyOrderSQL(n, "b") + fmt.Sprintf(" LIMIT $%d", len(args)), args
+}
+
+// lockDirtyBlockSQL returns the query that locks the block of the table
+// that starts at start, if it is dirty and no other session holds it, and
+// gives the start of the next block as text, all NULL for the last block.
+// It also returns the parameters of the query.
+func lockDirtyBlockSQL(info *tableInfo, start []string) (string, []any) {
+	n := len(info.key)
+	bt := blockTableName(info.schema, info.table)
+	cond, args := blockCondSQL(info, "b", start, 1)
+	after := startRowSQL(n, "x") + " > " + startRowSQL(n, "b")
+	if start == nil {
+		after = "x.s_1 IS NOT NULL"
+	}
+	return `SELECT ` + startTextSQL(n, "nx") + ` FROM ` + bt + ` b
+		LEFT JOIN LATERAL (SELECT ` + startListSQL(n, "x", "") + ` FROM ` + bt + ` x
+			WHERE ` + after + ` ORDER BY ` + keyOrderSQL(n, "x") + ` LIMIT 1) nx ON true
+		WHERE ` + cond + ` AND b.dirty FOR UPDATE OF b SKIP LOCKED`, args
+}
+
+// storeHashSQL returns the statement that stores the hash $1 of the block
+// of the table that starts at start and clears its dirty flag, and its
+// parameters after the hash.
+func storeHashSQL(info *tableInfo, start []string) (string, []any) {
+	cond, args := blockCondSQL(info, "b", start, 2)
+	return `UPDATE ` + blockTableName(info.schema, info.table) + ` b SET hash = $1, dirty = false WHERE ` + cond, args
 }
 
 // dirtyShareSQL returns the query of the number of dirty blocks and of all
@@ -215,9 +298,12 @@ const tableNameSQL = `SELECT s.nspname, c.relname FROM pg_catalog.pg_class c
 const slotFlushSQL = `SELECT confirmed_flush_lsn::text FROM pg_catalog.pg_replication_slots WHERE slot_name = $1`
 
 // listStateSQL returns the query of the hash version, the hash basis and
-// the shape of the table $1.$2 that its block list was built for.
+// the shape of the table $1.$2 that its block list was built for, and of
+// the comment of its block table in the schema $3.
 func listStateSQL() string {
-	return `SELECT hash_version, hash_basis, shape FROM ` + metadataTableName() + `
+	return `SELECT hash_version, hash_basis, shape,
+			pg_catalog.obj_description(pg_catalog.to_regclass(pg_catalog.format('%I.%I', $3::text, block_table)), 'pg_class')
+		FROM ` + metadataTableName() + `
 		WHERE schema_name = $1 AND table_name = $2`
 }
 
@@ -241,52 +327,66 @@ func generationSQL() string {
 	return `SELECT generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
 }
 
-// blockHashesSQL returns the query of the hashes and the dirty flags of the
-// blocks of the table, in block order.
-func blockHashesSQL(info *tableInfo) string {
-	return `SELECT block_id, hash, dirty FROM ` + blockTableName(info.schema, info.table) + ` ORDER BY block_id`
+// blockListSQL returns the query of the blocks of the table $1.$2, in key
+// order: in each row the generation of the block list, the start as text,
+// the hash and the dirty flag of a block. A build stores the blocks and the
+// generation in one transaction, and the query reads both in one snapshot,
+// so the generation is the one of the blocks that it returns. The
+// generation is NULL when the table has no row in the metadata.
+func blockListSQL(info *tableInfo) string {
+	n := len(info.key)
+	return `SELECT (` + generationSQL() + `), ` + startTextSQL(n, "b") + `, b.hash, b.dirty FROM ` +
+		blockTableName(info.schema, info.table) + ` b ORDER BY ` + keyOrderSQL(n, "b")
 }
 
-// blockBoundsSQL returns the query of the bounds, as text, of the blocks
-// $1 of the table, in block order.
-func blockBoundsSQL(info *tableInfo) string {
-	return `SELECT ` + boundColumnsSQL(len(info.key)) + ` FROM ` +
-		blockTableName(info.schema, info.table) + ` WHERE block_id = ANY ($1) ORDER BY block_id`
-}
+// blockTableLayout is the comment of a block table. It names the layout of
+// the table. A block table with another comment has another layout, and
+// blockmap does not use it. A change of the columns, the constraints or the
+// indexes of the block table must change this value, so that a block table
+// of the old layout is refused and not read in a wrong way.
+const blockTableLayout = "ace blockmap block table, layout 2"
 
 // createObjectsSQL returns the statements that create the block table of
-// schema.table again. The block table has one row per block: its number in
-// key order, the start and the end of its key range in typed columns with
-// the collation of the key, its hash, and whether it changed after the
-// hash. The first block has no start and the last block has no end.
+// schema.table again. The block table has one row per block: the start of
+// its key range in typed columns with the collation of the key, its hash,
+// and whether it changed after the hash. The start of a block is NULL in
+// all its columns or in none.
 func createObjectsSQL(schema, table string, cols []keyColumn) []string {
 	bt := blockTableName(schema, table)
-	var defs []string
+	var defs, same []string
 	for i, c := range cols {
-		defs = append(defs, fmt.Sprintf("s_%d %s %s", i+1, c.typ, c.collate))
+		defs = append(defs, strings.TrimSpace(fmt.Sprintf("s_%d %s %s", i+1, c.typ, c.collate)))
+		if i > 0 {
+			same = append(same, fmt.Sprintf("(s_1 IS NULL) = (s_%d IS NULL)", i+1))
+		}
 	}
-	for i, c := range cols {
-		defs = append(defs, fmt.Sprintf("e_%d %s %s", i+1, c.typ, c.collate))
+	if len(same) > 0 {
+		defs = append(defs, "CHECK ("+strings.Join(same, " AND ")+")")
 	}
 	return []string{
 		"DROP TABLE IF EXISTS " + bt,
 		`CREATE TABLE ` + bt + ` (
-			block_id bigint PRIMARY KEY,
 			` + strings.Join(defs, ",\n\t\t\t") + `,
 			hash bytea,
 			dirty boolean NOT NULL DEFAULT false
 		) WITH (fillfactor = 80)`,
+		"COMMENT ON TABLE " + bt + " IS '" + blockTableLayout + "'",
 	}
 }
 
 // indexSQL returns the statements that create the indexes of the block
-// table: one on the start of the blocks, which finds the block of a key, and
-// one on the dirty blocks.
+// table: a unique one on the start of the blocks, in key order, which finds
+// the block of a key; a unique one that lets only one block have the open
+// start; and one on the dirty blocks in key order. The open start sorts
+// first in the indexes, as in every read of a block list: a read in another
+// NULL order cannot use them.
 func indexSQL(schema, table string, nkey int) []string {
 	bt := blockTableName(schema, table)
+	order := keyOrderSQL(nkey, "")
 	return []string{
-		"CREATE INDEX ON " + bt + " (" + startCols(nkey, "") + ")",
-		"CREATE INDEX ON " + bt + " (block_id) WHERE dirty",
+		"CREATE UNIQUE INDEX ON " + bt + " (" + order + ")",
+		"CREATE UNIQUE INDEX ON " + bt + " ((s_1 IS NULL)) WHERE s_1 IS NULL",
+		"CREATE INDEX ON " + bt + " (" + order + ") WHERE dirty",
 	}
 }
 
@@ -295,29 +395,35 @@ func indexSQL(schema, table string, nkey int) []string {
 // with castTypes and compared in the collation of the key column, as the
 // blocks were cut. A key belongs to the block with the largest start that
 // is not after the key; a key before every start belongs to the first
-// block.
+// block, the block with the open start.
+//
+// The blocks are found by their start, not by the place of their rows: a
+// hash update of a block at the same time makes a new version of its row,
+// and the mark must still find it. NULL is never equal to NULL, so the join
+// on the start cannot find the block with the open start; a second UPDATE
+// in the same statement marks it.
 func markSQL(schema, table string, castTypes []string, keyCols []keyColumn) string {
 	bt := blockTableName(schema, table)
 	n := len(castTypes)
-	var unnestArgs, cols, keys []string
+	var unnestArgs, cols, keys, eq []string
 	for i, t := range castTypes {
 		unnestArgs = append(unnestArgs, fmt.Sprintf("$%d::text[]", i+1))
 		cols = append(cols, fmt.Sprintf("c_%d", i+1))
-		keys = append(keys, fmt.Sprintf("k.c_%d::%s %s", i+1, t, keyCols[i].collate))
-	}
-	order := make([]string, n)
-	for i := range order {
-		order[i] = fmt.Sprintf("b.s_%d DESC", i+1)
+		keys = append(keys, strings.TrimSpace(fmt.Sprintf("k.c_%d::%s %s", i+1, t, keyCols[i].collate)))
+		eq = append(eq, fmt.Sprintf("b.s_%d = f.s_%d", i+1, i+1))
 	}
 	return `WITH k AS (
 			SELECT * FROM unnest(` + strings.Join(unnestArgs, ", ") + `) AS u(` + strings.Join(cols, ", ") + `)
 		), f AS (
-			SELECT DISTINCT COALESCE((SELECT b.block_id FROM ` + bt + ` b
-					WHERE (` + startCols(n, "") + `) <= (` + strings.Join(keys, ", ") + `)
-					ORDER BY ` + strings.Join(order, ", ") + ` LIMIT 1), 0) AS block_id
-			FROM k
+			SELECT DISTINCT ` + startListSQL(n, "x", "") + ` FROM k
+			LEFT JOIN LATERAL (SELECT ` + startListSQL(n, "b", "") + ` FROM ` + bt + ` b
+				WHERE ` + startRowSQL(n, "b") + ` <= (` + strings.Join(keys, ", ") + `)
+				ORDER BY ` + startListSQL(n, "b", " DESC NULLS LAST") + ` LIMIT 1) x ON true
+		), first AS (
+			UPDATE ` + bt + ` b SET dirty = true
+			WHERE b.s_1 IS NULL AND EXISTS (SELECT 1 FROM f WHERE f.s_1 IS NULL)
 		)
-		UPDATE ` + bt + ` b SET dirty = true FROM f WHERE b.block_id = f.block_id`
+		UPDATE ` + bt + ` b SET dirty = true FROM f WHERE ` + strings.Join(eq, " AND ")
 }
 
 // markAllSQL returns the statement that marks every block of schema.table

@@ -138,6 +138,14 @@ func TestBlockmapNarrowCompositeKey(t *testing.T) {
 	testBlockmapNarrow(t, true)
 }
 
+// innerBlocksSQL returns the query of the start and the end of the blocks
+// of q, a table with a one-column key, that have both, in key order. The
+// end of a block is the start of the next block.
+func innerBlocksSQL(t *testing.T, q string) string {
+	return "SELECT s_1, e_1 FROM (SELECT s_1, lead(s_1) OVER (ORDER BY s_1 NULLS FIRST) AS e_1 FROM " +
+		blockTableOf(t, q) + ") b WHERE s_1 IS NOT NULL AND e_1 IS NOT NULL ORDER BY s_1"
+}
+
 // TestBlockmapNarrowBlockWithoutRows removes all rows of one block on node
 // 1 and of another block on node 2, and analyzes the table on node 2 only,
 // so that node 1 has the higher estimate of rows and table-diff cuts the
@@ -151,8 +159,7 @@ func TestBlockmapNarrowBlockWithoutRows(t *testing.T) {
 	removed := 0
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
 		var start, end int
-		require.NoError(t, pool.QueryRow(ctx, "SELECT s_1, e_1 FROM "+blockTableOf(t, q)+
-			" WHERE s_1 IS NOT NULL AND e_1 IS NOT NULL ORDER BY block_id OFFSET $1 LIMIT 1", i*5).Scan(&start, &end))
+		require.NoError(t, pool.QueryRow(ctx, innerBlocksSQL(t, q)+" OFFSET $1 LIMIT 1", i*5).Scan(&start, &end))
 		tag, err := pool.Exec(ctx, "DELETE FROM "+q+" WHERE index >= $1 AND index < $2", start, end)
 		require.NoError(t, err)
 		require.Positive(t, tag.RowsAffected())
@@ -189,8 +196,7 @@ func TestBlockmapNarrowAnchorWithoutRows(t *testing.T) {
 	require.NoError(t, newTestBlockmapTableTask(q).Build())
 
 	var start, end int
-	require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx, "SELECT s_1, e_1 FROM "+blockTableOf(t, q)+
-		" WHERE s_1 IS NOT NULL AND e_1 IS NOT NULL ORDER BY block_id OFFSET 3 LIMIT 1").Scan(&start, &end))
+	require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx, innerBlocksSQL(t, q)+" OFFSET 3 LIMIT 1").Scan(&start, &end))
 	_, err = pgCluster.Node1Pool.Exec(ctx, "DELETE FROM "+q+" WHERE index >= $1 AND index < $2", start, end)
 	require.NoError(t, err)
 	_, err = pgCluster.Node2Pool.Exec(ctx, "DELETE FROM "+q+" WHERE index > $1 AND index < $2", start, end)
