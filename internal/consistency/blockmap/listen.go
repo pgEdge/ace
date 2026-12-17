@@ -22,26 +22,19 @@ import (
 
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	auth "github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/logger"
 )
 
-// node is one node of a listen or a drain: its pool and the block lists of
-// its tables, by "schema.table". lists describes the block lists of the
-// node before they were read: a stream checks it each time it gets the
-// slot. It is empty for the catch-up of build.
+// node is one node of a listen or a drain: the state of the node and the
+// block lists of its tables, by "schema.table". lists describes the block
+// lists that the command read at its start: a stream checks it each time it
+// gets the slot. It is empty for the catch-up of build.
 type node struct {
-	name   string
-	info   map[string]any
-	pool   *pgxpool.Pool
+	*nodeState
 	tables map[string]*tableInfo
 	lists  string
-	// slot and publication are the names that blockmap init recorded on the
-	// node.
-	slot        string
-	publication string
 	// byOID holds the tables by their oid on the node. A change is matched
 	// to its table by oid, so a table that is renamed while a stream runs
 	// keeps its marks.
@@ -54,7 +47,7 @@ type node struct {
 // must return an error if blockmap does not exist on a node. The caller
 // closes the pools.
 func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
-	states, err := t.openTaskNodes()
+	states, err := t.openTaskNodes("")
 	if err != nil {
 		return nil, err
 	}
@@ -74,15 +67,6 @@ func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
 		return nil, err
 	}
 	return nodes, nil
-}
-
-// claimStream returns an error if the nodes cannot be streamed, and
-// otherwise shows on every node a claim of every table of blockmap.
-func (t *Task) claimStream(states []*nodeState) error {
-	if err := t.checkStreamNodes(states); err != nil {
-		return err
-	}
-	return t.claimAll(states)
 }
 
 // checkStreamNodes returns an error if the options of the task cannot work,
@@ -115,9 +99,8 @@ func (t *Task) checkStreamNodes(states []*nodeState) error {
 // nodesOf returns the nodes of states.
 func (t *Task) nodesOf(states []*nodeState) ([]*node, error) {
 	var nodes []*node
-	for i, s := range states {
-		nodes = append(nodes, &node{name: s.name, info: t.ClusterNodes[i], pool: s.pool, tables: map[string]*tableInfo{},
-			slot: s.slot, publication: s.publication})
+	for _, s := range states {
+		nodes = append(nodes, &node{nodeState: s, tables: map[string]*tableInfo{}})
 	}
 	return nodes, nil
 }
@@ -145,10 +128,10 @@ func blockLists(ctx context.Context, db queries.DBQuerier) (string, error) {
 
 // checkLists runs each time a stream of node n gets the slot. The block
 // lists of the node must be the ones that the stream read before. A build
-// stores a block list only while it holds the slot, so they
-// cannot change while the stream holds it. If they changed while no stream
-// held the slot, the stream does not know a block list and would skip the
-// changes of its table: it stops.
+// stores a block list only while it shows the claim s, so they cannot
+// change while a stream of a blockmap command holds the slot. If they
+// changed while no stream held the slot, the stream does not know a block
+// list and would skip the changes of its table: it stops.
 func checkLists(ctx context.Context, n *node) error {
 	lists, err := blockLists(ctx, n.pool)
 	if err != nil {
@@ -173,24 +156,91 @@ func (t *Task) loadTables(nodes []*node) error {
 				return err
 			}
 		}
-		if err := n.readOIDs(t.Ctx); err != nil {
+		n.readOIDs()
+	}
+	return nil
+}
+
+// readOIDs fills byOID with the oid of every table of node n. It takes the
+// oid that was read with the definition of the table, so the oid and the
+// definition always belong to one table.
+func (n *node) readOIDs() {
+	n.byOID = map[uint32]*tableInfo{}
+	for _, info := range n.tables {
+		n.byOID[info.oids[n.name]] = info
+	}
+}
+
+// takeStreamWhereFree adds s to the claim of the command on every node
+// where no other blockmap command shows s. It runs before the command reads
+// the block lists. A build stores block lists only while it shows s on
+// every node, so while the command shows s on one node, no build stores,
+// and the block lists that the command reads stay the same for its whole
+// run. A command that shows s on no node reads no slot and does not have
+// this guarantee: table-diff then checks after its reads that the
+// generation of its block lists did not change, and update does not run
+// next to a build that replaces a block list, because both show u.
+func (t *Task) takeStreamWhereFree(states []*nodeState) error {
+	for _, n := range states {
+		if _, err := t.takeStream(n, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// readOIDs fills byOID with the oid of every table of node n.
-func (n *node) readOIDs(ctx context.Context) error {
-	n.byOID = map[uint32]*tableInfo{}
-	for q, info := range n.tables {
-		var oid uint32
-		if err := n.pool.QueryRow(ctx, tableOIDSQL, info.schema, info.table).Scan(&oid); err != nil {
-			return fmt.Errorf("node %s: failed to read the oid of %s: %w", n.name, q, err)
+// streamIfFree reads the slot of node n up to now, if the command shows s
+// there and no process outside blockmap reads the slot, and reports
+// whether it did.
+func (t *Task) streamIfFree(n *node) (bool, error) {
+	if !n.claim.has(letterStream) {
+		return false, nil
+	}
+	err := t.stream(t.Ctx, n, false)
+	// A slot that another process reads counts as a slot not read.
+	if errors.Is(err, ErrSlotBusy) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// claimListen returns an error if the options of listen are not valid, if
+// the nodes cannot be streamed or if a blockmap command is in the way of
+// listen on a node, and then adds s to
+// the claim of listen on every node. Where another command shows s, it
+// waits, and keeps the nodes that it already has. Every command that waits
+// for s takes it in the order of the node names: with any other order, two
+// such commands could each hold s on one node and wait for each other
+// forever.
+func (t *Task) claimListen(states []*nodeState) error {
+	if err := t.checkSlotWait(); err != nil {
+		return err
+	}
+	if err := t.checkStreamNodes(states); err != nil {
+		return err
+	}
+	if err := t.checkConflicts(states, ""); err != nil {
+		return err
+	}
+	for _, n := range sortedByName(states) {
+		if _, err := t.takeStream(n, true); err != nil {
+			return err
 		}
-		n.byOID[oid] = info
 	}
 	return nil
+}
+
+// claimUpdate returns an error if the nodes cannot be streamed, and
+// otherwise shows the claim u on every node and then adds s where no other
+// blockmap command shows it.
+func (t *Task) claimUpdate(states []*nodeState) error {
+	if err := t.checkStreamNodes(states); err != nil {
+		return err
+	}
+	if err := t.claimNodes(states, claimSet(letterUpdate), ""); err != nil {
+		return err
+	}
+	return t.takeStreamWhereFree(states)
 }
 
 // loadBuiltTable reads the table q, "schema.table", on node n and checks
@@ -205,7 +255,7 @@ func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := loadTable(t.Ctx, []*nodeState{n.state()}, schema, table, state.basis)
+	info, err := loadTable(t.Ctx, []*nodeState{n.nodeState}, schema, table, state.basis)
 	if err != nil {
 		return nil, err
 	}
@@ -213,12 +263,6 @@ func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 		return nil, err
 	}
 	return info, nil
-}
-
-// state returns the name, the configuration and the pool of node n as a
-// nodeState. Its other fields, such as the state of blockmap, are empty.
-func (n *node) state() *nodeState {
-	return &nodeState{name: n.name, info: n.info, pool: n.pool}
 }
 
 // listState is what a node stores about the block list of a table: the
@@ -295,13 +339,15 @@ func builtTables(ctx context.Context, db queries.DBQuerier) ([]string, error) {
 // until ctx ends, and marks the blocks of the changes dirty. Every
 // RehashInterval it also hashes again up to RehashBatch dirty blocks of
 // each node, in block order and table by table, around and around. A block
-// that another session hashes at the same time is left to it.
+// that another session hashes at the same time is left to it. Listen shows
+// the claim s on every node for its whole run. It waits up to SlotWait
+// until it can show s, and reads the block lists only after that.
 func (t *Task) Listen(ctx context.Context) error {
 	t.command = "listen"
 	prev := t.Ctx
 	t.Ctx = ctx
 	defer func() { t.Ctx = prev }()
-	nodes, err := t.loadNodes(t.claimStream)
+	nodes, err := t.loadNodes(t.claimListen)
 	if err != nil {
 		return err
 	}
@@ -335,10 +381,14 @@ func (t *Task) Listen(ctx context.Context) error {
 // first reads the slot up to the current WAL position. Where another
 // process, such as blockmap listen, reads the slot, that process marks the
 // changes, and update only hashes the dirty blocks again. A block that
-// another session hashes at the same time is left to it.
+// another session hashes at the same time is left to it. Update shows the
+// claim u for its whole run, so it does not run next to a build that
+// replaces a block list. It adds s at its start, before it reads the block
+// lists, on every node where no other blockmap command shows s, and keeps
+// it until it ends.
 func (t *Task) Update() error {
 	t.command = "update"
-	nodes, err := t.loadNodes(t.claimStream)
+	nodes, err := t.loadNodes(t.claimUpdate)
 	if err != nil {
 		return err
 	}
@@ -360,11 +410,12 @@ func closePools(nodes []*node) {
 
 // updateNode makes the block lists of all tables fresh on node n.
 func (t *Task) updateNode(n *node) error {
-	err := t.stream(t.Ctx, n, false)
-	if errors.Is(err, ErrSlotBusy) {
-		logger.Info("node %s: another process reads slot %s; hashing the dirty blocks only", n.name, n.slot)
-	} else if err != nil {
+	read, err := t.streamIfFree(n)
+	if err != nil {
 		return err
+	}
+	if !read {
+		logger.Info("node %s: another process reads slot %s; hashing the dirty blocks only", n.name, n.slot)
 	}
 	for _, q := range n.tableNames() {
 		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, -1, 0)
@@ -481,10 +532,11 @@ func startOptions(pub string) pglogrepl.StartReplicationOptions {
 
 // connectFunc returns the function that opens a replication connection to
 // node n and starts the stream of the slot of blockmap. A slot that another
-// process uses is an error that stops also a continuous stream: the other
-// process can be a build that stores a block list, and the stream must not
-// go on without it. Each time the stream gets the slot, it checks that the
-// block lists of the node did not change.
+// process uses gives ErrSlotBusy. The command shows the claim s, so that
+// process is not a blockmap command: it is a process outside blockmap, or a
+// walsender of an earlier connection that has not ended yet. Each time the
+// stream gets the slot, it checks that the block lists of the node did not
+// change.
 func connectFunc(n *node) func(ctx context.Context, from pglogrepl.LSN) (replConn, error) {
 	return func(ctx context.Context, from pglogrepl.LSN) (replConn, error) {
 		c, err := auth.GetReplModeConnectionContext(ctx, n.info)
@@ -494,7 +546,7 @@ func connectFunc(n *node) func(ctx context.Context, from pglogrepl.LSN) (replCon
 		if err := pglogrepl.StartReplication(ctx, c, pgx.Identifier{n.slot}.Sanitize(), from, startOptions(n.publication)); err != nil {
 			closeConn(c)
 			if isSlotBusyErr(err) {
-				return nil, fmt.Errorf("%w: %v", ErrSlotBusy, err)
+				return nil, fmt.Errorf("node %s: %w: %v", n.name, ErrSlotBusy, err)
 			}
 			return nil, fmt.Errorf("StartReplication failed: %w", err)
 		}

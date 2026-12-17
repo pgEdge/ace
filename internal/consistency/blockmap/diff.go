@@ -34,8 +34,9 @@ const maxFilterBlocks = 1000
 var ErrNoBlockList = errors.New("no block list")
 
 // narrowConns is the largest number of connections that the work with the
-// block lists of table-diff uses on a node at the same time: one of its
-// pool and one replication connection.
+// block lists of table-diff uses on a node at the same time: one session
+// of its pool and one replication connection while it reads the slot, or
+// the old and the new session while its claim changes.
 const narrowConns = 2
 
 // Narrow makes the block lists of the table of the task fresh on every node,
@@ -60,11 +61,23 @@ func (t *Task) Narrow() (string, error) {
 		return "", err
 	}
 	q := schema + "." + table
+	var limitErr error
+	var gen time.Time
 	nodes, err := t.loadNodes(func(states []*nodeState) error {
-		if err := t.claimTable(states, t.QualifiedTableName, true, false); err != nil {
+		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
 		}
-		return t.listGeneration(states, schema, table)
+		// A change of the claim opens one more session on a node, so
+		// under a limit below narrowConns the command does not add s. It
+		// then only checks the block lists and does not use them.
+		if limitErr = t.checkConnLimit(states); limitErr == nil {
+			if err := t.takeStreamWhereFree(states); err != nil {
+				return err
+			}
+		}
+		var err error
+		gen, err = t.listGeneration(states, schema, table)
+		return err
 	})
 	if err != nil {
 		return "", err
@@ -76,14 +89,17 @@ func (t *Task) Narrow() (string, error) {
 	// The checks above need one connection of a node, so they find a
 	// problem of the block lists also under a low limit. The work below
 	// needs narrowConns.
-	if err := t.checkConnLimit(nodes); err != nil {
-		return "", err
+	if limitErr != nil {
+		return "", limitErr
 	}
 	if err := t.freshOnNodes(nodes, q); err != nil {
 		return "", err
 	}
 	filter, err := t.differenceFilter(nodes, q)
 	if err != nil {
+		return "", err
+	}
+	if err := t.sameGeneration(nodes, schema, table, gen); err != nil {
 		return "", err
 	}
 	if err := t.sameShape(nodes, q); err != nil {
@@ -95,9 +111,10 @@ func (t *Task) Narrow() (string, error) {
 // sameShape returns ErrStaleBlockList if table q on a node no longer has
 // the definition that its block list was built for. A change of a column
 // type rewrites the rows without a change in the slot, so the hashes do
-// not show it. The claim of table-diff keeps the block lists as they were
-// read, and their shapes were checked then, so it reads again only the
-// definition of the table and compares it with the shape read then.
+// not show it. The generation of the block lists is checked after they are
+// read, and their shapes were checked when they were read, so it reads
+// again only the definition of the table and compares it with the shape
+// read then.
 func (t *Task) sameShape(nodes []*node, q string) error {
 	for _, n := range nodes {
 		info := n.tables[q]
@@ -114,7 +131,7 @@ func (t *Task) sameShape(nodes []*node, q string) error {
 
 // checkConnLimit returns an error if a strict limit of connections of a
 // node, from MaxConnections or from ace.yaml, is below narrowConns.
-func (t *Task) checkConnLimit(nodes []*node) error {
+func (t *Task) checkConnLimit(nodes []*nodeState) error {
 	cfg := config.Get()
 	for _, n := range nodes {
 		limit, set := t.MaxConnections, t.MaxConnections > 0
@@ -133,8 +150,8 @@ func (t *Task) checkConnLimit(nodes []*node) error {
 // schema.table on each node. It returns nil only if every node has a block
 // list of the table and they all have one generation; it returns
 // ErrNoBlockList if no node has one. A node without blockmap has no block
-// list.
-func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
+// list. It also returns the generation of the first node.
+func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.Time, error) {
 	lists := make([]nodeList, len(states))
 	for i, n := range states {
 		lists[i].node = n.name
@@ -146,11 +163,34 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", n.name, schema, table, err)
+			return time.Time{}, fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", n.name, schema, table, err)
 		}
 		lists[i].found = true
 	}
-	return oneGeneration(lists, schema+"."+table)
+	return lists[0].gen, oneGeneration(lists, schema+"."+table)
+}
+
+// sameGeneration returns an error if the block lists of table schema.table
+// no longer have the generation gen on every node. When table-diff shows s
+// on no node, a build that replaces the block lists can store them while
+// table-diff reads the hashes and the bounds, and these can then come from
+// different builds. Each build gives a new generation, so the same
+// generation after the reads means that no build stored between the reads.
+// The error does not wrap the error of the read, so that table-diff then
+// compares the whole table and does not stop.
+func (t *Task) sameGeneration(nodes []*node, schema, table string, gen time.Time) error {
+	states := make([]*nodeState, len(nodes))
+	for i, n := range nodes {
+		states[i] = n.nodeState
+	}
+	now, err := t.listGeneration(states, schema, table)
+	if err == nil && !now.Equal(gen) {
+		err = fmt.Errorf("a build stored new block lists")
+	}
+	if err != nil {
+		return fmt.Errorf("the block list of %s.%s changed while table-diff read it: %v", schema, table, err)
+	}
+	return nil
 }
 
 // nodeList is the block list of a table on one node: found is false if the
@@ -240,14 +280,9 @@ func (t *Task) freshOnNode(n *node, info *tableInfo) error {
 // not marked yet is found by a later comparison, and the node is added to
 // SlotSkippedNodes.
 func (t *Task) markIfFree(n *node) error {
-	pid, err := queries.GetActiveSlotPID(t.Ctx, n.pool, n.slot)
-	if err != nil {
+	read, err := t.streamIfFree(n)
+	if err != nil || read {
 		return err
-	}
-	if pid == nil {
-		if err := t.stream(t.Ctx, n, false); !errors.Is(err, ErrSlotBusy) {
-			return err
-		}
 	}
 	pos, err := slotPosition(t.Ctx, n.pool, n.slot)
 	if err != nil {
