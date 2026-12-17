@@ -175,6 +175,9 @@ func (t *Task) checkBuild(nodes []*nodeState, info *tableInfo) error {
 	if t.BlockSize <= 0 || t.Workers <= 0 {
 		return fmt.Errorf("block size and workers must be positive")
 	}
+	if err := t.checkSlotWait(); err != nil {
+		return err
+	}
 	for _, n := range nodes {
 		if problem := info.shapes[n.name].IdentityProblem(); problem != "" {
 			return fmt.Errorf("cannot build a block list of %s: on node %s %s; "+

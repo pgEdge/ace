@@ -202,14 +202,18 @@ func (t *Task) streamIfFree(n *node) (bool, error) {
 	return err == nil, err
 }
 
-// claimListen returns an error if the nodes cannot be streamed or if a
-// blockmap command is in the way of listen on a node, and then adds s to
+// claimListen returns an error if the options of listen are not valid, if
+// the nodes cannot be streamed or if a blockmap command is in the way of
+// listen on a node, and then adds s to
 // the claim of listen on every node. Where another command shows s, it
 // waits, and keeps the nodes that it already has. Every command that waits
 // for s takes it in the order of the node names: with any other order, two
 // such commands could each hold s on one node and wait for each other
 // forever.
 func (t *Task) claimListen(states []*nodeState) error {
+	if err := t.checkSlotWait(); err != nil {
+		return err
+	}
 	if err := t.checkStreamNodes(states); err != nil {
 		return err
 	}
