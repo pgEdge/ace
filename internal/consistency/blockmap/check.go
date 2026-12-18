@@ -181,8 +181,7 @@ func (t *Task) Check() error {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
 		}
-		_, err = t.listGeneration(states, schema, table)
-		return err
+		return t.listGeneration(states, schema, table)
 	})
 	if err != nil {
 		return err
@@ -210,50 +209,24 @@ func (t *Task) Check() error {
 
 // checkTable checks that every node has a block list of table q from one
 // build that this release can use, and runs the structural check of the
-// block lists. A build can store a new block list while the lists are
-// read; it gives the list a new generation. So it reads the generations
-// again after the lists and returns ErrListsChanged if one of them changed:
-// the lists that it read can come from different builds.
+// block lists. When a build or a split of blocks changes a block list while
+// the lists are read, they are read again, so the check judges only lists
+// of one generation. The generations before that read are read once: a
+// check that starts between two commits of a split reports a split that did
+// not finish.
 func (t *Task) checkTable(nodes []*node, q string) error {
 	schema, table, err := splitTableName(q)
 	if err != nil {
 		return err
 	}
-	before, err := t.tableGenerations(nodes, schema, table)
+	if err := t.listGeneration(statesOf(nodes), schema, table); err != nil {
+		return err
+	}
+	lists, err := t.loadTableLists(nodes, q)
 	if err != nil {
 		return err
 	}
-	if err := oneGeneration(before, q); err != nil {
-		return err
-	}
-	blocks, err := t.loadTableLists(nodes, q)
-	if err != nil {
-		return err
-	}
-	after, err := t.tableGenerations(nodes, schema, table)
-	if err != nil {
-		return err
-	}
-	for i := range after {
-		if !after[i].found || !after[i].gen.Equal(before[i].gen) {
-			return fmt.Errorf("%w: the block list of %s on node %s changed during the check; run blockmap check again",
-				ErrListsChanged, q, after[i].node)
-		}
-	}
-	return checkStructure(q, blocks)
-}
-
-// tableGenerations reads the generation of the block list of table
-// schema.table on each node.
-func (t *Task) tableGenerations(nodes []*node, schema, table string) ([]nodeList, error) {
-	lists := make([]nodeList, len(nodes))
-	for i, n := range nodes {
-		var err error
-		if lists[i], err = readGeneration(t.Ctx, n.pool, n.name, schema, table); err != nil {
-			return nil, err
-		}
-	}
-	return lists, nil
+	return checkStructure(q, lists)
 }
 
 // tablesOf returns the tables with a block list on a node of nodes, in name

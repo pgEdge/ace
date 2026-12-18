@@ -69,7 +69,7 @@ RESULT_COMMANDS = {
     "table-diff": ("table-diff",),
     "mtree": ("mtree-init", "mtree-build", "mtree-diff", "mtree-drop", "mtree-teardown"),
     "schema-diff": ("schema-ddl", "schema-struct", "schema-data"),
-    "blockmap": ("bmap-init", "bmap-build", "bmap-diff", "bmap-drop", "bmap-teardown"),
+    "blockmap": ("bmap-init", "bmap-build", "bmap-diff", "bmap-update", "bmap-drop", "bmap-teardown"),
 }
 # Blocks of 10 rows give several blocks even in small tables.
 BMAP_BLOCK_SIZE = 10
@@ -918,7 +918,13 @@ def run_blockmap(r, nodes, names, refs, conns, block_size):
                       "ok", classify=classify_bmap_build, also=("refused",))
         if built != "ok":
             continue
-        for c in bconns:
+        for i, c in enumerate(bconns):
+            # table-diff marks the blocks that differ dirty. In a table with
+            # few blocks they are more than the share of dirty blocks that
+            # table-diff accepts, so update hashes them again before the
+            # next comparison.
+            if i > 0 and ref.outcome == "diff":
+                r.run("bmap-update", name, c, ["blockmap", "update", CLUSTER], "ok")
             limit = ["-M", str(c)] if c else []
             r.run("bmap-diff", name, c,
                   ["blockmap", "table-diff", "-b", str(block_size)] + limit + [CLUSTER, name],
