@@ -139,10 +139,19 @@ func TestOneGeneration(t *testing.T) {
 }
 
 // TestNewGeneration checks that a new generation has no part below a
-// microsecond, so that it is equal to the value that timestamptz keeps.
+// microsecond, so that it is equal to the value that timestamptz keeps, and
+// that it is later than the last generation, even one in the future.
 func TestNewGeneration(t *testing.T) {
-	g := newGeneration()
+	g := newGeneration(time.Time{})
 	if g.Nanosecond()%1000 != 0 || g.Location() != time.UTC {
 		t.Fatalf("newGeneration gave %v", g)
+	}
+	last := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+	if g := newGeneration(last); !g.Equal(last.Add(time.Microsecond)) || g.Location() != time.UTC {
+		t.Fatalf("newGeneration after %v gave %v", last, g)
+	}
+	last = time.Now().Add(-time.Hour)
+	if g := newGeneration(last); !g.After(last.Add(time.Minute)) {
+		t.Fatalf("newGeneration after %v gave %v", last, g)
 	}
 }

@@ -66,8 +66,16 @@ const generationLayout = "2006-01-02 15:04:05.000000 UTC"
 
 // newGeneration returns the generation of a new block list: the current
 // time in UTC, cut to microseconds, the precision that timestamptz stores.
-func newGeneration() time.Time {
-	return time.Now().UTC().Truncate(time.Microsecond)
+// If that time is not later than after, the latest generation that a block
+// list of the table had on any node, it returns after plus one
+// microsecond, so a new block list never has the generation of an old one,
+// even if the clocks of the hosts differ.
+func newGeneration(after time.Time) time.Time {
+	g := time.Now().UTC().Truncate(time.Microsecond)
+	if next := after.UTC().Add(time.Microsecond); g.Before(next) {
+		return next
+	}
+	return g
 }
 
 // changesStructure reports whether the command of the task changes
