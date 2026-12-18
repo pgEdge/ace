@@ -373,9 +373,10 @@ func builtTables(ctx context.Context, db queries.DBQuerier) ([]string, error) {
 // until ctx ends, and marks the blocks of the changes dirty. Every
 // RehashInterval it also hashes again up to RehashBatch dirty blocks of
 // each node, in key order and table by table, around and around. A block
-// that another session hashes at the same time is left to it. Listen shows
-// the claim s on every node for its whole run. It waits up to SlotWait
-// until it can show s, and reads the block lists only after that.
+// that another session hashes at the same time is left to it. An error of
+// this hashing goes to the log and does not stop listen. Listen shows the
+// claim s on every node for its whole run. It waits up to SlotWait until it
+// can show s, and reads the block lists only after that.
 func (t *Task) Listen(ctx context.Context) error {
 	t.command = "listen"
 	prev := t.Ctx
