@@ -284,6 +284,20 @@ func dirtyBlocksSQL(info *tableInfo, pos blockPos, limit any) (string, []any) {
 // gives the start of the next block as text, all NULL for the last block.
 // It also returns the parameters of the query.
 func lockDirtyBlockSQL(info *tableInfo, start []string) (string, []any) {
+	return blockAndNextSQL(info, start, " AND b.dirty FOR UPDATE OF b SKIP LOCKED")
+}
+
+// blockEndSQL returns the query of the start of the block after the block
+// of the table that starts at start, as text, all NULL for the last block,
+// and its parameters. It gives no row when no block starts at start.
+func blockEndSQL(info *tableInfo, start []string) (string, []any) {
+	return blockAndNextSQL(info, start, "")
+}
+
+// blockAndNextSQL returns the query of the start of the next block of the
+// block of the table that starts at start, with tail after its condition,
+// and its parameters.
+func blockAndNextSQL(info *tableInfo, start []string, tail string) (string, []any) {
 	n := len(info.key)
 	bt := blockTableName(info.schema, info.table)
 	cond, args := blockCondSQL(info, "b", start, 1)
@@ -294,7 +308,54 @@ func lockDirtyBlockSQL(info *tableInfo, start []string) (string, []any) {
 	return `SELECT ` + startTextSQL(n, "nx") + ` FROM ` + bt + ` b
 		LEFT JOIN LATERAL (SELECT ` + startListSQL(n, "x", "") + ` FROM ` + bt + ` x
 			WHERE ` + after + ` ORDER BY ` + keyOrderSQL(n, "x") + ` LIMIT 1) nx ON true
-		WHERE ` + cond + ` AND b.dirty FOR UPDATE OF b SKIP LOCKED`, args
+		WHERE ` + cond + tail, args
+}
+
+// lockBlockSQL returns the query that locks the block of the table that
+// starts at start, and its parameters.
+func lockBlockSQL(info *tableInfo, start []string) (string, []any) {
+	cond, args := blockCondSQL(info, "b", start, 1)
+	return `SELECT 1 FROM ` + blockTableName(info.schema, info.table) + ` b WHERE ` + cond + ` FOR UPDATE`, args
+}
+
+// clearBlockSQL returns the statement that marks the block of the table
+// that starts at start dirty and removes its hash, and its parameters.
+func clearBlockSQL(info *tableInfo, start []string) (string, []any) {
+	cond, args := blockCondSQL(info, "b", start, 1)
+	return `UPDATE ` + blockTableName(info.schema, info.table) + ` b SET dirty = true, hash = NULL WHERE ` + cond, args
+}
+
+// insertStartsSQL returns the statement that adds dirty blocks without a
+// hash to the block table of the table. $1... are one text array per start
+// column.
+func insertStartsSQL(info *tableInfo) string {
+	n := len(info.key)
+	var unnest, alias, sel []string
+	for k := 0; k < n; k++ {
+		unnest = append(unnest, fmt.Sprintf("$%d::text[]", k+1))
+		alias = append(alias, fmt.Sprintf("s_%d", k+1))
+		sel = append(sel, fmt.Sprintf("u.s_%d::%s", k+1, info.keyCols[k].typ))
+	}
+	return `INSERT INTO ` + blockTableName(info.schema, info.table) + ` (` + startListSQL(n, "", "") + `, hash, dirty)
+		SELECT ` + joinComma(sel) + `, NULL, true FROM unnest(` + joinComma(unnest) + `) AS u(` + joinComma(alias) + `)`
+}
+
+// countBlocksSQL returns the query of the number of blocks of the table.
+func countBlocksSQL(info *tableInfo) string {
+	return `SELECT count(*) FROM ` + blockTableName(info.schema, info.table)
+}
+
+// lockMetadataSQL returns the query that locks the metadata row of the
+// table $1.$2 and gives its generation.
+func lockMetadataSQL() string {
+	return `SELECT generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2 FOR UPDATE`
+}
+
+// setGenerationSQL returns the statement that writes the generation $3 and
+// the previous generation $4 of the block list of the table $1.$2.
+func setGenerationSQL() string {
+	return `UPDATE ` + metadataTableName() + ` SET generation = $3, prev_generation = $4
+		WHERE schema_name = $1 AND table_name = $2`
 }
 
 // storeHashSQL returns the statement that stores the hash $1 of the block
@@ -340,18 +401,19 @@ const slotFlushSQL = `SELECT confirmed_flush_lsn::text FROM pg_catalog.pg_replic
 // the shape of the table $1.$2 that its block list was built for, and of
 // the comment of its block table in the schema $3.
 func listStateSQL() string {
-	return `SELECT hash_version, hash_basis, shape,
+	return `SELECT hash_version, hash_basis, shape, block_size,
 			pg_catalog.obj_description(pg_catalog.to_regclass(pg_catalog.format('%I.%I', $3::text, block_table)), 'pg_class')
 		FROM ` + metadataTableName() + `
 		WHERE schema_name = $1 AND table_name = $2`
 }
 
 // blockListsSQL returns the query of one text that names every block list
-// and its generation. The generation is written in UTC, so two reads of
-// the text can be compared whatever the time zone of their sessions.
+// by its table and the oid of its block table. A build creates the block
+// table again, so it gives a new oid, and a split of blocks keeps it. $1 is
+// the schema of blockmap.
 func blockListsSQL() string {
 	return `SELECT coalesce(string_agg(format('%I.%I %s', schema_name, table_name,
-			to_char(generation AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')),
+			pg_catalog.to_regclass(pg_catalog.format('%I.%I', $1::text, block_table))::oid),
 		', ' ORDER BY schema_name, table_name), '') FROM ` + metadataTableName()
 }
 
@@ -364,6 +426,12 @@ func builtTablesSQL() string {
 // the table $1.$2.
 func generationSQL() string {
 	return `SELECT generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
+}
+
+// generationsSQL returns the query of the generation and the previous
+// generation of the block list of the table $1.$2.
+func generationsSQL() string {
+	return `SELECT generation, prev_generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
 }
 
 // blockListSQL returns the query of the blocks of the table $1.$2, in key

@@ -174,6 +174,9 @@ type Task struct {
 	command string
 	// sessionTag is the tag of the sessions of the run.
 	sessionTag string
+	// everyNode is true when the task selects every active node of the
+	// cluster. Only such a task splits blocks.
+	everyNode bool
 
 	Ctx context.Context
 }
@@ -233,8 +236,10 @@ func (t *Task) validateCommon() error {
 	}
 	t.SetNodeList(nodeList)
 
+	// listen and update read every node too, to know whether they work on
+	// all of them: only then do they split blocks.
 	var reader utils.ClusterConfigProvider = t
-	if t.changesStructure() {
+	if t.changesStructure() || t.command == "listen" || t.command == "update" {
 		reader = allNodes{t}
 	}
 	if err := utils.ReadClusterInfo(reader); err != nil {
@@ -257,6 +262,7 @@ func (t *Task) validateCommon() error {
 	if len(nodeList) == 0 {
 		t.NodeList = nodeNames(clusterNodes)
 	}
+	t.everyNode = len(clusterNodes) == len(t.ClusterNodes)
 	t.ClusterNodes = clusterNodes
 	return nil
 }

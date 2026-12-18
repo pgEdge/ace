@@ -40,6 +40,10 @@ type tableInfo struct {
 	shapes map[string]queries.TableShape
 	// oids are the oids of the table, per node.
 	oids map[string]uint32
+	// blockSize is the target number of rows of a block of the block list,
+	// 0 if the size of a block does not matter. Only a table read with its
+	// block list has it.
+	blockSize int64
 }
 
 // splitTableName returns the schema and the table of "schema.table".

@@ -180,7 +180,7 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
 // schema.table on the node with the name node.
 func readGeneration(ctx context.Context, db queries.DBQuerier, node, schema, table string) (nodeList, error) {
 	l := nodeList{node: node}
-	err := db.QueryRow(ctx, generationSQL(), schema, table).Scan(&l.gen)
+	err := db.QueryRow(ctx, generationsSQL(), schema, table).Scan(&l.gen, &l.prev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return l, nil
 	}
@@ -197,6 +197,9 @@ type nodeList struct {
 	node  string
 	found bool
 	gen   time.Time
+	// prev is the generation that a split of blocks started from, or nil
+	// after a build.
+	prev *time.Time
 }
 
 // oneGeneration returns nil if every node has a block list of table q and
@@ -229,6 +232,10 @@ func oneGeneration(lists []nodeList, q string) error {
 			"HINT: run blockmap build %s, or blockmap teardown-table %s",
 			ErrNotOnAllNodes, strings.Join(with, ", "), q, strings.Join(without, ", "), q, q)
 	case !same:
+		if behind := unfinishedSplit(lists); len(behind) > 0 {
+			return fmt.Errorf("%w: a split of the blocks of %s did not finish on node(s) %s (%s). "+
+				"HINT: blockmap listen or blockmap update finishes it", ErrNotOnAllNodes, q, strings.Join(behind, ", "), strings.Join(gens, ", "))
+		}
 		return fmt.Errorf("%w: the block lists of %s on the nodes come from different builds (%s), so their blocks can differ. "+
 			"HINT: run blockmap build %s again", ErrNotOnAllNodes, q, strings.Join(gens, ", "), q)
 	}
@@ -274,7 +281,7 @@ func (t *Task) freshOnNode(n *node, info *tableInfo) error {
 	if err := t.checkDirtyShare(n, info); err != nil {
 		return err
 	}
-	_, _, _, err := rehashDirty(t.Ctx, n.pool, info, n.name, blockPos{}, 0)
+	_, _, _, err := rehashDirty(t.Ctx, n.pool, info, n.name, blockPos{}, 0, nil)
 	return err
 }
 

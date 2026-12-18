@@ -26,7 +26,7 @@ func TestStepLimitAfterError(t *testing.T) {
 		nodeState: &nodeState{name: "n1"},
 		tables:    map[string]*tableInfo{"s.a": {}, "s.b": {}},
 	}
-	r := newRehasher(n, 3, 0)
+	r := newRehasher(n, 3, 0, nil)
 	got := map[*tableInfo]int{}
 	r.dirty = func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error) {
 		got[info] = limit
@@ -54,7 +54,7 @@ func TestStepGoesOnAfterEarlyError(t *testing.T) {
 		nodeState: &nodeState{name: "n1"},
 		tables:    map[string]*tableInfo{"s.a": {}, "s.b": {}},
 	}
-	r := newRehasher(n, 3, 0)
+	r := newRehasher(n, 3, 0, nil)
 	got := map[*tableInfo]int{}
 	r.dirty = func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error) {
 		got[info] = limit

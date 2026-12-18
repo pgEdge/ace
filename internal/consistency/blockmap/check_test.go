@@ -15,6 +15,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ptr returns a pointer to s.
@@ -55,5 +56,27 @@ func TestCheckStructure(t *testing.T) {
 			!strings.Contains(err.Error(), "blockmap build public.t") {
 			t.Errorf("%s: got %v, want a structural error with %q", c.name, err, c.want)
 		}
+	}
+}
+
+// TestGenerationKept checks the generations of the block lists after the
+// read: the same generation passes, one new generation on every node gives
+// ErrListsChanged, and a split that changed only some nodes gives the error
+// that names the nodes behind.
+func TestGenerationKept(t *testing.T) {
+	g := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	g2 := g.Add(time.Second)
+	before := []nodeList{{node: "n1", found: true, gen: g}, {node: "n2", found: true, gen: g}}
+	if err := generationKept(before, before, "public.t"); err != nil {
+		t.Fatalf("the same generation gave %v", err)
+	}
+	moved := []nodeList{{node: "n1", found: true, gen: g2, prev: &g}, {node: "n2", found: true, gen: g2, prev: &g}}
+	if err := generationKept(before, moved, "public.t"); !errors.Is(err, ErrListsChanged) {
+		t.Fatalf("one new generation gave %v, want ErrListsChanged", err)
+	}
+	split := []nodeList{{node: "n1", found: true, gen: g2, prev: &g}, {node: "n2", found: true, gen: g}}
+	err := generationKept(before, split, "public.t")
+	if !errors.Is(err, ErrNotOnAllNodes) || !strings.Contains(err.Error(), "did not finish on node(s) n2") {
+		t.Fatalf("a split on some nodes gave %v", err)
 	}
 }
