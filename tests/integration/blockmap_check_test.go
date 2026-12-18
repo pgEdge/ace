@@ -13,10 +13,13 @@ package integration
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/consistency/blockmap"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,6 +90,48 @@ func TestBlockmapRefusesOtherLayout(t *testing.T) {
 	_, err = newTestBlockmapTableTask(q).Narrow()
 	require.ErrorIs(t, err, blockmap.ErrStaleBlockList)
 	require.ErrorContains(t, err, "another layout")
+}
+
+// TestBlockmapRefusesOtherMetadataLayout checks that the commands that use
+// the metadata table refuse a node where the metadata table has no comment
+// of the current layout, and ask for teardown and init.
+func TestBlockmapRefusesOtherMetadataLayout(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_meta_layout", false)
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	metadata := config.Get().BlockMap.SchemaName() + ".ace_blockmap_metadata"
+	var mark string
+	require.NoError(t, pgCluster.Node2Pool.QueryRow(context.Background(),
+		"SELECT obj_description($1::regclass, 'pg_class')", metadata).Scan(&mark))
+	require.Contains(t, mark, "ace blockmap metadata, layout ")
+	execOn(t, pgCluster.Node2Pool, "COMMENT ON TABLE "+metadata+" IS 'ace blockmap metadata, layout 00000000'")
+	t.Cleanup(func() {
+		execOn(t, pgCluster.Node2Pool, "COMMENT ON TABLE "+metadata+" IS '"+mark+"'")
+	})
+	err := newTestBlockmapTask([]string{serviceN1, serviceN2}).Update()
+	require.ErrorContains(t, err, "node "+serviceN2+": the metadata table of blockmap has the layout 00000000")
+	require.ErrorContains(t, err, "run blockmap teardown and blockmap init")
+	err = checkTask(q, serviceN1, serviceN2).Check()
+	require.ErrorContains(t, err, "layout 00000000")
+}
+
+// TestBlockmapBuildStoresBlockSize checks that build stores its block size
+// and no generation of a split in the metadata of the table.
+func TestBlockmapBuildStoresBlockSize(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_block_size", false)
+	task := newTestBlockmapTableTask(q)
+	task.BlockSize = 7
+	require.NoError(t, task.Build())
+	schema, table, _ := strings.Cut(q, ".")
+	metadata := config.Get().BlockMap.SchemaName() + ".ace_blockmap_metadata"
+	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		var size int64
+		var prev *time.Time
+		require.NoError(t, pool.QueryRow(context.Background(),
+			"SELECT block_size, prev_generation FROM "+metadata+" WHERE schema_name = $1 AND table_name = $2",
+			schema, table).Scan(&size, &prev))
+		require.Equal(t, int64(7), size)
+		require.Nil(t, prev)
+	}
 }
 
 // TestBlockmapCheckBetweenNodes changes one start of a block list on node 2

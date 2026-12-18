@@ -59,6 +59,8 @@ type nodeState struct {
 	slotExists bool
 	// claim is the claim that the sessions of the command show on the node.
 	claim claimSet
+	// layout is the comment of the metadata table of blockmap, or nil.
+	layout *string
 }
 
 // openNodes opens a pool to every node of the task, with sessions that show
@@ -85,8 +87,34 @@ func (t *Task) openNodes(c claimSet) ([]*nodeState, error) {
 			closeNodes(nodes)
 			return nil, err
 		}
+		if err := t.checkLayout(n); err != nil {
+			closeNodes(nodes)
+			return nil, err
+		}
 	}
 	return nodes, nil
+}
+
+// checkLayout returns an error if blockmap on node n has a metadata table
+// of another layout than this release of ACE uses. ACE does not change a
+// stored metadata table, so only teardown and init can replace it. init,
+// teardown and teardown-table do not use the metadata table in a way that
+// depends on its layout, so they do not check it.
+func (t *Task) checkLayout(n *nodeState) error {
+	switch t.command {
+	case "init", "teardown", "teardown-table":
+		return nil
+	}
+	if !n.exists || (n.layout != nil && *n.layout == metadataLayout) {
+		return nil
+	}
+	found := "no layout"
+	if n.layout != nil {
+		found = "the layout " + strings.TrimPrefix(*n.layout, "ace blockmap metadata, layout ")
+	}
+	return fmt.Errorf("node %s: the metadata table of blockmap has %s, and this release of ACE needs the layout %s. "+
+		"HINT: run blockmap teardown and blockmap init, and then build the block lists again",
+		n.name, found, strings.TrimPrefix(metadataLayout, "ace blockmap metadata, layout "))
 }
 
 // checkConnect connects to every node and returns an error that names all
@@ -125,6 +153,9 @@ func readNodeState(ctx context.Context, n *nodeState) error {
 	if n.exists {
 		if err := readRecord(ctx, n); err != nil {
 			return err
+		}
+		if err := n.pool.QueryRow(ctx, metadataLayoutSQL, cfg.SchemaName()).Scan(&n.layout); err != nil {
+			return fmt.Errorf("node %s: failed to read the layout of the metadata of blockmap: %w", n.name, err)
 		}
 	}
 	err = n.pool.QueryRow(ctx, `

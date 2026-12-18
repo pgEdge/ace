@@ -12,6 +12,8 @@
 package blockmap
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -21,8 +23,8 @@ import (
 
 // The functions of this file build the SQL text of blockmap. Every name in
 // the text is quoted with pgx.Identifier, and every value is a bound
-// parameter. The only literal is the comment of the schema, a constant
-// without quote characters.
+// parameter. The only literals are the comments of the schema and of the
+// tables of blockmap, constants without quote characters.
 
 // schemaIdent returns the quoted schema of blockmap.
 func schemaIdent() string {
@@ -42,20 +44,47 @@ func initSchemaSQL() []string {
 			publication_name text PRIMARY KEY,
 			slot_name text NOT NULL
 		)`,
-		`CREATE TABLE ` + sch + `.` + metadataTable + ` (
-			schema_name text NOT NULL,
-			table_name text NOT NULL,
-			generation timestamptz NOT NULL,
-			key text[] NOT NULL,
-			num_blocks bigint NOT NULL,
-			block_table text NOT NULL,
-			hash_version int NOT NULL,
-			hash_basis text NOT NULL,
-			shape jsonb NOT NULL,
-			PRIMARY KEY (schema_name, table_name)
-		)`,
+		fmt.Sprintf(metadataDDL, sch),
+		"COMMENT ON TABLE " + metadataTableName() + " IS '" + metadataLayout + "'",
 	}
 }
+
+// metadataDDL is the definition of the metadata table of the block lists.
+// %s is the quoted schema of blockmap. generation is the generation of the
+// block list, and prev_generation the generation that a split of blocks
+// started from, or NULL after a build. block_size is the target number of
+// rows of a block; 0 means that the size of a block does not matter.
+const metadataDDL = `CREATE TABLE %s.` + metadataTable + ` (
+	schema_name text NOT NULL,
+	table_name text NOT NULL,
+	generation timestamptz NOT NULL,
+	prev_generation timestamptz,
+	key text[] NOT NULL,
+	block_size bigint NOT NULL CHECK (block_size >= 0),
+	block_table text NOT NULL,
+	hash_version int NOT NULL,
+	hash_basis text NOT NULL,
+	shape jsonb NOT NULL,
+	PRIMARY KEY (schema_name, table_name)
+)`
+
+// metadataLayout is the comment of the metadata table. It names the layout
+// of the table by a hash of its definition, taken before the schema name is
+// inserted, so any change of the definition gives a new layout, and the
+// schema name does not change it.
+var metadataLayout = layoutMark("metadata", metadataDDL)
+
+// layoutMark returns the comment of a table of blockmap of the kind kind
+// with the definition ddl: a short hash of the definition.
+func layoutMark(kind, ddl string) string {
+	sum := sha256.Sum256([]byte(ddl))
+	return "ace blockmap " + kind + ", layout " + hex.EncodeToString(sum[:4])
+}
+
+// metadataLayoutSQL is the query of the comment of the metadata table in
+// the schema $1.
+const metadataLayoutSQL = `SELECT pg_catalog.obj_description(
+	pg_catalog.to_regclass(pg_catalog.format('%I.%I', $1::text, '` + metadataTable + `')), 'pg_class')`
 
 // revokeRoleSQL returns the statement that takes all privileges on the
 // schema sch from role.
@@ -124,19 +153,19 @@ func deleteMetadataSQL() string {
 }
 
 // upsertMetadataSQL returns the statement that stores the metadata row of a
-// built table: $1 schema, $2 table, $3 generation, $4 key, $5 number of
-// blocks, $6 block table, $7 hash version, $8 hash basis, $9 shape of the
-// table on the node.
+// built table: $1 schema, $2 table, $3 generation, $4 key, $5 target block
+// size, $6 block table, $7 hash version, $8 hash basis, $9 shape of the
+// table on the node. A build starts no split, so prev_generation is NULL.
 func upsertMetadataSQL() string {
 	return `INSERT INTO ` + metadataTableName() + `
-		(schema_name, table_name, generation, key, num_blocks,
+		(schema_name, table_name, generation, prev_generation, key, block_size,
 			block_table, hash_version, hash_basis, shape)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (schema_name, table_name) DO UPDATE SET
-			generation = EXCLUDED.generation, key = EXCLUDED.key,
-			block_table = EXCLUDED.block_table, hash_version = EXCLUDED.hash_version,
-			hash_basis = EXCLUDED.hash_basis, shape = EXCLUDED.shape,
-			num_blocks = EXCLUDED.num_blocks`
+			generation = EXCLUDED.generation, prev_generation = NULL, key = EXCLUDED.key,
+			block_size = EXCLUDED.block_size, block_table = EXCLUDED.block_table,
+			hash_version = EXCLUDED.hash_version, hash_basis = EXCLUDED.hash_basis,
+			shape = EXCLUDED.shape`
 }
 
 // A block is known by its start: the start bounds of a block list are
@@ -277,10 +306,10 @@ func storeHashSQL(info *tableInfo, start []string) (string, []any) {
 }
 
 // dirtyShareSQL returns the query of the number of dirty blocks and of all
-// blocks of the table $1.$2.
+// blocks of the table.
 func dirtyShareSQL(info *tableInfo) string {
-	return `SELECT (SELECT count(*) FROM ` + blockTableName(info.schema, info.table) + ` WHERE dirty),
-			(SELECT num_blocks FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2)`
+	bt := blockTableName(info.schema, info.table)
+	return `SELECT (SELECT count(*) FROM ` + bt + ` WHERE dirty), (SELECT count(*) FROM ` + bt + `)`
 }
 
 // tableOIDSQL is the query of the oid of the table $1.$2.
@@ -339,20 +368,23 @@ func blockListSQL(info *tableInfo) string {
 		blockTableName(info.schema, info.table) + ` b ORDER BY ` + keyOrderSQL(n, "b")
 }
 
-// blockTableLayout is the comment of a block table. It names the layout of
-// the table. A block table with another comment has another layout, and
-// blockmap does not use it. A change of the columns, the constraints or the
-// indexes of the block table must change this value, so that a block table
-// of the old layout is refused and not read in a wrong way.
-const blockTableLayout = "ace blockmap block table, layout 2"
-
 // createObjectsSQL returns the statements that create the block table of
-// schema.table again. The block table has one row per block: the start of
-// its key range in typed columns with the collation of the key, its hash,
-// and whether it changed after the hash. The start of a block is NULL in
-// all its columns or in none.
+// schema.table again, with its comment. The block table has one row per
+// block: the start of its key range in typed columns with the collation of
+// the key, its hash, and whether it changed after the hash. The start of a
+// block is NULL in all its columns or in none.
 func createObjectsSQL(schema, table string, cols []keyColumn) []string {
 	bt := blockTableName(schema, table)
+	return []string{
+		"DROP TABLE IF EXISTS " + bt,
+		blockTableSQL(bt, cols),
+		"COMMENT ON TABLE " + bt + " IS '" + blockTableLayout + "'",
+	}
+}
+
+// blockTableSQL returns the statement that creates the block table bt for
+// the key columns cols.
+func blockTableSQL(bt string, cols []keyColumn) string {
 	var defs, same []string
 	for i, c := range cols {
 		defs = append(defs, strings.TrimSpace(fmt.Sprintf("s_%d %s %s", i+1, c.typ, c.collate)))
@@ -363,25 +395,26 @@ func createObjectsSQL(schema, table string, cols []keyColumn) []string {
 	if len(same) > 0 {
 		defs = append(defs, "CHECK ("+strings.Join(same, " AND ")+")")
 	}
-	return []string{
-		"DROP TABLE IF EXISTS " + bt,
-		`CREATE TABLE ` + bt + ` (
+	return `CREATE TABLE ` + bt + ` (
 			` + strings.Join(defs, ",\n\t\t\t") + `,
 			hash bytea,
 			dirty boolean NOT NULL DEFAULT false
-		) WITH (fillfactor = 80)`,
-		"COMMENT ON TABLE " + bt + " IS '" + blockTableLayout + "'",
-	}
+		) WITH (fillfactor = 80)`
 }
 
 // indexSQL returns the statements that create the indexes of the block
-// table: a unique one on the start of the blocks, in key order, which finds
-// the block of a key; a unique one that lets only one block have the open
-// start; and one on the dirty blocks in key order. The open start sorts
-// first in the indexes, as in every read of a block list: a read in another
-// NULL order cannot use them.
+// table of schema.table.
 func indexSQL(schema, table string, nkey int) []string {
-	bt := blockTableName(schema, table)
+	return blockIndexSQL(blockTableName(schema, table), nkey)
+}
+
+// blockIndexSQL returns the statements that create the indexes of the
+// block table bt with nkey key columns: a unique one on the start of the
+// blocks, in key order, which finds the block of a key; a unique one that
+// lets only one block have the open start; and one on the dirty blocks in
+// key order. The open start sorts first in the indexes, as in every read
+// of a block list: a read in another NULL order cannot use them.
+func blockIndexSQL(bt string, nkey int) []string {
 	order := keyOrderSQL(nkey, "")
 	return []string{
 		"CREATE UNIQUE INDEX ON " + bt + " (" + order + ")",
@@ -389,6 +422,18 @@ func indexSQL(schema, table string, nkey int) []string {
 		"CREATE INDEX ON " + bt + " (" + order + ") WHERE dirty",
 	}
 }
+
+// blockTableLayout is the comment of a block table. It names the layout of
+// the table by a hash of its definition for an example key of two
+// columns, so any change of the statements that create a block table gives
+// a new layout, and the key of a real table does not change it. A block
+// table with another comment has another layout, and blockmap does not use
+// it.
+var blockTableLayout = func() string {
+	cols := []keyColumn{{typ: "integer"}, {typ: "text", collate: `COLLATE "pg_catalog"."C"`}}
+	ddl := append([]string{blockTableSQL(`"s"."t"`, cols)}, blockIndexSQL(`"s"."t"`, len(cols))...)
+	return layoutMark("block table", strings.Join(ddl, ";\n"))
+}()
 
 // markSQL returns the statement that marks dirty the blocks of the keys of
 // schema.table. $1... are arrays with the text of each key column, cast
