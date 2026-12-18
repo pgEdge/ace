@@ -1520,7 +1520,7 @@ var SQLTemplates = Templates{
         WHERE {{.WhereClause}}
     `)),
 	MtreeLeafHashSQL: template.Must(template.New("mtreeLeafHashSQL").Parse(`
-        SELECT {{.BlockHashExpr}}
+        SELECT {{.BlockHashExpr}}{{if .WithCount}}, count(*){{end}}
         FROM {{.SchemaIdent}}.{{.TableIdent}} AS {{.TableAlias}}
         WHERE {{.WhereClause}}
     `)),
