@@ -414,7 +414,7 @@ func (t *Task) readNodeBlocks(n *node, info *tableInfo, q string) (nodeBlocks, e
 // of the table are dirty on node n.
 func (t *Task) checkDirtyShare(n *node, info *tableInfo) error {
 	var dirty, total int64
-	if err := n.pool.QueryRow(t.Ctx, dirtyShareSQL(info), info.schema, info.table).Scan(&dirty, &total); err != nil {
+	if err := n.pool.QueryRow(t.Ctx, dirtyShareSQL(info)).Scan(&dirty, &total); err != nil {
 		return err
 	}
 	if tooDirty(int(dirty), int(total), t.MaxDirtyPct) {

@@ -396,7 +396,17 @@ func (t *Task) storeOnNodes(nodes []*nodeState, info *tableInfo, blocks []slicer
 			return err
 		}
 	}
-	generation := newGeneration()
+	var last time.Time
+	for _, n := range nodes {
+		l, err := readGeneration(t.Ctx, n.pool, n.name, info.schema, info.table)
+		if err != nil {
+			return err
+		}
+		if l.found && l.gen.After(last) {
+			last = l.gen
+		}
+	}
+	generation := newGeneration(last)
 	var done []string
 	for _, n := range nodes {
 		if err := t.storeOnNode(n, info, blocks, hashes[n.name], snaps[n.name], generation); err != nil {
@@ -659,7 +669,7 @@ func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []sl
 		}
 	}
 	_, err = tx.Exec(t.Ctx, upsertMetadataSQL(), // nosemgrep
-		info.schema, info.table, generation, info.key, len(blocks),
+		info.schema, info.table, generation, info.key, t.BlockSize,
 		blockTableBase(info.schema, info.table), queries.CurrentHashVersion, info.basis, shape)
 	return err
 }
