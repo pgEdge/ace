@@ -305,6 +305,16 @@ func storeHashSQL(info *tableInfo, start []string) (string, []any) {
 	return `UPDATE ` + blockTableName(info.schema, info.table) + ` b SET hash = $1, dirty = false WHERE ` + cond, args
 }
 
+// markDifferingSQL returns the statement that marks dirty the block of the
+// table that starts at start, unless the block is dirty already or another
+// session holds it, and its parameters.
+func markDifferingSQL(info *tableInfo, start []string) (string, []any) {
+	bt := blockTableName(info.schema, info.table)
+	cond, args := blockCondSQL(info, "s", start, 1)
+	return `UPDATE ` + bt + ` b SET dirty = true WHERE b.ctid = (SELECT s.ctid FROM ` + bt + ` s
+		WHERE ` + cond + ` AND NOT s.dirty FOR UPDATE SKIP LOCKED)`, args
+}
+
 // dirtyShareSQL returns the query of the number of dirty blocks and of all
 // blocks of the table.
 func dirtyShareSQL(info *tableInfo) string {

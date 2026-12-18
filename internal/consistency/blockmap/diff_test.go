@@ -32,30 +32,6 @@ func TestBlocksThatDiffer(t *testing.T) {
 	}
 }
 
-// TestCheckGeneration checks that a block list of another generation is
-// refused with an error that does not wrap ErrStructure, and that a list
-// with no blocks passes, so that the structural check refuses it.
-func TestCheckGeneration(t *testing.T) {
-	gen := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
-	one := []blockStart{start(nil)}
-	same := nodeBlocks{node: "n1", gen: gen, starts: one}
-	other := nodeBlocks{node: "n2", gen: gen.Add(time.Microsecond), starts: one}
-	empty := nodeBlocks{node: "n2"}
-	if err := checkGeneration("public.t", []nodeBlocks{same, same}, gen); err != nil {
-		t.Fatalf("lists of one generation: %v", err)
-	}
-	err := checkGeneration("public.t", []nodeBlocks{same, other}, gen)
-	if err == nil || errors.Is(err, ErrStructure) || !strings.Contains(err.Error(), "node n2") {
-		t.Fatalf("a list of another generation gave %v", err)
-	}
-	if err := checkGeneration("public.t", []nodeBlocks{same, empty}, gen); err != nil {
-		t.Fatalf("a list with no blocks: %v", err)
-	}
-	if err := checkStructure("public.t", []nodeBlocks{same, empty}); !errors.Is(err, ErrStructure) {
-		t.Fatalf("the structural check of a list with no blocks gave %v", err)
-	}
-}
-
 // TestRangeFilter checks that the end of a block is the start of the next
 // block, that the first block has no lower bound and the last block no
 // upper bound, and that one block that covers the whole key space keeps
@@ -153,5 +129,48 @@ func TestNewGeneration(t *testing.T) {
 	last = time.Now().Add(-time.Hour)
 	if g := newGeneration(last); !g.After(last.Add(time.Minute)) {
 		t.Fatalf("newGeneration after %v gave %v", last, g)
+	}
+}
+
+// TestSameListGeneration checks that block lists count as read from one
+// version only when all lists with blocks have one generation, and that the
+// structural check refuses a list with no blocks.
+func TestSameListGeneration(t *testing.T) {
+	g1 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	g2 := g1.Add(time.Microsecond)
+	list := func(gen time.Time, blocks int) nodeBlocks {
+		return nodeBlocks{gen: gen, starts: make([]blockStart, blocks)}
+	}
+	cases := []struct {
+		name  string
+		lists []nodeBlocks
+		want  bool
+	}{
+		{"same", []nodeBlocks{list(g1, 2), list(g1.In(time.FixedZone("CET", 3600)), 2)}, true},
+		{"different", []nodeBlocks{list(g1, 2), list(g2, 2)}, false},
+		{"empty list", []nodeBlocks{list(g1, 2), list(time.Time{}, 0)}, true},
+	}
+	for _, c := range cases {
+		if got := sameListGeneration(c.lists); got != c.want {
+			t.Errorf("%s: sameListGeneration gave %v", c.name, got)
+		}
+	}
+	one := nodeBlocks{node: "n1", gen: g1, starts: []blockStart{start(nil)}}
+	if err := checkStructure("public.t", []nodeBlocks{one, {node: "n2"}}); !errors.Is(err, ErrStructure) {
+		t.Fatalf("the structural check of a list with no blocks gave %v", err)
+	}
+}
+
+// TestHashesDiffer checks that only a block whose hash is not the same on
+// all nodes counts as having different hashes; a dirty flag does not.
+func TestHashesDiffer(t *testing.T) {
+	lists := []nodeBlocks{
+		{node: "n1", hashes: [][]byte{{1}, {2}, {3}}, dirty: []bool{false, true, false}},
+		{node: "n2", hashes: [][]byte{{1}, {2}, {4}}, dirty: []bool{false, false, false}},
+	}
+	for i, want := range []bool{false, false, true} {
+		if got := hashesDiffer(lists, i); got != want {
+			t.Errorf("block %d: hashesDiffer gave %v", i, got)
+		}
 	}
 }
