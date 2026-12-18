@@ -67,7 +67,7 @@ A command changes its claim on a node by opening a new session with the new clai
 
 ## Dirty blocks
 
-listen, update and table-diff hash a dirty block again in a transaction of its own that locks the row of the block. A mark of the block waits for this transaction, and a block that another session hashes at the same time is skipped. listen hashes up to `--rehash-batch` dirty blocks on a node each `--rehash-interval`, in key order and table by table, and goes on from the same place the next time. table-diff hashes the dirty blocks of its table before the comparison; a block that another session holds is skipped, and if it is still dirty when table-diff reads the hashes, its rows are compared. The run timeout of table-diff applies to the comparison of the rows, not to this work.
+listen, update and table-diff hash a dirty block again in a transaction of its own that locks the row of the block. A mark of the block waits for this transaction, and a block that another session hashes at the same time is skipped. listen hashes up to `--rehash-batch` dirty blocks on a node each `--rehash-interval`, in key order and table by table, and goes on from the same place the next time. If listen cannot hash the blocks of a table, it writes the error to the log and goes on with the next table: the blocks stay dirty, and table-diff compares their rows. table-diff hashes the dirty blocks of its table before the comparison; a block that another session holds is skipped, and if it is still dirty when table-diff reads the hashes, its rows are compared. The run timeout of table-diff applies to the comparison of the rows, not to this work.
 
 ## Options
 

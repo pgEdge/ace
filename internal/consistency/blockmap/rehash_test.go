@@ -1,0 +1,70 @@
+// ///////////////////////////////////////////////////////////////////////////
+//
+// # ACE - Active Consistency Engine
+//
+// Copyright (C) 2023 - 2026, pgEdge (https://www.pgedge.com/)
+//
+// This software is released under the PostgreSQL License:
+// https://opensource.org/license/postgresql
+//
+// ///////////////////////////////////////////////////////////////////////////
+
+package blockmap
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+// TestStepLimitAfterError checks that the blocks that a step looked at
+// before an error of a table count against the limit of the step. With a
+// limit of three, the first table looks at two blocks and fails on the
+// third, so the second table may look at no block in the same step.
+func TestStepLimitAfterError(t *testing.T) {
+	n := &node{
+		nodeState: &nodeState{name: "n1"},
+		tables:    map[string]*tableInfo{"s.a": {}, "s.b": {}},
+	}
+	r := newRehasher(n, 3, 0)
+	got := map[*tableInfo]int{}
+	r.dirty = func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error) {
+		got[info] = limit
+		if info == n.tables["s.a"] {
+			return pos, 3, 0, errors.New("hash failed")
+		}
+		return pos, 0, 0, nil
+	}
+	r.step(context.Background())
+	if got[n.tables["s.a"]] != 3 {
+		t.Fatalf("limit of the first table = %d, want 3", got[n.tables["s.a"]])
+	}
+	if limit, ok := got[n.tables["s.b"]]; ok {
+		t.Fatalf("second table got a limit of %d after the first one used the limit", limit)
+	}
+	if r.tbl != 1 {
+		t.Fatalf("next table = %d, want 1", r.tbl)
+	}
+}
+
+// TestStepGoesOnAfterEarlyError checks that a table that fails before it
+// looks at a block leaves the whole limit to the next table.
+func TestStepGoesOnAfterEarlyError(t *testing.T) {
+	n := &node{
+		nodeState: &nodeState{name: "n1"},
+		tables:    map[string]*tableInfo{"s.a": {}, "s.b": {}},
+	}
+	r := newRehasher(n, 3, 0)
+	got := map[*tableInfo]int{}
+	r.dirty = func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error) {
+		got[info] = limit
+		if info == n.tables["s.a"] {
+			return pos, 0, 0, errors.New("read failed")
+		}
+		return pos, 0, 0, nil
+	}
+	r.step(context.Background())
+	if got[n.tables["s.b"]] != 3 {
+		t.Fatalf("limit of the second table = %d, want 3", got[n.tables["s.b"]])
+	}
+}

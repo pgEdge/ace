@@ -171,17 +171,18 @@ func dirtyBlocks(ctx context.Context, db queries.DBQuerier, info *tableInfo, pos
 // most limit of them, or all of them for a limit of zero or less. It
 // returns the place after the last block that it looked at, the number of
 // blocks that it looked at, and the number of them that another session
-// held.
+// held. On an error of a block, the number of blocks that it looked at
+// counts the failed block too.
 func rehashDirty(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node string, pos blockPos, limit int) (blockPos, int, int, error) {
 	starts, err := dirtyBlocks(ctx, pool, info, pos, limit)
 	if err != nil {
 		return pos, 0, 0, fmt.Errorf("failed to read the dirty blocks of %s.%s: %w", info.schema, info.table, err)
 	}
 	skipped := 0
-	for _, start := range starts {
+	for i, start := range starts {
 		hashed, err := rehashBlock(ctx, pool, info, node, start)
 		if err != nil {
-			return pos, 0, 0, err
+			return pos, i + 1, skipped, err
 		}
 		if !hashed {
 			skipped++
@@ -201,14 +202,25 @@ type rehasher struct {
 	pos    blockPos
 	limit  int
 	period time.Duration
+	// dirty hashes again at most limit dirty blocks of a table after pos.
+	// It returns the place after the last block that it looked at, the
+	// number of blocks that it looked at, also on an error, and the number
+	// of them that it did not hash.
+	dirty func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error)
 }
 
 // newRehasher returns the rehasher of node n.
 func newRehasher(n *node, limit int, period time.Duration) *rehasher {
-	return &rehasher{n: n, names: n.tableNames(), limit: limit, period: period}
+	r := &rehasher{n: n, names: n.tableNames(), limit: limit, period: period}
+	r.dirty = func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error) {
+		return rehashDirty(ctx, n.pool, info, n.name, pos, limit)
+	}
+	return r
 }
 
-// run makes a step every period until ctx ends or a step fails.
+// run makes a step every period until ctx ends. An error of a step does
+// not end it: a hash that was not made again costs only a block that stays
+// dirty, and the comparison takes the rows of such a block.
 func (r *rehasher) run(ctx context.Context) error {
 	if len(r.names) == 0 {
 		return nil
@@ -221,22 +233,31 @@ func (r *rehasher) run(ctx context.Context) error {
 			return nil
 		case <-tick.C:
 		}
-		if err := r.step(ctx); err != nil && ctx.Err() == nil {
-			return err
-		}
+		r.step(ctx)
 	}
 }
 
 // step hashes again up to limit dirty blocks, from the place where the
 // last step stopped. It goes to the next table when a table has no more
-// dirty blocks after its place, and looks at each table at most once.
-func (r *rehasher) step(ctx context.Context) error {
+// dirty blocks after its place, and looks at each table at most once. When
+// it cannot hash the blocks of a table, it writes the error to the log and
+// goes to the next table, so that one table does not stop the work on the
+// others. The blocks that it looked at before the error count against the
+// limit.
+func (r *rehasher) step(ctx context.Context) {
 	left := r.limit
 	for seen := 0; seen < len(r.names) && left > 0; seen++ {
 		q := r.names[r.tbl]
-		pos, looked, skipped, err := rehashDirty(ctx, r.n.pool, r.n.tables[q], r.n.name, r.pos, left)
+		pos, looked, skipped, err := r.dirty(ctx, r.n.tables[q], r.pos, left)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return
+			}
+			logger.Warn("node %s: %v; going on with the next table", r.n.name, err)
+			left -= looked
+			r.tbl = (r.tbl + 1) % len(r.names)
+			r.pos = blockPos{}
+			continue
 		}
 		if looked > 0 {
 			logger.Debug("Hashed %d dirty blocks of %s on node %s again; %d were busy", looked-skipped, q, r.n.name, skipped)
@@ -248,7 +269,6 @@ func (r *rehasher) step(ctx context.Context) error {
 			r.pos = blockPos{}
 		}
 	}
-	return nil
 }
 
 // boundOf returns the key of a block bound, or nil for an open bound.
