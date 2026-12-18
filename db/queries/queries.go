@@ -472,8 +472,9 @@ func RowHashExpr(tableAlias string, cols []string, form HashForm) (string, error
 //
 // mode selects the result type. "TD_BLOCK_HASH" gives the hash as hex text
 // and the number of rows in the block for table-diff; "MTREE_LEAF_HASH"
-// gives the 32 raw bytes stored in an mtree leaf. Both modes give the same
-// hash for the same rows.
+// gives the 32 raw bytes stored in an mtree leaf; "LEAF_HASH_COUNT" gives
+// the same bytes and the number of rows in the block. All modes give the
+// same hash for the same rows.
 //
 // where is the condition of the block on the key range and the filter; the
 // caller must make sure that it is safe.
@@ -492,7 +493,7 @@ func BlockHashSQL(schema, table, mode, where string, allCols []string, form Hash
 	switch mode {
 	case "TD_BLOCK_HASH":
 		tmpl = SQLTemplates.TDBlockHashSQL
-	case "MTREE_LEAF_HASH":
+	case "MTREE_LEAF_HASH", "LEAF_HASH_COUNT":
 		tmpl = SQLTemplates.MtreeLeafHashSQL
 	default:
 		return "", fmt.Errorf("invalid mode: %s", mode)
@@ -509,6 +510,7 @@ func BlockHashSQL(schema, table, mode, where string, allCols []string, form Hash
 		"TableAlias":    "_tbl_",
 		"WhereClause":   where,
 		"BlockHashExpr": blockHashExpr(rowHash),
+		"WithCount":     mode == "LEAF_HASH_COUNT",
 	}
 	return RenderSQL(tmpl, data)
 }

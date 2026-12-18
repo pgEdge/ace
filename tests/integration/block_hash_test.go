@@ -43,6 +43,10 @@ func blockHashes(t *testing.T, ctx context.Context, conn *pgxpool.Conn, name, co
 	form := hashFormOf(t, ctx, conn)
 	leaf, err := queries.ComputeLeafHashes(ctx, conn, "pg_temp", name, []string{"id"}, map[string]string{"id": "integer"}, nil, nil, allCols, form)
 	require.NoError(t, err)
+	counted, count, err := queries.ComputeLeafHashAndCount(ctx, conn, "pg_temp", name, []string{"id"}, map[string]string{"id": "integer"}, nil, nil, allCols, form)
+	require.NoError(t, err)
+	require.Equal(t, leaf, counted, "the count must not change the hash")
+	requireRowCount(t, ctx, conn, name, count)
 
 	tdSQL, err := queries.BlockHashSQL("pg_temp", name, "TD_BLOCK_HASH", "TRUE", allCols, form)
 	require.NoError(t, err)
