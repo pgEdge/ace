@@ -307,13 +307,33 @@ func TestBlockHashSQLLeafMode(t *testing.T) {
 	}
 }
 
+// TestBlockHashSQLCountMode checks that the leaf mode with a count gives the
+// same hash expression as the leaf mode and adds only the number of rows.
+func TestBlockHashSQLCountMode(t *testing.T) {
+	cols := []string{"event_id", "name"}
+	leaf, err := blockHashSQL("public", "events", []string{"event_id"}, "MTREE_LEAF_HASH", true, true, "", cols)
+	if err != nil {
+		t.Fatalf("BlockHashSQL() error = %v", err)
+	}
+	counted, err := blockHashSQL("public", "events", []string{"event_id"}, "LEAF_HASH_COUNT", true, true, "", cols)
+	if err != nil {
+		t.Fatalf("BlockHashSQL() error = %v", err)
+	}
+	if strings.Contains(leaf, "END, count(*)") {
+		t.Errorf("the leaf mode must not count the rows: %q", leaf)
+	}
+	if want := strings.Replace(leaf, " END\n", " END, count(*)\n", 1); counted != want {
+		t.Errorf("the count mode must add only the count:\n got %q\nwant %q", counted, want)
+	}
+}
+
 // TestBlockHashSQLHasNoWholeBlockString: the block hash must not build one
 // value out of all rows of the block, because one value is limited to 1 GB.
 // The aggregate state is one count and one sum, and it needs no row order.
 // The sum is not cast back to bigint, so it does not overflow.
 func TestBlockHashSQLHasNoWholeBlockString(t *testing.T) {
 	cols := []string{"id", "name", "amount"}
-	for _, mode := range []string{"TD_BLOCK_HASH", "MTREE_LEAF_HASH"} {
+	for _, mode := range []string{"TD_BLOCK_HASH", "MTREE_LEAF_HASH", "LEAF_HASH_COUNT"} {
 		for _, bounds := range []struct{ lower, upper bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 			for _, pk := range [][]string{{"id"}, {"id", "name"}} {
 				name := fmt.Sprintf("%s/lower=%v/upper=%v/pk=%d", mode, bounds.lower, bounds.upper, len(pk))

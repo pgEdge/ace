@@ -451,20 +451,43 @@ func GetBulkSplitPoints(ctx context.Context, db DBQuerier, schema, table string,
 // leaf stores it, computed in the hash form of the node. nil is an open
 // side.
 func ComputeLeafHashes(ctx context.Context, db DBQuerier, schema, table string, key []string, castTypes map[string]string, start, end []string, allCols []string, form HashForm) ([]byte, error) {
+	h, _, err := leafHash(ctx, db, schema, table, key, castTypes, start, end, allCols, form, false)
+	return h, err
+}
+
+// ComputeLeafHashAndCount returns the hash of the rows in [start, end) as
+// an mtree leaf stores it, and the number of these rows. The same query
+// gives both, so the count costs no second read of the rows.
+func ComputeLeafHashAndCount(ctx context.Context, db DBQuerier, schema, table string, key []string, castTypes map[string]string, start, end []string, allCols []string, form HashForm) ([]byte, int64, error) {
+	return leafHash(ctx, db, schema, table, key, castTypes, start, end, allCols, form, true)
+}
+
+// leafHash returns the hash of the rows in [start, end) and, if count is
+// true, the number of these rows.
+func leafHash(ctx context.Context, db DBQuerier, schema, table string, key []string, castTypes map[string]string, start, end []string, allCols []string, form HashForm, count bool) ([]byte, int64, error) {
 	where, args, err := BlockWhere(key, castTypes, KeyRange{Lower: start, Upper: end}, "")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	sql, err := BlockHashSQL(schema, table, "MTREE_LEAF_HASH", where, allCols, form)
+	mode := "MTREE_LEAF_HASH"
+	if count {
+		mode = "LEAF_HASH_COUNT"
+	}
+	sql, err := BlockHashSQL(schema, table, mode, where, allCols, form)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var leafHash []byte
-	if err := db.QueryRow(ctx, sql, args...).Scan(&leafHash); err != nil { // nosemgrep
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("query to compute leaf hashes for '%s.%s' returned no row", schema, table)
-		}
-		return nil, fmt.Errorf("query to compute leaf hashes for '%s.%s' failed: %w", schema, table, err)
+	var rows int64
+	dest := []any{&leafHash}
+	if count {
+		dest = append(dest, &rows)
 	}
-	return leafHash, nil
+	if err := db.QueryRow(ctx, sql, args...).Scan(dest...); err != nil { // nosemgrep
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, fmt.Errorf("query to compute leaf hashes for '%s.%s' returned no row", schema, table)
+		}
+		return nil, 0, fmt.Errorf("query to compute leaf hashes for '%s.%s' failed: %w", schema, table, err)
+	}
+	return leafHash, rows, nil
 }
