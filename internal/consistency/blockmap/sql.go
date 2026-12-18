@@ -294,9 +294,10 @@ func blockEndSQL(info *tableInfo, start []string) (string, []any) {
 	return blockAndNextSQL(info, start, "")
 }
 
-// blockAndNextSQL returns the query of the start of the next block of the
-// block of the table that starts at start, with tail after its condition,
-// and its parameters.
+// blockAndNextSQL returns the query of the start of the block after the
+// block of the table that starts at start, as text, all NULL for the last
+// block, and its parameters. tail is added after the condition of the
+// query.
 func blockAndNextSQL(info *tableInfo, start []string, tail string) (string, []any) {
 	n := len(info.key)
 	bt := blockTableName(info.schema, info.table)

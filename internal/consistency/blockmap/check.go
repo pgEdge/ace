@@ -207,10 +207,10 @@ func (t *Task) Check() error {
 
 // checkTable checks that every node has a block list of table q from one
 // build that this release can use, and runs the structural check of the
-// block lists. A build can store a new block list while the lists are
-// read; it gives the list a new generation. So it reads the generations
-// again after the lists and returns an error if one of them changed: the
-// lists that it read can come from different builds.
+// block lists. A build or a split of blocks can change a block list while
+// the lists are read; each gives the list a new generation. So it reads the
+// generations again after the lists and returns an error if they changed:
+// the lists that it read can come from different versions.
 func (t *Task) checkTable(nodes []*node, q string) error {
 	schema, table, err := splitTableName(q)
 	if err != nil {
@@ -237,12 +237,12 @@ func (t *Task) checkTable(nodes []*node, q string) error {
 	return checkStructure(q, blocks)
 }
 
-// generationKept returns nil if the block lists of table q have after the
-// read the generation that they had before it. If the block lists have
-// different generations after the read, it returns the error of such
-// lists, which names the nodes behind a split that did not finish. If they
-// have one new generation, it returns ErrListsChanged. The lists before
-// must have one generation.
+// generationKept returns nil if the block lists of table q still have,
+// after the read, the generation that they had before it. The lists before
+// must have one generation. If the lists after have different generations,
+// it returns ErrNotOnAllNodes, whose text names the nodes behind a split
+// that did not finish. If they have one new generation, it returns
+// ErrListsChanged.
 func generationKept(before, after []nodeList, q string) error {
 	if err := oneGeneration(after, q); err != nil {
 		return err

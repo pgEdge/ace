@@ -72,9 +72,10 @@ func describeBlock(start []string) string {
 //
 // A split of the block can commit after the snapshot of the query and
 // before its lock. Then the hash covers the old, wider range of the block.
-// Such a hash can only differ from the hashes of the other nodes, so it
-// cannot hide a difference, and the comparison that finds the difference
-// makes the block dirty again.
+// Such a hash cannot hide a difference: it covers all rows of the block,
+// and if the extra range has rows, it differs from the hashes of the other
+// nodes. The comparison that finds the difference makes the block dirty
+// again.
 //
 // It also returns the number of rows of the block when the block list has a
 // target block size, and 0 otherwise.

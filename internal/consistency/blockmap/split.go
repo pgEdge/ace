@@ -161,6 +161,8 @@ func splitLimit(total int64) int {
 // the log, and the candidate is dropped: if the block is still too large,
 // a later hash finds it again. After an error other than a busy lock, it
 // aligns the nodes, as a split can stop after it changed some of them.
+// Block lists of different generations are not written to the log here:
+// the alignment that follows reports them when it cannot fix them.
 func (t *Task) drainSplits(ctx context.Context, nodes []*node, queue *splitQueue) {
 	for c, ok := queue.next(); ok && ctx.Err() == nil; c, ok = queue.next() {
 		err := t.splitBlock(ctx, nodes, c)
@@ -205,6 +207,8 @@ func (t *Task) splitBlock(ctx context.Context, nodes []*node, c splitCandidate) 
 			sig = n
 		}
 	}
+	// A candidate comes from a node of the same command, so its node is
+	// always in nodes; without it there is nothing to cut.
 	if sig == nil {
 		return nil
 	}
@@ -255,9 +259,10 @@ func cutGrownBlock(ctx context.Context, n *node, info *tableInfo, start []string
 	if err != nil {
 		return nil, fmt.Errorf("node %s: failed to get a connection for the cut: %w", n.name, err)
 	}
-	// The cut of a block with the open start begins with an empty block
-	// below the first key. More blocks than enough show that the block has
-	// at least 3 parts.
+	// The cut stops as soon as it has enough blocks to give limit new
+	// starts and to show at least 3 parts. One block more is taken, as the
+	// cut of a block with the open start begins with an empty block below
+	// the first key.
 	enough := max(limit+1, 3) + 1
 	cutCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -281,6 +286,8 @@ func cutGrownBlock(ctx context.Context, n *node, info *tableInfo, start []string
 	_, cutErr := slicer.Cut(cutCtx, slicer.Queriers(conns), cfg, plan, out, func(i int, _ error) { conns[i].Release() })
 	close(out)
 	<-collected
+	// A cut stopped on purpose ends with the error of its cancelled
+	// context, which is not a failure.
 	if cutErr != nil && !stopped {
 		return nil, fmt.Errorf("node %s: failed to cut %s of %s.%s: %w", n.name, describeBlock(start), info.schema, info.table, cutErr)
 	}
@@ -293,9 +300,9 @@ func cutGrownBlock(ctx context.Context, n *node, info *tableInfo, start []string
 // for the block with the open start, whose cut begins with an empty block;
 // the old block keeps that empty range together with the first part, so
 // every new start divides the rows of the block. Only the last block of the
-// cut ends at end; if blocks do not have it, the cut stopped early, after
-// it found more than 3 parts. It returns none for a cut of fewer than 3
-// parts, and at most limit starts.
+// cut ends at end; if blocks do not have it, the cut stopped early, and
+// the rows after the last block make one more part. It returns none for a
+// cut of fewer than 3 parts, and at most limit starts.
 func newStarts(blocks []slicer.Block, open bool, end []string, limit int) [][]string {
 	if open && len(blocks) > 0 && blocks[0].Rows == 0 {
 		blocks = blocks[1:]
@@ -440,6 +447,7 @@ func splitOnNode(ctx context.Context, tx pgx.Tx, n *node, c splitCandidate, star
 // the lock timeout of the split, so that the split tries again.
 func splitStepError(n *node, what string, err error) error {
 	var pgErr *pgconn.PgError
+	// 55P03 is lock_not_available, the error of lock_timeout.
 	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 		return fmt.Errorf("node %s: failed to %s: %w", n.name, what, errLockBusy)
 	}
@@ -508,9 +516,9 @@ func (t *Task) alignNodes(ctx context.Context, nodes []*node) {
 	}
 }
 
-// alignTable aligns the block lists of table q on nodes: it changes the nodes behind
-// to the block list of a node with the latest generation when that list
-// comes from a split of theirs.
+// alignTable aligns the block lists of table q on nodes: it changes the
+// nodes behind to the block list of a node with the latest generation when
+// that list comes from a split of theirs.
 func (t *Task) alignTable(ctx context.Context, nodes []*node, q string) error {
 	lists := make([]nodeList, len(nodes))
 	for i, n := range nodes {
@@ -566,9 +574,12 @@ func (t *Task) alignTable(ctx context.Context, nodes []*node, q string) error {
 	return nil
 }
 
-// alignNode changes the block list of table q on node n, of generation
-// from, to the starts of a block list of generation to that a split made
-// from it.
+// alignNode changes the block list of table q on node n from the
+// generation from to the generation to, whose starts are starts: it adds
+// the starts that the node misses and makes the blocks that lose rows to
+// them dirty without a hash. It changes nothing if the generation of the
+// node is no longer from, or if the node has a start that starts does not
+// have.
 func alignNode(ctx context.Context, n *node, q string, starts [][]string, from, to time.Time) error {
 	info := n.tables[q]
 	err := pgx.BeginFunc(ctx, n.pool, func(tx pgx.Tx) error {

@@ -43,21 +43,23 @@ const narrowConns = 2
 // compares them, and returns a filter for table-diff that keeps only the
 // rows of the blocks that differ. The filter is "FALSE" when all blocks are
 // equal. The filter can have no rows on a node: the rows of the blocks are
-// missing there. An error that wraps ErrNotOnAllNodes means that the table
-// does not have block lists of one build on every node, one that wraps
-// ErrStructure means that the block lists of the table fail the structural
-// check, and one that wraps utils.ErrTableBusy means that another blockmap
-// command is in the way. An error that wraps ErrNoBlockList means that no
-// node has a block list of the table. Any other error means that the block
-// lists cannot be used. A node without blockmap counts as a node without a
-// block list of the table.
+// missing there. Before it returns the filter, it marks dirty on every node
+// the blocks whose hashes differ. An error that wraps ErrNotOnAllNodes
+// means that the table does not have block lists of one generation on
+// every node, one that wraps ErrStructure means that the block lists of
+// the table fail the structural check, and one that wraps
+// utils.ErrTableBusy means that another blockmap command is in the way. An
+// error that wraps ErrNoBlockList means that no node has a block list of
+// the table. Any other error means that the block lists cannot be used. A
+// node without blockmap counts as a node without a block list of the
+// table.
 //
 // The errors that stop table-diff come first: the block lists of the table
-// are found to be of one build and to pass the structural check before the
-// share of dirty blocks is checked and before the block lists of other
-// tables are read. So a problem that makes table-diff compare the whole
-// table, such as too many dirty blocks or a block list of another table
-// that cannot be used, cannot hide them.
+// are found to be of one generation and to pass the structural check
+// before the share of dirty blocks is checked and before the block lists of
+// other tables are read. So a problem that makes table-diff compare the
+// whole table, such as too many dirty blocks or a block list of another
+// table that cannot be used, cannot hide them.
 func (t *Task) Narrow() (string, error) {
 	t.command = "table-diff"
 	t.poolSize = 1
@@ -121,8 +123,8 @@ func (t *Task) Narrow() (string, error) {
 // sameShape returns ErrStaleBlockList if table q on a node no longer has
 // the definition that its block list was built for. A change of a column
 // type rewrites the rows without a change in the slot, so the hashes do
-// not show it. The block lists that table-diff compares have the generation
-// of its claim, and their shapes were checked when they were read, so it
+// not show it. The block lists that table-diff compares have one
+// generation, and their shapes were checked when they were read, so it
 // reads again only the definition of the table and compares it with the
 // shape read then.
 func (t *Task) sameShape(nodes []*node, q string) error {
@@ -176,8 +178,8 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
 	return oneGeneration(lists, schema+"."+table)
 }
 
-// readGeneration reads the generation of the block list of table
-// schema.table on the node with the name node.
+// readGeneration reads the generation and the previous generation of the
+// block list of table schema.table on the node with the name node.
 func readGeneration(ctx context.Context, db queries.DBQuerier, node, schema, table string) (nodeList, error) {
 	l := nodeList{node: node}
 	err := db.QueryRow(ctx, generationsSQL(), schema, table).Scan(&l.gen, &l.prev)
@@ -207,9 +209,11 @@ type nodeList struct {
 // returns ErrNoBlockList. With a block list of q on some nodes only, or
 // with block lists of different generations, it returns ErrNotOnAllNodes:
 // a command did not change every node, and the blocks of the nodes can
-// differ. Block lists of one generation come from one build,
-// which stored them only after the nodes agreed on the table, so they have
-// the same bounds and the same basis encoding.
+// differ. Its text names the nodes behind when the lists are one split
+// apart. Block lists of one generation come from one build, which stored
+// them only after the nodes agreed on the table, and from the same splits,
+// each of which changes every node in one operation, so they have the same
+// bounds and the same basis encoding.
 func oneGeneration(lists []nodeList, q string) error {
 	var with, without, gens []string
 	same := true
@@ -336,10 +340,10 @@ func (t *Task) differenceFilter(nodes []*node, q string) (string, error) {
 	return rangeFilter(nodes[0].tables[q].key, nodes[0].tables[q].keyCastTypes(nodes[0].name), lists[0].starts, differ), nil
 }
 
-// markDiffering marks dirty on every node the blocks at the places differ
-// of the lists whose hashes are not the same on all nodes. A block that
-// another session holds, for example while it hashes the block, is not
-// marked: if its hash still differs, a later table-diff marks it.
+// markDiffering marks dirty on every node each block at a place in differ
+// whose hash is not the same in all lists. A block that is already dirty,
+// or that another session holds, for example while it hashes the block, is
+// not marked: if its hash still differs, a later table-diff marks it.
 func (t *Task) markDiffering(nodes []*node, q string, lists []nodeBlocks, differ []int) error {
 	for _, n := range nodes {
 		info := n.tables[q]
@@ -381,19 +385,19 @@ func (t *Task) loadTableLists(nodes []*node, q string) ([]nodeBlocks, error) {
 	return t.readStableLists(nodes, q)
 }
 
-// listReadTries is the number of times that table-diff reads the block
-// lists of its table before it gives up and compares the whole table.
+// listReadTries is the number of times that a command reads the block
+// lists of a table before it gives up because they keep changing.
 const listReadTries = 3
 
 // readStableLists reads the block lists of table q on every node. Each
 // list comes with the generation read in the same statement as its blocks,
-// so the lists come from one version of the block map when all of them have
-// one generation, and only then can the structural check judge them. If
-// the generations differ, it reads the lists again, up to listReadTries
-// times. Then it checks the generations of the nodes once more, so that
-// block lists that stay of different generations give the error of such
-// lists, and lists that only kept changing give ErrListsChanged, which is
-// not a structural error.
+// so the lists come from one version of the block lists when all of them
+// have one generation, and only then can the structural check judge them.
+// If the generations differ, it reads the lists again, up to listReadTries
+// times. Then it checks the generations of the nodes once more: block
+// lists that stay of different generations give ErrNotOnAllNodes, and
+// lists that only kept changing give ErrListsChanged, which is not a
+// structural error.
 func (t *Task) readStableLists(nodes []*node, q string) ([]nodeBlocks, error) {
 	for try := 0; try < listReadTries; try++ {
 		lists, err := t.readBlockLists(nodes, q)

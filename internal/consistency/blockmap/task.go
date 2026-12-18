@@ -46,8 +46,8 @@ var ErrNameInUse = errors.New("the name is in use, and blockmap init did not cre
 // table.
 var ErrStaleBlockList = errors.New("the block list must be built again")
 
-// ErrListsChanged means that the block lists of a node changed after a
-// stream read them.
+// ErrListsChanged means that the block lists changed while a command read
+// or used them.
 var ErrListsChanged = errors.New("the block lists changed")
 
 // ErrSlotBusy means that another process, such as blockmap listen, uses the
@@ -56,9 +56,10 @@ var ErrSlotBusy = errors.New("the replication slot of blockmap is used by anothe
 
 // ErrNotOnAllNodes means that blockmap or the block lists of a table are
 // not the same on the nodes. table-diff returns it when its table has a
-// block list on some of the selected nodes only, or block lists from
-// different builds. listen and update return it when blockmap exists on
-// some of the nodes only.
+// block list on some of the selected nodes only, or block lists of
+// different generations, from different builds or from a split that did
+// not finish on every node. listen and update return it when blockmap
+// exists on some of the nodes only.
 var ErrNotOnAllNodes = errors.New("blockmap is not the same on the nodes")
 
 // generationLayout is the form in which messages show a generation.
@@ -175,7 +176,9 @@ type Task struct {
 	// sessionTag is the tag of the sessions of the run.
 	sessionTag string
 	// everyNode is true when the task selects every active node of the
-	// cluster. Only such a task splits blocks.
+	// cluster. It is exact only for a command that reads every node of the
+	// cluster configuration, such as listen and update; for other commands
+	// it is always true. Only a task with everyNode splits blocks.
 	everyNode bool
 
 	Ctx context.Context
@@ -209,8 +212,8 @@ func (t *Task) GetClusterNodes() []map[string]any   { return t.ClusterNodes }
 func (t *Task) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
 
 // allNodes is a task that selects every active node of the cluster, even if
-// the task has a node list. A command that changes the structure reads the
-// cluster configuration through it.
+// the task has a node list. A command that changes the structure, and
+// listen and update, read the cluster configuration through it.
 type allNodes struct{ *Task }
 
 func (allNodes) GetNodes() string      { return "all" }
