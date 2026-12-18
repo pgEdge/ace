@@ -179,8 +179,7 @@ func (t *Task) Check() error {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
 		}
-		_, err = t.listGeneration(states, schema, table)
-		return err
+		return t.listGeneration(states, schema, table)
 	})
 	if err != nil {
 		return err

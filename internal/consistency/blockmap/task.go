@@ -46,8 +46,8 @@ var ErrNameInUse = errors.New("the name is in use, and blockmap init did not cre
 // table.
 var ErrStaleBlockList = errors.New("the block list must be built again")
 
-// ErrListsChanged means that the block lists of a node changed after a
-// stream read them.
+// ErrListsChanged means that the block lists changed while a command read
+// or used them.
 var ErrListsChanged = errors.New("the block lists changed")
 
 // ErrSlotBusy means that another process, such as blockmap listen, uses the
