@@ -68,7 +68,6 @@ func (t *Task) Narrow() (string, error) {
 	}
 	q := schema + "." + table
 	var limitErr error
-	var gen time.Time
 	nodes, err := t.claimedNodes(func(states []*nodeState) error {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
@@ -81,9 +80,7 @@ func (t *Task) Narrow() (string, error) {
 				return err
 			}
 		}
-		var err error
-		gen, err = t.listGeneration(states, schema, table)
-		return err
+		return t.listGeneration(states, schema, table)
 	})
 	if err != nil {
 		return "", err
@@ -91,9 +88,6 @@ func (t *Task) Narrow() (string, error) {
 	defer closePools(nodes)
 	lists, err := t.loadTableLists(nodes, q)
 	if err != nil {
-		return "", err
-	}
-	if err := checkGeneration(q, lists, gen); err != nil {
 		return "", err
 	}
 	if err := checkStructure(q, lists); err != nil {
@@ -114,7 +108,7 @@ func (t *Task) Narrow() (string, error) {
 	if err := t.freshOnNodes(nodes, q); err != nil {
 		return "", err
 	}
-	filter, err := t.differenceFilter(nodes, q, gen)
+	filter, err := t.differenceFilter(nodes, q)
 	if err != nil {
 		return "", err
 	}
@@ -166,8 +160,8 @@ func (t *Task) checkConnLimit(nodes []*nodeState) error {
 // schema.table on each node. It returns nil only if every node has a block
 // list of the table and they all have one generation; it returns
 // ErrNoBlockList if no node has one. A node without blockmap has no block
-// list. It also returns the generation of the first node.
-func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.Time, error) {
+// list.
+func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
 	lists := make([]nodeList, len(states))
 	for i, n := range states {
 		lists[i].node = n.name
@@ -176,31 +170,10 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.T
 		}
 		var err error
 		if lists[i], err = readGeneration(t.Ctx, n.pool, n.name, schema, table); err != nil {
-			return time.Time{}, err
+			return err
 		}
 	}
-	return lists[0].gen, oneGeneration(lists, schema+"."+table)
-}
-
-// checkGeneration returns an error if a block list of table q in lists does
-// not have the generation gen, the one of the block lists when table-diff
-// took its claim. A build can store new block lists while table-diff reads
-// them, so the lists can come from different builds, and these can fail
-// the structural check although no stored list is broken. Each build gives
-// a new generation, and each list has the generation read in the same
-// statement as its blocks, so lists with the generation gen come from one
-// build. The error does not wrap ErrStructure: table-diff then compares
-// the whole table and does not stop. A list with no blocks has no
-// generation and passes: a build stores a whole list in one transaction,
-// so no build gives an empty list, and the structural check refuses it.
-func checkGeneration(q string, lists []nodeBlocks, gen time.Time) error {
-	for _, l := range lists {
-		if len(l.starts) > 0 && !l.gen.Equal(gen) {
-			return fmt.Errorf("the block list of %s on node %s changed while table-diff read it: a build stored new block lists",
-				q, l.node)
-		}
-	}
-	return nil
+	return oneGeneration(lists, schema+"."+table)
 }
 
 // readGeneration reads the generation of the block list of table
@@ -329,15 +302,14 @@ func (t *Task) markIfFree(n *node) error {
 // differenceFilter reads the block lists of table q again, with the hashes
 // made fresh, and returns the filter of the blocks that differ, or "FALSE"
 // when none differs. The blocks are compared by their place in the lists,
-// so it checks again that the lists that it reads have the generation gen,
-// the one of the block lists when table-diff took its claim, and runs the
-// structural check on them.
-func (t *Task) differenceFilter(nodes []*node, q string, gen time.Time) (string, error) {
-	lists, err := t.readBlockLists(nodes, q)
+// so it reads lists of one generation and runs the structural check on
+// them again. Before it returns the filter, it marks dirty on every node
+// the blocks whose hashes differ, so the next hash of such a block is made
+// again from its rows, also when the hash read now was made with wrong
+// bounds.
+func (t *Task) differenceFilter(nodes []*node, q string) (string, error) {
+	lists, err := t.readStableLists(nodes, q)
 	if err != nil {
-		return "", err
-	}
-	if err := checkGeneration(q, lists, gen); err != nil {
 		return "", err
 	}
 	if err := checkStructure(q, lists); err != nil {
@@ -351,7 +323,41 @@ func (t *Task) differenceFilter(nodes []*node, q string, gen time.Time) (string,
 	if len(differ) > maxFilterBlocks {
 		return "", fmt.Errorf("%d blocks of %s differ, more than %d", len(differ), q, maxFilterBlocks)
 	}
+	if err := t.markDiffering(nodes, q, lists, differ); err != nil {
+		return "", err
+	}
 	return rangeFilter(nodes[0].tables[q].key, nodes[0].tables[q].keyCastTypes(nodes[0].name), lists[0].starts, differ), nil
+}
+
+// markDiffering marks dirty on every node the blocks at the places differ
+// of the lists whose hashes are not the same on all nodes. A block that
+// another session holds, for example while it hashes the block, is not
+// marked: if its hash still differs, a later table-diff marks it.
+func (t *Task) markDiffering(nodes []*node, q string, lists []nodeBlocks, differ []int) error {
+	for _, n := range nodes {
+		info := n.tables[q]
+		for _, i := range differ {
+			if !hashesDiffer(lists, i) {
+				continue
+			}
+			stmt, args := markDifferingSQL(info, boundOf(lists[0].starts[i]))
+			if _, err := n.pool.Exec(t.Ctx, stmt, args...); err != nil {
+				return fmt.Errorf("node %s: failed to mark a block of %s dirty: %w", n.name, q, err)
+			}
+		}
+	}
+	return nil
+}
+
+// hashesDiffer reports whether the hash of the block at the place i is not
+// the same in all lists.
+func hashesDiffer(lists []nodeBlocks, i int) bool {
+	for _, l := range lists {
+		if !bytes.Equal(l.hashes[i], lists[0].hashes[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadTableLists reads table q on every node and then its block list there.
@@ -365,7 +371,60 @@ func (t *Task) loadTableLists(nodes []*node, q string) ([]nodeBlocks, error) {
 		}
 		n.tables[q] = info
 	}
-	return t.readBlockLists(nodes, q)
+	return t.readStableLists(nodes, q)
+}
+
+// listReadTries is the number of times that table-diff reads the block
+// lists of its table before it gives up and compares the whole table.
+const listReadTries = 3
+
+// readStableLists reads the block lists of table q on every node. Each
+// list comes with the generation read in the same statement as its blocks,
+// so the lists come from one version of the block map when all of them have
+// one generation, and only then can the structural check judge them. If
+// the generations differ, it reads the lists again, up to listReadTries
+// times. Then it checks the generations of the nodes once more, so that
+// block lists that stay of different generations give the error of such
+// lists, and lists that only kept changing give ErrListsChanged, which is
+// not a structural error.
+func (t *Task) readStableLists(nodes []*node, q string) ([]nodeBlocks, error) {
+	for try := 0; try < listReadTries; try++ {
+		lists, err := t.readBlockLists(nodes, q)
+		if err != nil {
+			return nil, err
+		}
+		if sameListGeneration(lists) {
+			return lists, nil
+		}
+		logger.Debug("blockmap: the block lists of %s changed while they were read", q)
+	}
+	info := nodes[0].tables[q]
+	states := make([]*nodeState, len(nodes))
+	for i, n := range nodes {
+		states[i] = n.nodeState
+	}
+	if err := t.listGeneration(states, info.schema, info.table); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%w: the block lists of %s changed each time in %d reads", ErrListsChanged, q, listReadTries)
+}
+
+// sameListGeneration reports whether all lists with blocks have one
+// generation. A list with no blocks has no generation: a build stores a
+// whole list in one transaction, so no build gives an empty list, and the
+// structural check refuses it.
+func sameListGeneration(lists []nodeBlocks) bool {
+	var gen *time.Time
+	for _, l := range lists {
+		if len(l.starts) == 0 {
+			continue
+		}
+		if gen != nil && !l.gen.Equal(*gen) {
+			return false
+		}
+		gen = &l.gen
+	}
+	return true
 }
 
 // readBlockLists reads the block list of table q on every node, with the

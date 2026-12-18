@@ -226,3 +226,22 @@ func TestBlockmapNarrowAnchorWithoutRows(t *testing.T) {
 	report := readDiffReport(t, task.DiffFilePath)
 	require.Equal(t, 1, report.Summary.DiffRowsCount[env.pairKey()], "the row that only node 2 has must be reported")
 }
+
+// TestBlockmapDiffMarksDifferingBlocks gives the first block on node 2 a
+// wrong hash, as a hash made with wrong bounds would be. table-diff must
+// compare the rows of the block and mark it dirty on both nodes, so the
+// next table-diff hashes it again and finds no difference.
+func TestBlockmapDiffMarksDifferingBlocks(t *testing.T) {
+	q := setupBlockmapTable(t, "bm_diff_marks", false)
+	require.NoError(t, newTestBlockmapTableTask(q).Build())
+	execOn(t, pgCluster.Node2Pool, "UPDATE "+blockTableOf(t, q)+" SET hash = '\\x00' WHERE s_1 IS NULL")
+	filter, err := newTestBlockmapTableTask(q).Narrow()
+	require.NoError(t, err)
+	require.NotEqual(t, "FALSE", filter, "a block with another hash must be compared")
+	differ, dirty := blockDiffers(t, q)
+	require.Equal(t, []string{`{"s_1": null}`}, differ)
+	require.Equal(t, []int64{1, 1}, dirty, "table-diff must mark the block dirty on both nodes")
+	filter, err = newTestBlockmapTableTask(q).Narrow()
+	require.NoError(t, err)
+	require.Equal(t, "FALSE", filter, "the block must be hashed again from its rows")
+}
