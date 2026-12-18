@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pgedge/ace/db/queries"
 	auth "github.com/pgedge/ace/internal/infra/db"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 )
 
@@ -47,6 +48,30 @@ type node struct {
 // must return an error if blockmap does not exist on a node. The caller
 // closes the pools.
 func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
+	nodes, err := t.claimedNodes(claimNodes)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.loadRest(nodes); err != nil {
+		closePools(nodes)
+		return nil, err
+	}
+	return nodes, nil
+}
+
+// loadRest notes the block lists of each node and reads the tables with a
+// block list of that node that are not read yet.
+func (t *Task) loadRest(nodes []*node) error {
+	if err := readLists(t.Ctx, nodes); err != nil {
+		return err
+	}
+	return t.loadTables(nodes)
+}
+
+// claimedNodes opens the nodes of the task and shows the claim of the
+// command with claimNodes. It reads no table. claimNodes must return an
+// error if blockmap does not exist on a node. The caller closes the pools.
+func (t *Task) claimedNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
 	states, err := t.openTaskNodes("")
 	if err != nil {
 		return nil, err
@@ -55,18 +80,7 @@ func (t *Task) loadNodes(claimNodes func([]*nodeState) error) ([]*node, error) {
 		closeNodes(states)
 		return nil, err
 	}
-	nodes, err := t.nodesOf(states)
-	if err == nil {
-		err = readLists(t.Ctx, nodes)
-	}
-	if err == nil {
-		err = t.loadTables(nodes)
-	}
-	if err != nil {
-		closeNodes(states)
-		return nil, err
-	}
-	return nodes, nil
+	return t.nodesOf(states)
 }
 
 // checkStreamNodes returns an error if the options of the task cannot work,
@@ -77,6 +91,13 @@ func (t *Task) checkStreamNodes(states []*nodeState) error {
 	if t.RehashBatch <= 0 || t.RehashInterval <= 0 {
 		return fmt.Errorf("the rehash batch and the rehash interval must be positive")
 	}
+	return onAllNodes(states)
+}
+
+// onAllNodes returns an error if blockmap does not exist on a node of
+// states. If blockmap exists on some of the nodes only, the error wraps
+// ErrNotOnAllNodes.
+func onAllNodes(states []*nodeState) error {
 	var with, without []string
 	for _, n := range states {
 		if n.exists {
@@ -144,7 +165,7 @@ func checkLists(ctx context.Context, n *node) error {
 }
 
 // loadTables reads on each node the tables with a block list of that node
-// and adds them to the node.
+// that the node does not have yet, and adds them to the node.
 func (t *Task) loadTables(nodes []*node) error {
 	for _, n := range nodes {
 		names, err := builtTables(t.Ctx, n.pool)
@@ -152,6 +173,9 @@ func (t *Task) loadTables(nodes []*node) error {
 			return fmt.Errorf("node %s: failed to read the tables with a block list: %w", n.name, err)
 		}
 		for _, q := range names {
+			if n.tables[q] != nil {
+				continue
+			}
 			if n.tables[q], err = t.loadBuiltTable(n, q); err != nil {
 				return err
 			}
@@ -272,13 +296,17 @@ type listState struct {
 	version int
 	basis   string
 	built   queries.TableShape
+	// layout is the comment of the block table, or nil.
+	layout *string
 }
 
 // readListState reads the state of the block list of table schema.table on
 // node nodeName.
 func readListState(ctx context.Context, db queries.DBQuerier, nodeName, schema, table string) (listState, error) {
 	var s listState
-	if err := db.QueryRow(ctx, listStateSQL(), schema, table).Scan(&s.version, &s.basis, &s.built); err != nil {
+	err := db.QueryRow(ctx, listStateSQL(), schema, table, config.Get().BlockMap.SchemaName()).
+		Scan(&s.version, &s.basis, &s.built, &s.layout)
+	if err != nil {
 		return listState{}, fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", nodeName, schema, table, err)
 	}
 	return s, nil
@@ -288,7 +316,13 @@ func readListState(ctx context.Context, db queries.DBQuerier, nodeName, schema, 
 // of info on node nodeName, with state s, was hashed with another algorithm
 // than the one that this run would use, or for another definition of the
 // table than the one in info: its hashes cannot be compared with new ones.
+// It also returns ErrStaleBlockList if the block table has another layout
+// than the one of this release: ACE does not change a stored block table.
 func checkHashVersion(nodeName string, info *tableInfo, s listState) error {
+	if s.layout == nil || *s.layout != blockTableLayout {
+		return fmt.Errorf("%w: the block table of %s.%s on node %s has another layout than this release of ACE uses; run blockmap build again",
+			ErrStaleBlockList, info.schema, info.table, nodeName)
+	}
 	if s.version != queries.CurrentHashVersion {
 		return fmt.Errorf("%w: the block list of %s.%s on node %s has hash version %d, and this run uses version %d; run blockmap build again",
 			ErrStaleBlockList, info.schema, info.table, nodeName, s.version, queries.CurrentHashVersion)
@@ -338,7 +372,7 @@ func builtTables(ctx context.Context, db queries.DBQuerier) ([]string, error) {
 // Listen reads the replication slot of blockmap on every node of the task
 // until ctx ends, and marks the blocks of the changes dirty. Every
 // RehashInterval it also hashes again up to RehashBatch dirty blocks of
-// each node, in block order and table by table, around and around. A block
+// each node, in key order and table by table, around and around. A block
 // that another session hashes at the same time is left to it. Listen shows
 // the claim s on every node for its whole run. It waits up to SlotWait
 // until it can show s, and reads the block lists only after that.
@@ -418,7 +452,7 @@ func (t *Task) updateNode(n *node) error {
 		logger.Info("node %s: another process reads slot %s; hashing the dirty blocks only", n.name, n.slot)
 	}
 	for _, q := range n.tableNames() {
-		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, -1, 0)
+		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, blockPos{}, 0)
 		if err != nil {
 			return err
 		}
