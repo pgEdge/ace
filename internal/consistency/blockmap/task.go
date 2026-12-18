@@ -46,8 +46,8 @@ var ErrNameInUse = errors.New("the name is in use, and blockmap init did not cre
 // table.
 var ErrStaleBlockList = errors.New("the block list must be built again")
 
-// ErrListsChanged means that the block lists of a node changed after a
-// stream read them.
+// ErrListsChanged means that the block lists changed while a command read
+// or used them.
 var ErrListsChanged = errors.New("the block lists changed")
 
 // ErrSlotBusy means that another process, such as blockmap listen, uses the
@@ -56,9 +56,10 @@ var ErrSlotBusy = errors.New("the replication slot of blockmap is used by anothe
 
 // ErrNotOnAllNodes means that blockmap or the block lists of a table are
 // not the same on the nodes. table-diff returns it when its table has a
-// block list on some of the selected nodes only, or block lists from
-// different builds. listen and update return it when blockmap exists on
-// some of the nodes only.
+// block list on some of the selected nodes only, or block lists of
+// different generations, from different builds or from a split that did
+// not finish on every node. listen and update return it when blockmap
+// exists on some of the nodes only.
 var ErrNotOnAllNodes = errors.New("blockmap is not the same on the nodes")
 
 // generationLayout is the form in which messages show a generation.
@@ -66,8 +67,16 @@ const generationLayout = "2006-01-02 15:04:05.000000 UTC"
 
 // newGeneration returns the generation of a new block list: the current
 // time in UTC, cut to microseconds, the precision that timestamptz stores.
-func newGeneration() time.Time {
-	return time.Now().UTC().Truncate(time.Microsecond)
+// If that time is not later than after, the latest generation that a block
+// list of the table had on any node, it returns after plus one
+// microsecond, so a new block list never has the generation of an old one,
+// even if the clocks of the hosts differ.
+func newGeneration(after time.Time) time.Time {
+	g := time.Now().UTC().Truncate(time.Microsecond)
+	if next := after.UTC().Add(time.Microsecond); g.Before(next) {
+		return next
+	}
+	return g
 }
 
 // changesStructure reports whether the command of the task changes
@@ -166,6 +175,11 @@ type Task struct {
 	command string
 	// sessionTag is the tag of the sessions of the run.
 	sessionTag string
+	// everyNode is true when the task selects every active node of the
+	// cluster. It is exact only for a command that reads every node of the
+	// cluster configuration, such as listen and update; for other commands
+	// it is always true. Only a task with everyNode splits blocks.
+	everyNode bool
 
 	Ctx context.Context
 }
@@ -198,8 +212,8 @@ func (t *Task) GetClusterNodes() []map[string]any   { return t.ClusterNodes }
 func (t *Task) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
 
 // allNodes is a task that selects every active node of the cluster, even if
-// the task has a node list. A command that changes the structure reads the
-// cluster configuration through it.
+// the task has a node list. A command that changes the structure, and
+// listen and update, read the cluster configuration through it.
 type allNodes struct{ *Task }
 
 func (allNodes) GetNodes() string      { return "all" }
@@ -225,8 +239,10 @@ func (t *Task) validateCommon() error {
 	}
 	t.SetNodeList(nodeList)
 
+	// listen and update read every node too, to know whether they work on
+	// all of them: only then do they split blocks.
 	var reader utils.ClusterConfigProvider = t
-	if t.changesStructure() {
+	if t.changesStructure() || t.command == "listen" || t.command == "update" {
 		reader = allNodes{t}
 	}
 	if err := utils.ReadClusterInfo(reader); err != nil {
@@ -249,6 +265,7 @@ func (t *Task) validateCommon() error {
 	if len(nodeList) == 0 {
 		t.NodeList = nodeNames(clusterNodes)
 	}
+	t.everyNode = len(clusterNodes) == len(t.ClusterNodes)
 	t.ClusterNodes = clusterNodes
 	return nil
 }

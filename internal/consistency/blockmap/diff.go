@@ -43,21 +43,23 @@ const narrowConns = 2
 // compares them, and returns a filter for table-diff that keeps only the
 // rows of the blocks that differ. The filter is "FALSE" when all blocks are
 // equal. The filter can have no rows on a node: the rows of the blocks are
-// missing there. An error that wraps ErrNotOnAllNodes means that the table
-// does not have block lists of one build on every node, one that wraps
-// ErrStructure means that the block lists of the table fail the structural
-// check, and one that wraps utils.ErrTableBusy means that another blockmap
-// command is in the way. An error that wraps ErrNoBlockList means that no
-// node has a block list of the table. Any other error means that the block
-// lists cannot be used. A node without blockmap counts as a node without a
-// block list of the table.
+// missing there. Before it returns the filter, it marks dirty on every node
+// the blocks whose hashes differ. An error that wraps ErrNotOnAllNodes
+// means that the table does not have block lists of one generation on
+// every node, one that wraps ErrStructure means that the block lists of
+// the table fail the structural check, and one that wraps
+// utils.ErrTableBusy means that another blockmap command is in the way. An
+// error that wraps ErrNoBlockList means that no node has a block list of
+// the table. Any other error means that the block lists cannot be used. A
+// node without blockmap counts as a node without a block list of the
+// table.
 //
 // The errors that stop table-diff come first: the block lists of the table
-// are found to be of one build and to pass the structural check before the
-// share of dirty blocks is checked and before the block lists of other
-// tables are read. So a problem that makes table-diff compare the whole
-// table, such as too many dirty blocks or a block list of another table
-// that cannot be used, cannot hide them.
+// are found to be of one generation and to pass the structural check
+// before the share of dirty blocks is checked and before the block lists of
+// other tables are read. So a problem that makes table-diff compare the
+// whole table, such as too many dirty blocks or a block list of another
+// table that cannot be used, cannot hide them.
 func (t *Task) Narrow() (string, error) {
 	t.command = "table-diff"
 	t.poolSize = 1
@@ -68,7 +70,6 @@ func (t *Task) Narrow() (string, error) {
 	}
 	q := schema + "." + table
 	var limitErr error
-	var gen time.Time
 	nodes, err := t.claimedNodes(func(states []*nodeState) error {
 		if err := t.checkConflicts(states, t.QualifiedTableName); err != nil {
 			return err
@@ -81,9 +82,7 @@ func (t *Task) Narrow() (string, error) {
 				return err
 			}
 		}
-		var err error
-		gen, err = t.listGeneration(states, schema, table)
-		return err
+		return t.listGeneration(states, schema, table)
 	})
 	if err != nil {
 		return "", err
@@ -91,9 +90,6 @@ func (t *Task) Narrow() (string, error) {
 	defer closePools(nodes)
 	lists, err := t.loadTableLists(nodes, q)
 	if err != nil {
-		return "", err
-	}
-	if err := checkGeneration(q, lists, gen); err != nil {
 		return "", err
 	}
 	if err := checkStructure(q, lists); err != nil {
@@ -114,7 +110,7 @@ func (t *Task) Narrow() (string, error) {
 	if err := t.freshOnNodes(nodes, q); err != nil {
 		return "", err
 	}
-	filter, err := t.differenceFilter(nodes, q, gen)
+	filter, err := t.differenceFilter(nodes, q)
 	if err != nil {
 		return "", err
 	}
@@ -127,8 +123,8 @@ func (t *Task) Narrow() (string, error) {
 // sameShape returns ErrStaleBlockList if table q on a node no longer has
 // the definition that its block list was built for. A change of a column
 // type rewrites the rows without a change in the slot, so the hashes do
-// not show it. The block lists that table-diff compares have the generation
-// of its claim, and their shapes were checked when they were read, so it
+// not show it. The block lists that table-diff compares have one
+// generation, and their shapes were checked when they were read, so it
 // reads again only the definition of the table and compares it with the
 // shape read then.
 func (t *Task) sameShape(nodes []*node, q string) error {
@@ -166,8 +162,8 @@ func (t *Task) checkConnLimit(nodes []*nodeState) error {
 // schema.table on each node. It returns nil only if every node has a block
 // list of the table and they all have one generation; it returns
 // ErrNoBlockList if no node has one. A node without blockmap has no block
-// list. It also returns the generation of the first node.
-func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.Time, error) {
+// list.
+func (t *Task) listGeneration(states []*nodeState, schema, table string) error {
 	lists := make([]nodeList, len(states))
 	for i, n := range states {
 		lists[i].node = n.name
@@ -176,38 +172,17 @@ func (t *Task) listGeneration(states []*nodeState, schema, table string) (time.T
 		}
 		var err error
 		if lists[i], err = readGeneration(t.Ctx, n.pool, n.name, schema, table); err != nil {
-			return time.Time{}, err
+			return err
 		}
 	}
-	return lists[0].gen, oneGeneration(lists, schema+"."+table)
+	return oneGeneration(lists, schema+"."+table)
 }
 
-// checkGeneration returns an error if a block list of table q in lists does
-// not have the generation gen, the one of the block lists when table-diff
-// took its claim. A build can store new block lists while table-diff reads
-// them, so the lists can come from different builds, and these can fail
-// the structural check although no stored list is broken. Each build gives
-// a new generation, and each list has the generation read in the same
-// statement as its blocks, so lists with the generation gen come from one
-// build. The error does not wrap ErrStructure: table-diff then compares
-// the whole table and does not stop. A list with no blocks has no
-// generation and passes: a build stores a whole list in one transaction,
-// so no build gives an empty list, and the structural check refuses it.
-func checkGeneration(q string, lists []nodeBlocks, gen time.Time) error {
-	for _, l := range lists {
-		if len(l.starts) > 0 && !l.gen.Equal(gen) {
-			return fmt.Errorf("the block list of %s on node %s changed while table-diff read it: a build stored new block lists",
-				q, l.node)
-		}
-	}
-	return nil
-}
-
-// readGeneration reads the generation of the block list of table
-// schema.table on the node with the name node.
+// readGeneration reads the generation and the previous generation of the
+// block list of table schema.table on the node with the name node.
 func readGeneration(ctx context.Context, db queries.DBQuerier, node, schema, table string) (nodeList, error) {
 	l := nodeList{node: node}
-	err := db.QueryRow(ctx, generationSQL(), schema, table).Scan(&l.gen)
+	err := db.QueryRow(ctx, generationsSQL(), schema, table).Scan(&l.gen, &l.prev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return l, nil
 	}
@@ -224,6 +199,9 @@ type nodeList struct {
 	node  string
 	found bool
 	gen   time.Time
+	// prev is the generation that a split of blocks started from, or nil
+	// after a build.
+	prev *time.Time
 }
 
 // oneGeneration returns nil if every node has a block list of table q and
@@ -231,9 +209,11 @@ type nodeList struct {
 // returns ErrNoBlockList. With a block list of q on some nodes only, or
 // with block lists of different generations, it returns ErrNotOnAllNodes:
 // a command did not change every node, and the blocks of the nodes can
-// differ. Block lists of one generation come from one build,
-// which stored them only after the nodes agreed on the table, so they have
-// the same bounds and the same basis encoding.
+// differ. Its text names the nodes behind when the lists are one split
+// apart. Block lists of one generation come from one build, which stored
+// them only after the nodes agreed on the table, and from the same splits,
+// each of which changes every node in one operation, so they have the same
+// bounds and the same basis encoding.
 func oneGeneration(lists []nodeList, q string) error {
 	var with, without, gens []string
 	same := true
@@ -256,6 +236,10 @@ func oneGeneration(lists []nodeList, q string) error {
 			"HINT: run blockmap build %s, or blockmap teardown-table %s",
 			ErrNotOnAllNodes, strings.Join(with, ", "), q, strings.Join(without, ", "), q, q)
 	case !same:
+		if behind := unfinishedSplit(lists); len(behind) > 0 {
+			return fmt.Errorf("%w: a split of the blocks of %s did not finish on node(s) %s (%s). "+
+				"HINT: blockmap listen or blockmap update finishes it", ErrNotOnAllNodes, q, strings.Join(behind, ", "), strings.Join(gens, ", "))
+		}
 		return fmt.Errorf("%w: the block lists of %s on the nodes come from different builds (%s), so their blocks can differ. "+
 			"HINT: run blockmap build %s again", ErrNotOnAllNodes, q, strings.Join(gens, ", "), q)
 	}
@@ -301,7 +285,7 @@ func (t *Task) freshOnNode(n *node, info *tableInfo) error {
 	if err := t.checkDirtyShare(n, info); err != nil {
 		return err
 	}
-	_, _, _, err := rehashDirty(t.Ctx, n.pool, info, n.name, blockPos{}, 0)
+	_, _, _, err := rehashDirty(t.Ctx, n.pool, info, n.name, blockPos{}, 0, nil)
 	return err
 }
 
@@ -329,15 +313,14 @@ func (t *Task) markIfFree(n *node) error {
 // differenceFilter reads the block lists of table q again, with the hashes
 // made fresh, and returns the filter of the blocks that differ, or "FALSE"
 // when none differs. The blocks are compared by their place in the lists,
-// so it checks again that the lists that it reads have the generation gen,
-// the one of the block lists when table-diff took its claim, and runs the
-// structural check on them.
-func (t *Task) differenceFilter(nodes []*node, q string, gen time.Time) (string, error) {
-	lists, err := t.readBlockLists(nodes, q)
+// so it reads lists of one generation and runs the structural check on
+// them again. Before it returns the filter, it marks dirty on every node
+// the blocks whose hashes differ, so the next hash of such a block is made
+// again from its rows, also when the hash read now was made with wrong
+// bounds.
+func (t *Task) differenceFilter(nodes []*node, q string) (string, error) {
+	lists, err := t.readStableLists(nodes, q)
 	if err != nil {
-		return "", err
-	}
-	if err := checkGeneration(q, lists, gen); err != nil {
 		return "", err
 	}
 	if err := checkStructure(q, lists); err != nil {
@@ -351,7 +334,41 @@ func (t *Task) differenceFilter(nodes []*node, q string, gen time.Time) (string,
 	if len(differ) > maxFilterBlocks {
 		return "", fmt.Errorf("%d blocks of %s differ, more than %d", len(differ), q, maxFilterBlocks)
 	}
+	if err := t.markDiffering(nodes, q, lists, differ); err != nil {
+		return "", err
+	}
 	return rangeFilter(nodes[0].tables[q].key, nodes[0].tables[q].keyCastTypes(nodes[0].name), lists[0].starts, differ), nil
+}
+
+// markDiffering marks dirty on every node each block at a place in differ
+// whose hash is not the same in all lists. A block that is already dirty,
+// or that another session holds, for example while it hashes the block, is
+// not marked: if its hash still differs, a later table-diff marks it.
+func (t *Task) markDiffering(nodes []*node, q string, lists []nodeBlocks, differ []int) error {
+	for _, n := range nodes {
+		info := n.tables[q]
+		for _, i := range differ {
+			if !hashesDiffer(lists, i) {
+				continue
+			}
+			stmt, args := markDifferingSQL(info, boundOf(lists[0].starts[i]))
+			if _, err := n.pool.Exec(t.Ctx, stmt, args...); err != nil {
+				return fmt.Errorf("node %s: failed to mark a block of %s dirty: %w", n.name, q, err)
+			}
+		}
+	}
+	return nil
+}
+
+// hashesDiffer reports whether the hash of the block at the place i is not
+// the same in all lists.
+func hashesDiffer(lists []nodeBlocks, i int) bool {
+	for _, l := range lists {
+		if !bytes.Equal(l.hashes[i], lists[0].hashes[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadTableLists reads table q on every node and then its block list there.
@@ -365,7 +382,60 @@ func (t *Task) loadTableLists(nodes []*node, q string) ([]nodeBlocks, error) {
 		}
 		n.tables[q] = info
 	}
-	return t.readBlockLists(nodes, q)
+	return t.readStableLists(nodes, q)
+}
+
+// listReadTries is the number of times that a command reads the block
+// lists of a table before it gives up because they keep changing.
+const listReadTries = 3
+
+// readStableLists reads the block lists of table q on every node. Each
+// list comes with the generation read in the same statement as its blocks,
+// so the lists come from one version of the block lists when all of them
+// have one generation, and only then can the structural check judge them.
+// If the generations differ, it reads the lists again, up to listReadTries
+// times. Then it checks the generations of the nodes once more: block
+// lists that stay of different generations give ErrNotOnAllNodes, and
+// lists that only kept changing give ErrListsChanged, which is not a
+// structural error.
+func (t *Task) readStableLists(nodes []*node, q string) ([]nodeBlocks, error) {
+	for try := 0; try < listReadTries; try++ {
+		lists, err := t.readBlockLists(nodes, q)
+		if err != nil {
+			return nil, err
+		}
+		if sameListGeneration(lists) {
+			return lists, nil
+		}
+		logger.Debug("blockmap: the block lists of %s changed while they were read", q)
+	}
+	info := nodes[0].tables[q]
+	states := make([]*nodeState, len(nodes))
+	for i, n := range nodes {
+		states[i] = n.nodeState
+	}
+	if err := t.listGeneration(states, info.schema, info.table); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%w: the block lists of %s changed each time in %d reads", ErrListsChanged, q, listReadTries)
+}
+
+// sameListGeneration reports whether all lists with blocks have one
+// generation. A list with no blocks has no generation: a build stores a
+// whole list in one transaction, so no build gives an empty list, and the
+// structural check refuses it.
+func sameListGeneration(lists []nodeBlocks) bool {
+	var gen *time.Time
+	for _, l := range lists {
+		if len(l.starts) == 0 {
+			continue
+		}
+		if gen != nil && !l.gen.Equal(*gen) {
+			return false
+		}
+		gen = &l.gen
+	}
+	return true
 }
 
 // readBlockLists reads the block list of table q on every node, with the
@@ -414,7 +484,7 @@ func (t *Task) readNodeBlocks(n *node, info *tableInfo, q string) (nodeBlocks, e
 // of the table are dirty on node n.
 func (t *Task) checkDirtyShare(n *node, info *tableInfo) error {
 	var dirty, total int64
-	if err := n.pool.QueryRow(t.Ctx, dirtyShareSQL(info), info.schema, info.table).Scan(&dirty, &total); err != nil {
+	if err := n.pool.QueryRow(t.Ctx, dirtyShareSQL(info)).Scan(&dirty, &total); err != nil {
 		return err
 	}
 	if tooDirty(int(dirty), int(total), t.MaxDirtyPct) {

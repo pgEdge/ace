@@ -139,20 +139,22 @@ func readLists(ctx context.Context, nodes []*node) error {
 	return nil
 }
 
-// blockLists returns one text that names every block list of a node and
-// its generation.
+// blockLists returns one text that names every block list of a node by its
+// table and the block table of the build that stored it.
 func blockLists(ctx context.Context, db queries.DBQuerier) (string, error) {
 	var lists string
-	err := db.QueryRow(ctx, blockListsSQL()).Scan(&lists)
+	err := db.QueryRow(ctx, blockListsSQL(), config.Get().BlockMap.SchemaName()).Scan(&lists)
 	return lists, err
 }
 
 // checkLists runs each time a stream of node n gets the slot. The block
-// lists of the node must be the ones that the stream read before. A build
-// stores a block list only while it shows the claim s, so they cannot
-// change while a stream of a blockmap command holds the slot. If they
-// changed while no stream held the slot, the stream does not know a block
-// list and would skip the changes of its table: it stops.
+// lists of the node must be the ones that the stream read before: the same
+// tables, each with the block table of the same build. A build stores a
+// block list only while it shows the claim s, so they cannot change while a
+// stream of a blockmap command holds the slot. If they changed while no
+// stream held the slot, the stream does not know a block list and would
+// skip the changes of its table: it stops. A split of blocks keeps the block
+// table of a list, so it does not count as a change.
 func checkLists(ctx context.Context, n *node) error {
 	lists, err := blockLists(ctx, n.pool)
 	if err != nil {
@@ -286,6 +288,7 @@ func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 	if err := checkHashVersion(n.name, info, state); err != nil {
 		return nil, err
 	}
+	info.blockSize = state.blockSize
 	return info, nil
 }
 
@@ -296,6 +299,9 @@ type listState struct {
 	version int
 	basis   string
 	built   queries.TableShape
+	// blockSize is the target number of rows of a block, 0 if the size of
+	// a block does not matter.
+	blockSize int64
 	// layout is the comment of the block table, or nil.
 	layout *string
 }
@@ -305,7 +311,7 @@ type listState struct {
 func readListState(ctx context.Context, db queries.DBQuerier, nodeName, schema, table string) (listState, error) {
 	var s listState
 	err := db.QueryRow(ctx, listStateSQL(), schema, table, config.Get().BlockMap.SchemaName()).
-		Scan(&s.version, &s.basis, &s.built, &s.layout)
+		Scan(&s.version, &s.basis, &s.built, &s.blockSize, &s.layout)
 	if err != nil {
 		return listState{}, fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", nodeName, schema, table, err)
 	}
@@ -373,9 +379,10 @@ func builtTables(ctx context.Context, db queries.DBQuerier) ([]string, error) {
 // until ctx ends, and marks the blocks of the changes dirty. Every
 // RehashInterval it also hashes again up to RehashBatch dirty blocks of
 // each node, in key order and table by table, around and around. A block
-// that another session hashes at the same time is left to it. Listen shows
-// the claim s on every node for its whole run. It waits up to SlotWait
-// until it can show s, and reads the block lists only after that.
+// that another session hashes at the same time is left to it. An error of
+// this hashing goes to the log and does not stop listen. Listen shows the
+// claim s on every node for its whole run. It waits up to SlotWait until it
+// can show s, and reads the block lists only after that.
 func (t *Task) Listen(ctx context.Context) error {
 	t.command = "listen"
 	prev := t.Ctx
@@ -388,6 +395,7 @@ func (t *Task) Listen(ctx context.Context) error {
 	defer closePools(nodes)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	queue := t.splitQueueFor(nodes)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
@@ -401,13 +409,40 @@ func (t *Task) Listen(ctx context.Context) error {
 			cancel()
 		}
 	}
+	if queue != nil {
+		t.alignNodes(ctx, nodes)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t.splitLoop(ctx, nodes, queue)
+		}()
+	}
 	for _, n := range nodes {
 		wg.Add(2)
 		go run(n, func(ctx context.Context) error { return t.stream(ctx, n, true) })
-		go run(n, newRehasher(n, t.RehashBatch, t.RehashInterval).run)
+		go run(n, newRehasher(n, t.RehashBatch, t.RehashInterval, queue).run)
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// splitQueueFor returns a queue for the candidates of a split when the
+// command may split the blocks of nodes, or nil. A command splits blocks
+// only when it works on every node of the cluster and shows s on all of
+// them: then no build stores a block list and no other command splits
+// blocks while it runs.
+func (t *Task) splitQueueFor(nodes []*node) *splitQueue {
+	if !t.everyNode {
+		logger.Info("blockmap %s works on some of the nodes; it does not split blocks", t.command)
+		return nil
+	}
+	for _, n := range nodes {
+		if !n.claim.has(letterStream) {
+			logger.Info("blockmap %s does not read the slot of node %s; it does not split blocks", t.command, n.name)
+			return nil
+		}
+	}
+	return newSplitQueue()
 }
 
 // Update makes the block lists of all tables fresh on every node of the
@@ -427,10 +462,17 @@ func (t *Task) Update() error {
 		return err
 	}
 	defer closePools(nodes)
+	queue := t.splitQueueFor(nodes)
+	if queue != nil {
+		t.alignNodes(t.Ctx, nodes)
+	}
 	for _, n := range nodes {
-		if err := t.updateNode(n); err != nil {
+		if err := t.updateNode(n, queue); err != nil {
 			return fmt.Errorf("node %s: %w", n.name, err)
 		}
+	}
+	if queue != nil {
+		t.drainSplits(t.Ctx, nodes, queue)
 	}
 	return nil
 }
@@ -442,8 +484,9 @@ func closePools(nodes []*node) {
 	}
 }
 
-// updateNode makes the block lists of all tables fresh on node n.
-func (t *Task) updateNode(n *node) error {
+// updateNode makes the block lists of all tables fresh on node n. queue
+// gets the candidates for a split, or is nil.
+func (t *Task) updateNode(n *node, queue *splitQueue) error {
 	read, err := t.streamIfFree(n)
 	if err != nil {
 		return err
@@ -452,11 +495,11 @@ func (t *Task) updateNode(n *node) error {
 		logger.Info("node %s: another process reads slot %s; hashing the dirty blocks only", n.name, n.slot)
 	}
 	for _, q := range n.tableNames() {
-		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, blockPos{}, 0)
+		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, blockPos{}, 0, queue)
 		if err != nil {
 			return err
 		}
-		logger.Info("Hashed %d dirty blocks of %s on node %s again; %d were busy in another session", looked-busy, q, n.name, busy)
+		logger.Info("Hashed %d dirty blocks of %s on node %s again; %d were busy in another session or wait for a split", looked-busy, q, n.name, busy)
 	}
 	return nil
 }
