@@ -38,6 +38,13 @@ import (
 // waits on another, and does not wait long behind a rehash or a diff.
 const structureLockTimeout = "50ms"
 
+// setStructureLockTimeout sets the lock timeout of a change of the
+// structure for the rest of the transaction tx.
+func setStructureLockTimeout(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", structureLockTimeout)
+	return err
+}
+
 // errLockBusy means that a change of the structure could not get a lock in
 // its lock timeout.
 var errLockBusy = errors.New("a lock of the block list is busy")
