@@ -498,3 +498,45 @@ func setSnapshotSQL(name string) string {
 func addTableSQL(pub, schema, table string) string {
 	return "ALTER PUBLICATION " + pgx.Identifier{pub}.Sanitize() + " ADD TABLE " + pgx.Identifier{schema, table}.Sanitize()
 }
+
+// lockMetadataSQL returns the query that locks the metadata row of the
+// table $1.$2 and gives its generation.
+func lockMetadataSQL() string {
+	return `SELECT generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2 FOR UPDATE`
+}
+
+// setGenerationSQL returns the statement that writes the generation $3 and
+// the previous generation $4 of the block list of the table $1.$2.
+func setGenerationSQL() string {
+	return `UPDATE ` + metadataTableName() + ` SET generation = $3, prev_generation = $4
+		WHERE schema_name = $1 AND table_name = $2`
+}
+
+// insertStartsSQL returns the statement that adds dirty blocks without a
+// hash to the block table of the table. $1... are one text array per start
+// column.
+func insertStartsSQL(info *tableInfo) string {
+	n := len(info.key)
+	var unnest, alias, sel []string
+	for k := 0; k < n; k++ {
+		unnest = append(unnest, fmt.Sprintf("$%d::text[]", k+1))
+		alias = append(alias, fmt.Sprintf("s_%d", k+1))
+		sel = append(sel, fmt.Sprintf("u.s_%d::%s", k+1, info.keyCols[k].typ))
+	}
+	return `INSERT INTO ` + blockTableName(info.schema, info.table) + ` (` + startListSQL(n, "", "") + `, hash, dirty)
+		SELECT ` + joinComma(sel) + `, NULL, true FROM unnest(` + joinComma(unnest) + `) AS u(` + joinComma(alias) + `)`
+}
+
+// clearBlockSQL returns the statement that marks the block of the table
+// that starts at start dirty and removes its hash, and its parameters.
+func clearBlockSQL(info *tableInfo, start []string) (string, []any) {
+	cond, args := blockCondSQL(info, "b", start, 1)
+	return `UPDATE ` + blockTableName(info.schema, info.table) + ` b SET dirty = true, hash = NULL WHERE ` + cond, args
+}
+
+// deleteBlockSQL returns the statement that removes the block of the table
+// that starts at start, and its parameters.
+func deleteBlockSQL(info *tableInfo, start []string) (string, []any) {
+	cond, args := blockCondSQL(info, "b", start, 1)
+	return `DELETE FROM ` + blockTableName(info.schema, info.table) + ` b WHERE ` + cond, args
+}
