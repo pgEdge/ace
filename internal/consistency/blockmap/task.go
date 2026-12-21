@@ -56,9 +56,10 @@ var ErrSlotBusy = errors.New("the replication slot of blockmap is used by anothe
 
 // ErrNotOnAllNodes means that blockmap or the block lists of a table are
 // not the same on the nodes. table-diff returns it when its table has a
-// block list on some of the selected nodes only, or block lists from
-// different builds. listen and update return it when blockmap exists on
-// some of the nodes only.
+// block list on some of the selected nodes only, or block lists of
+// different generations, from different builds or from a split that did
+// not finish on every node. listen and update return it when blockmap
+// exists on some of the nodes only.
 var ErrNotOnAllNodes = errors.New("blockmap is not the same on the nodes")
 
 // generationLayout is the form in which messages show a generation.
@@ -174,6 +175,12 @@ type Task struct {
 	command string
 	// sessionTag is the tag of the sessions of the run.
 	sessionTag string
+	// everyNode is true when the task selects every active node of the
+	// cluster. It is exact only for a command that reads every node of the
+	// cluster configuration, such as listen and update; for other commands
+	// it is always true. Only a task with everyNode changes the
+	// structure of the block lists.
+	everyNode bool
 
 	Ctx context.Context
 }
@@ -206,8 +213,8 @@ func (t *Task) GetClusterNodes() []map[string]any   { return t.ClusterNodes }
 func (t *Task) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
 
 // allNodes is a task that selects every active node of the cluster, even if
-// the task has a node list. A command that changes the structure reads the
-// cluster configuration through it.
+// the task has a node list. A command that changes the structure, and
+// listen and update, read the cluster configuration through it.
 type allNodes struct{ *Task }
 
 func (allNodes) GetNodes() string      { return "all" }
@@ -233,8 +240,11 @@ func (t *Task) validateCommon() error {
 	}
 	t.SetNodeList(nodeList)
 
+	// listen and update read every node too, to know whether they work on
+	// all of them: only then do they change the structure of the block
+	// lists.
 	var reader utils.ClusterConfigProvider = t
-	if t.changesStructure() {
+	if t.changesStructure() || t.command == "listen" || t.command == "update" {
 		reader = allNodes{t}
 	}
 	if err := utils.ReadClusterInfo(reader); err != nil {
@@ -257,6 +267,7 @@ func (t *Task) validateCommon() error {
 	if len(nodeList) == 0 {
 		t.NodeList = nodeNames(clusterNodes)
 	}
+	t.everyNode = len(clusterNodes) == len(t.ClusterNodes)
 	t.ClusterNodes = clusterNodes
 	return nil
 }

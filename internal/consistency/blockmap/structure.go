@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pgedge/ace/pkg/logger"
 )
 
 // The structure of a block list is its starts. A change of the structure on
@@ -34,6 +35,11 @@ import (
 // commands are kept apart by the lock of the metadata row and the check of
 // the generation: a change that starts from an old generation does not
 // commit.
+
+// structureLockTimeout bounds each wait for a lock of a change of the
+// structure, so that a change does not hold the locks of one node while it
+// waits on another, and does not wait long behind a rehash or a diff.
+const structureLockTimeout = "50ms"
 
 // errLockBusy means that a change of the structure could not get a lock in
 // its lock timeout.
@@ -139,4 +145,40 @@ func boundsOf(starts []blockStart) [][]string {
 		out[i] = boundOf(s)
 	}
 	return out
+}
+
+// mayChangeStructure returns true when the command may change the structure
+// of the block lists of nodes. A command changes the structure only when it
+// works on every node of the cluster and shows s on all of them. The answer
+// holds for the whole run. A command that loses its sessions does not check
+// s again: the check of the generation protects each change.
+func (t *Task) mayChangeStructure(nodes []*node) bool {
+	if !t.everyNode {
+		logger.Info("blockmap %s works on some of the nodes; it does not change the structure of the block lists", t.command)
+		return false
+	}
+	for _, n := range nodes {
+		if !n.claim.has(letterStream) {
+			logger.Info("blockmap %s does not read the slot of node %s; it does not change the structure of the block lists",
+				t.command, n.name)
+			return false
+		}
+	}
+	return true
+}
+
+// structureLoop finishes the splits that changed some of the nodes only
+// every period, until ctx ends. A node that was not available when a split
+// stopped gets the rest of the split once it answers again.
+func (t *Task) structureLoop(ctx context.Context, nodes []*node, period time.Duration) {
+	tick := time.NewTicker(period)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			t.finishSplits(ctx, nodes)
+		}
+	}
 }

@@ -460,8 +460,7 @@ func (s *stream) reconnect(ctx context.Context) error {
 // connectEnds reports whether the error of a connect ends the stream. A
 // bounded drain does not connect again. A continuous stream ends when the
 // slot no longer exists or the block lists changed. When another process
-// uses the slot, it tries again: the stream shows the claim s, so no other
-// blockmap command takes the slot.
+// uses the slot, it tries again until that process ends.
 func (s *stream) connectEnds(err error) bool {
 	return !s.continuous || isNoSlotErr(err) || errors.Is(err, ErrListsChanged)
 }

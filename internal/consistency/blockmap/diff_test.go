@@ -86,7 +86,7 @@ func TestTooDirty(t *testing.T) {
 // gives ErrNotOnAllNodes that names the nodes.
 func TestOneGeneration(t *testing.T) {
 	g := time.Date(2026, 12, 14, 15, 4, 5, 123456000, time.UTC)
-	same := []nodeList{{"n1", true, g}, {"n2", true, g.In(time.FixedZone("CET", 3600))}}
+	same := []nodeList{{node: "n1", found: true, gen: g}, {node: "n2", found: true, gen: g.In(time.FixedZone("CET", 3600))}}
 	if err := oneGeneration(same, "public.t"); err != nil {
 		t.Fatalf("oneGeneration of one generation gave %v", err)
 	}
@@ -94,7 +94,7 @@ func TestOneGeneration(t *testing.T) {
 	if err := oneGeneration(none, "public.t"); !errors.Is(err, ErrNoBlockList) {
 		t.Fatalf("oneGeneration of a table on no node gave %v, want ErrNoBlockList", err)
 	}
-	some := []nodeList{{"n1", true, g}, {"n2", true, g}, {node: "n3"}}
+	some := []nodeList{{node: "n1", found: true, gen: g}, {node: "n2", found: true, gen: g}, {node: "n3"}}
 	err := oneGeneration(some, "public.t")
 	if !errors.Is(err, ErrNotOnAllNodes) {
 		t.Fatalf("oneGeneration of a table on some nodes gave %v, want ErrNotOnAllNodes", err)
@@ -102,7 +102,7 @@ func TestOneGeneration(t *testing.T) {
 	if !strings.Contains(err.Error(), "node(s) n1, n2 have a block list") || !strings.Contains(err.Error(), "node(s) n3 have none") {
 		t.Fatalf("error %q does not name the nodes", err)
 	}
-	other := []nodeList{{"n1", true, g}, {"n2", true, g.Add(time.Microsecond)}}
+	other := []nodeList{{node: "n1", found: true, gen: g}, {node: "n2", found: true, gen: g.Add(time.Microsecond)}}
 	err = oneGeneration(other, "public.t")
 	if !errors.Is(err, ErrNotOnAllNodes) {
 		t.Fatalf("oneGeneration of different generations gave %v, want ErrNotOnAllNodes", err)

@@ -347,11 +347,12 @@ func listStateSQL() string {
 }
 
 // blockListsSQL returns the query of one text that names every block list
-// and its generation. The generation is written in UTC, so two reads of
-// the text can be compared whatever the time zone of their sessions.
+// by its table and the oid of its block table. A build creates the block
+// table again, so it gives a new oid, and a change of the structure
+// keeps it. $1 is the schema of blockmap.
 func blockListsSQL() string {
 	return `SELECT coalesce(string_agg(format('%I.%I %s', schema_name, table_name,
-			to_char(generation AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')),
+			pg_catalog.to_regclass(pg_catalog.format('%I.%I', $1::text, block_table))::oid),
 		', ' ORDER BY schema_name, table_name), '') FROM ` + metadataTableName()
 }
 
@@ -364,6 +365,12 @@ func builtTablesSQL() string {
 // the table $1.$2.
 func generationSQL() string {
 	return `SELECT generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
+}
+
+// generationsSQL returns the query of the generation and the previous
+// generation of the block list of the table $1.$2.
+func generationsSQL() string {
+	return `SELECT generation, prev_generation FROM ` + metadataTableName() + ` WHERE schema_name = $1 AND table_name = $2`
 }
 
 // blockListSQL returns the query of the blocks of the table $1.$2, in key
