@@ -660,7 +660,11 @@ func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []sl
 			return err
 		}
 	}
-	if err := insertBlocks(t.Ctx, tx, info, blocks, hashes); err != nil {
+	starts := make([][]string, len(blocks))
+	for i, b := range blocks {
+		starts[i] = b.Start
+	}
+	if err := insertBlocks(t.Ctx, tx, info, starts, hashes); err != nil {
 		return err
 	}
 	for _, s := range indexSQL(info.schema, info.table, len(info.key)) {
@@ -674,24 +678,22 @@ func (t *Task) storeBlocks(tx pgx.Tx, n *nodeState, info *tableInfo, blocks []sl
 	return err
 }
 
-// insertBlocks adds the blocks with their hashes to the block table. A
-// block is stored by its start: its end is the start of the next block.
-func insertBlocks(ctx context.Context, tx pgx.Tx, info *tableInfo, blocks []slicer.Block, hashes [][]byte) error {
+// insertBlocks adds blocks to the block table: the starts, with nil for the
+// open start, and the hash of each block. A nil hash gives a dirty block
+// without a hash. The end of a block is the start of the next block.
+func insertBlocks(ctx context.Context, tx pgx.Tx, info *tableInfo, starts [][]string, hashes [][]byte) error {
 	n := len(info.key)
-	starts := make([][]*string, n)
-	for k := 0; k < n; k++ {
-		starts[k] = make([]*string, len(blocks))
+	cols := make([][]*string, n)
+	for k := range cols {
+		cols[k] = make([]*string, len(starts))
 	}
-	for i, b := range blocks {
-		if b.Start == nil {
-			continue
-		}
-		for k := 0; k < n; k++ {
-			starts[k][i] = &b.Start[k]
+	for i, s := range starts {
+		for k := range s {
+			cols[k][i] = &s[k]
 		}
 	}
 	var args []any
-	for _, col := range starts {
+	for _, col := range cols {
 		args = append(args, col)
 	}
 	args = append(args, hashes)

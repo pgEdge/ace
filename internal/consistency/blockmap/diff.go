@@ -438,7 +438,7 @@ func sameListGeneration(lists []nodeBlocks) bool {
 func (t *Task) readBlockLists(nodes []*node, q string) ([]nodeBlocks, error) {
 	lists := make([]nodeBlocks, len(nodes))
 	for i, n := range nodes {
-		l, err := t.readNodeBlocks(n, n.tables[q], q)
+		l, err := readNodeBlocks(t.Ctx, n.pool, n.name, n.tables[q])
 		if err != nil {
 			return nil, err
 		}
@@ -447,14 +447,14 @@ func (t *Task) readBlockLists(nodes []*node, q string) ([]nodeBlocks, error) {
 	return lists, nil
 }
 
-// readNodeBlocks returns the block list of the table on node n, with the
-// hashes and the dirty flags of the blocks, and its generation read in the
-// same statement.
-func (t *Task) readNodeBlocks(n *node, info *tableInfo, q string) (nodeBlocks, error) {
-	l := nodeBlocks{node: n.name}
-	rows, err := n.pool.Query(t.Ctx, blockListSQL(info), info.schema, info.table)
+// readNodeBlocks reads with db the block list of the table on the node with
+// the name node, with the hashes and the dirty flags of the blocks, and its
+// generation read in the same statement.
+func readNodeBlocks(ctx context.Context, db queries.DBQuerier, node string, info *tableInfo) (nodeBlocks, error) {
+	l := nodeBlocks{node: node}
+	rows, err := db.Query(ctx, blockListSQL(info), info.schema, info.table)
 	if err != nil {
-		return l, fmt.Errorf("node %s: failed to read the blocks of %s: %w", n.name, q, err)
+		return l, fmt.Errorf("node %s: failed to read the blocks of %s.%s: %w", node, info.schema, info.table, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
