@@ -26,4 +26,8 @@ If you generate an HTML report, ACE generates an interactive report with:
 
 !!! info
 
+    A script can learn the result of a run from its exit code and its run summary file, without reading the log. See [Exit Codes and the Run Summary](exit-codes.md).
+
+!!! info
+
     If you'd like to automate recurring checks, add `--schedule --every=<duration>` to an ad-hoc run or define jobs in `ace.yaml` and launch the scheduler. See [Scheduling ACE Runs](../../scheduling.md) for details.

@@ -58,6 +58,9 @@ type SpockDiffTask struct {
 
 	TaskStore     *taskstore.Store
 	TaskStorePath string
+	// RunSummary, when it is set, gets the outcome of each node pair of the
+	// run.
+	RunSummary *utils.RunSummary
 
 	Ctx context.Context
 }
@@ -407,6 +410,14 @@ func (t *SpockDiffTask) ExecuteTask() (err error) {
 				printDiffDetails(diff.Details, refNodeName, compareNodeName)
 			}
 			t.DiffResult.Diffs[pairKey] = diff
+			if s := t.RunSummary; s != nil {
+				s.Counts.Compared++
+				if diff.Mismatch {
+					s.Counts.Different++
+				} else {
+					s.Counts.Identical++
+				}
+			}
 		}
 	}
 
@@ -431,6 +442,9 @@ func (t *SpockDiffTask) ExecuteTask() (err error) {
 		}
 		logger.Info("Diff report written to %s", outputFileName)
 		t.DiffFilePath = outputFileName
+		if t.RunSummary != nil {
+			t.RunSummary.Results = append(t.RunSummary.Results, outputFileName)
+		}
 	} else {
 		t.DiffFilePath = ""
 	}

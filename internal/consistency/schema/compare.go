@@ -44,19 +44,25 @@ type Divergence struct {
 	// Rank alone would not make the reason obvious. Empty when the
 	// Object/Kind/Property/Rank already say enough.
 	Note string `json:"note,omitempty"`
+
+	// Table is the name of the table that the finding belongs to, as it is in
+	// the list of requested tables. It is empty for a finding outside a
+	// table, such as a type. It is not written to JSON: Object already names
+	// the table for a person to read.
+	Table string `json:"-"`
 }
 
 // FindingKey identifies one finding regardless of which side of a node
 // pair its values landed on, so a caller can count distinct findings across
 // every pair without counting one drift once per pair that sees it.
 //
-// Object+Kind+Property is enough for all but constraints, which
+// ObjectKey+Kind+Property is enough for all but constraints, which
 // compareConstraints reports against the table with no Property: without
 // the definition text a table missing five would count as one. Their
 // values are sorted into the key because the odd node out is NodeA in one
 // pair and NodeB in the next.
 func (d Divergence) FindingKey() string {
-	key := d.Object + "\x00" + d.Kind + "\x00" + d.Property
+	key := d.ObjectKey() + "\x00" + d.Kind + "\x00" + d.Property
 	if d.Kind != "constraint" {
 		return key
 	}
@@ -65,6 +71,17 @@ func (d Divergence) FindingKey() string {
 		lo, hi = hi, lo
 	}
 	return key + "\x00" + lo + "\x00" + hi
+}
+
+// ObjectKey is the Object of a finding, except for a database finding.
+// Each comparison has one database, but the Object of a database finding
+// joins the database names of the two nodes when they differ, so the key of
+// a database finding is its kind alone and is the same in every node pair.
+func (d Divergence) ObjectKey() string {
+	if d.Kind == "database" {
+		return d.Kind
+	}
+	return d.Object
 }
 
 // Compare finds every structural difference between two Snapshots, for the
@@ -99,7 +116,7 @@ func Compare(schemaName string, tables []string, a, b Snapshot) []Divergence {
 				qualified = schemaName + "." + table
 			}
 			out = append(out, Divergence{
-				Object: qualified, Kind: "table",
+				Object: qualified, Kind: "table", Table: table,
 				NodeA: a.Node, NodeB: b.Node,
 				ValueOnA: presence(aOK), ValueOnB: presence(bOK),
 				Rank: RankAbsent,
@@ -109,10 +126,14 @@ func Compare(schemaName string, tables []string, a, b Snapshot) []Divergence {
 		}
 		qualified := aTable.Name
 
+		start := len(out)
 		out = append(out, compareTableProperties(schemaName, table, qualified, a, b)...)
 		out = append(out, compareColumns(schemaName, table, a, b)...)
 		out = append(out, compareKey(schemaName, table, qualified, a, b)...)
 		out = append(out, compareConstraints(schemaName, table, qualified, a, b)...)
+		for i := start; i < len(out); i++ {
+			out[i].Table = table
+		}
 	}
 
 	out = append(out, compareReferencedTypes(a, b)...)

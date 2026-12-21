@@ -2024,3 +2024,23 @@ func (t *TableDiffTask) AddPrimaryKeyToDiffSummary() {
 		t.DiffResult.Summary.PrimaryKey = t.Key
 	}
 }
+
+// ResultBase returns the base name of the result of the last run, or "" if
+// the run stopped before it named its result.
+func (t *TableDiffTask) ResultBase() string {
+	if t.result == nil {
+		return ""
+	}
+	return t.result.Base()
+}
+
+// ResultDir returns the result directory that the last run published, or ""
+// if it published none.
+func (t *TableDiffTask) ResultDir() string {
+	return t.DiffResultDir
+}
+
+// AddToSummary records the table of the last run in s as a compared table.
+func (t *TableDiffTask) AddToSummary(s *utils.RunSummary) {
+	s.AddTable(t.DiffResultDir, t.DiffResult.Summary.DiffRowsCount)
+}

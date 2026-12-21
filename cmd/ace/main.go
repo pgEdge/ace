@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,12 @@ func main() {
 	app := cli.SetupCLI(version)
 	err := app.Run(context.Background(), os.Args)
 	if err != nil {
+		// An exit code without an error is a result, such as differences
+		// found by a diff, and the command has already logged it.
+		var result *utils.ExitCodeError
+		if errors.As(err, &result) && result.Err == nil {
+			os.Exit(result.Code)
+		}
 		logger.Error("%v", err)
 
 		// Default exit code is 1. A command can carry a more specific

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strings"
 
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/logger"
 )
 
@@ -40,9 +41,13 @@ type DiffSummary struct {
 	FailedTables   []FailedTableInfo
 	MissingTables  []MissingTableInfo
 	SkippedTables  []string
-	// NoPrivilegeSkips counts the SkippedTables entries added by
-	// SkipIfUnreadable.
-	NoPrivilegeSkips int
+	// UnreadableTables are the SkippedTables entries of the tables that the
+	// user cannot read, each with its error.
+	UnreadableTables []FailedTableInfo
+	// ResultDirs are the result directories of the tables that differ, and
+	// RowsDifferent the number of differing rows of all tables.
+	ResultDirs    []string
+	RowsDifferent int64
 }
 
 // SkipIfUnreadable records table as skipped when err says the user cannot
@@ -58,12 +63,48 @@ func (s *DiffSummary) SkipIfUnreadable(table string, err error, quiet bool) bool
 	}
 	s.SkippedTables = append(s.SkippedTables,
 		fmt.Sprintf("%s (no SELECT privilege on %s)", table, privErr.Node))
-	s.NoPrivilegeSkips++
+	s.UnreadableTables = append(s.UnreadableTables, FailedTableInfo{Table: table, Err: err})
 	return true
 }
 
-// PrintAndFinalize logs the summary and returns an error if any tables failed.
-// The label identifies the scope (e.g. "schema public" or "repset default").
+// AddCompared records table as compared by td, as matched or as differed.
+func (s *DiffSummary) AddCompared(table string, td *TableDiffTask) {
+	if td.DiffResult.Summary.DiffPairs() == 0 {
+		s.MatchedTables = append(s.MatchedTables, table)
+	} else {
+		s.DifferedTables = append(s.DifferedTables, table)
+	}
+	if td.DiffResultDir != "" {
+		s.ResultDirs = append(s.ResultDirs, td.DiffResultDir)
+	}
+	for _, n := range td.DiffResult.Summary.DiffRowsCount {
+		s.RowsDifferent += int64(n)
+	}
+}
+
+// FillRunSummary records the outcome of the tables in r. A table that failed
+// or that the user cannot read is a failure of r.
+func (s *DiffSummary) FillRunSummary(r *utils.RunSummary) {
+	r.Counts.Compared = len(s.MatchedTables) + len(s.DifferedTables)
+	r.Counts.Identical = len(s.MatchedTables)
+	r.Counts.Different = len(s.DifferedTables)
+	r.Counts.Missing = len(s.MissingTables)
+	r.Counts.Failed = len(s.FailedTables) + len(s.UnreadableTables)
+	for _, ft := range s.FailedTables {
+		r.AddFailure(ft.Table, ft.Err)
+	}
+	for _, ft := range s.UnreadableTables {
+		r.AddFailure(ft.Table, ft.Err)
+	}
+	r.Results = append(r.Results, s.ResultDirs...)
+	r.AddRows(s.RowsDifferent)
+}
+
+// PrintAndFinalize logs the summary. It returns a utils.IncompleteError if
+// some tables failed, or if it compared no table and skipped some tables
+// that the user cannot read. The error reports the result to the task
+// store; the exit code of the command comes from the facts of the run. The
+// label identifies the scope (e.g. "schema public" or "repset default").
 func (s *DiffSummary) PrintAndFinalize(commandName, label string) error {
 	total := len(s.MatchedTables) + len(s.DifferedTables) + len(s.FailedTables) +
 		len(s.SkippedTables) + len(s.MissingTables)
@@ -102,12 +143,16 @@ func (s *DiffSummary) PrintAndFinalize(commandName, label string) error {
 			logger.Error("    - %s: %v", ft.Table, ft.Err)
 			names = append(names, ft.Table)
 		}
-		return fmt.Errorf("%d table(s) failed during %s: %v", len(s.FailedTables), commandName, names)
+		return &utils.IncompleteError{
+			Err: fmt.Errorf("%d table(s) failed during %s: %v", len(s.FailedTables), commandName, names),
+		}
 	}
 	// Skipping what the user cannot read must not turn a run that
 	// compared nothing into a success.
-	if s.NoPrivilegeSkips > 0 && len(s.MatchedTables)+len(s.DifferedTables) == 0 {
-		return fmt.Errorf("%s compared no tables in %s: the user cannot read any of them", commandName, label)
+	if len(s.UnreadableTables) > 0 && len(s.MatchedTables)+len(s.DifferedTables) == 0 {
+		return &utils.IncompleteError{
+			Err: fmt.Errorf("%s compared no tables in %s: the user cannot read any of them", commandName, label),
+		}
 	}
 
 	return nil

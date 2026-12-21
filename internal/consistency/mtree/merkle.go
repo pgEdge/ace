@@ -3689,3 +3689,24 @@ func (m *MerkleTreeTask) createLeafIndex(tx pgx.Tx, mtreeTable string) error {
 	}
 	return sp.Commit(m.Ctx)
 }
+
+// ResultBase returns the base name of the result of the last table-diff, or
+// "" if the run stopped before it named its result.
+func (m *MerkleTreeTask) ResultBase() string {
+	if m.result == nil {
+		return ""
+	}
+	return m.result.Base()
+}
+
+// ResultDir returns the result directory that the last table-diff
+// published, or "" if it published none.
+func (m *MerkleTreeTask) ResultDir() string {
+	return m.DiffResultDir
+}
+
+// AddToSummary records the table of the last table-diff in s as a compared
+// table.
+func (m *MerkleTreeTask) AddToSummary(s *utils.RunSummary) {
+	s.AddTable(m.DiffResultDir, m.DiffResult.Summary.DiffRowsCount)
+}

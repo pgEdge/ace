@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
@@ -1099,12 +1100,6 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 	task.BlockSize = int(blockSizeInt)
 	task.ConcurrencyFactor = cmd.Float64("concurrency-factor")
 	task.MaxConnections = cmd.Int("max-connections")
-	if task.BlockTimeout, err = timeoutFlag(cmd, "block-timeout"); err != nil {
-		return err
-	}
-	if task.RunTimeout, err = timeoutFlag(cmd, "run-timeout"); err != nil {
-		return err
-	}
 	task.Slicer = cmd.String("slicer")
 	task.CompareUnitSize = cmd.Int("compare-unit-size")
 	task.Output = strings.ToLower(cmd.String("output"))
@@ -1121,10 +1116,24 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 	task.Until = cmd.String("until")
 	task.QuietMode = cmd.Bool("quiet")
 	task.OverrideBlockSize = cmd.Bool("override-block-size")
+	if !scheduleEnabled {
+		run := startRun(commandName(cmd), task.QualifiedTableName, tableFacts(task),
+			func(start time.Time) string {
+				return tableResultBase(task.ResultBase(), task.QualifiedTableName, start)
+			})
+		defer run.finish(&err)
+	}
 	ctx, stop := signalContext(context.Background())
 	defer stop()
 	defer func() { err = withStopCause(ctx, err) }()
 	task.Ctx = ctx
+
+	if task.BlockTimeout, err = timeoutFlag(cmd, "block-timeout"); err != nil {
+		return err
+	}
+	if task.RunTimeout, err = timeoutFlag(cmd, "run-timeout"); err != nil {
+		return err
+	}
 
 	if err := task.Validate(); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
@@ -1408,13 +1417,19 @@ func MtreeUpdateCLI(cmd *cli.Command) error {
 	return nil
 }
 
-func MtreeDiffCLI(cmd *cli.Command) error {
+// MtreeDiffCLI compares the Merkle trees of a table on the nodes and writes
+// the summary of the run.
+func MtreeDiffCLI(cmd *cli.Command) (err error) {
 	args := cmd.Args().Slice()
 	clusterName, positional, err := resolveClusterArg("mtree diff", "<table>", "[cluster] <table>", 1, args)
 	if err != nil {
 		return err
 	}
 	task := mtree.NewMerkleTreeTask()
+	run := startRun(commandName(cmd), positional[0], tableFacts(task), func(start time.Time) string {
+		return tableResultBase(task.ResultBase(), positional[0], start)
+	})
+	defer run.finish(&err)
 	task.ClusterName = clusterName
 	task.QualifiedTableName = positional[0]
 	task.DBName = cmd.String("dbname")
@@ -1455,6 +1470,13 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 		return err
 	}
 	task := diff.NewTableDiffTask()
+	// The table comes from the diff file, so the summary gets it at the end.
+	facts := tableFacts(task)
+	run := startRun(commandName(cmd), "", func(s *utils.RunSummary, err error) {
+		s.Target = task.QualifiedTableName
+		facts(s, err)
+	}, func(time.Time) string { return task.ResultBase() })
+	defer run.finish(&err)
 	task.TaskID = uuid.NewString()
 	task.Mode = "rerun"
 	task.ClusterName = clusterName
@@ -1573,13 +1595,24 @@ func TableRepairCLI(cmd *cli.Command) error {
 	return nil
 }
 
-func SpockDiffCLI(cmd *cli.Command) error {
+// SpockDiffCLI compares the Spock configuration of the nodes and writes the
+// summary of the run.
+func SpockDiffCLI(cmd *cli.Command) (err error) {
 	args := cmd.Args().Slice()
 	clusterName, _, err := resolveClusterArg("spock-diff", "", "[cluster]", 0, args)
 	if err != nil {
 		return err
 	}
 	task := diff.NewSpockDiffTask()
+	command := commandName(cmd)
+	run := startRun(command, clusterName, nil, func(start time.Time) string {
+		if base := strings.TrimSuffix(task.DiffFilePath, ".json"); base != "" {
+			return base
+		}
+		return utils.SummaryBase(command, "", start)
+	})
+	task.RunSummary = run.RunSummary
+	defer run.finish(&err)
 	task.ClusterName = clusterName
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
@@ -1629,6 +1662,11 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	task.Quiet = cmd.Bool("quiet")
 	task.DDLOnly = cmd.Bool("ddl-only")
 	task.Compare = cmd.String("compare")
+	if !scheduleEnabled {
+		run := startRun(commandName(cmd), task.SchemaName, nil, nil)
+		task.RunSummary = run.RunSummary
+		defer run.finish(&err)
+	}
 	ctx, stop := signalContext(context.Background())
 	defer stop()
 	defer func() { err = withStopCause(ctx, err) }()
@@ -1724,6 +1762,11 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	task.SkipTables = cmd.String("skip-tables")
 	task.SkipFile = cmd.String("skip-file")
 	task.Quiet = cmd.Bool("quiet")
+	if !scheduleEnabled {
+		run := startRun(commandName(cmd), task.RepsetName, nil, nil)
+		task.RunSummary = run.RunSummary
+		defer run.finish(&err)
+	}
 	ctx, stop := signalContext(context.Background())
 	defer stop()
 	defer func() { err = withStopCause(ctx, err) }()

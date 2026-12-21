@@ -23,8 +23,8 @@ table instead of its data or its mere presence.
 | `--dbname` | `-d` | Database name |  |
 | `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
 | `--compare <data\|structure>` |  | What to compare: `data` (default, per-table data diff) or `structure` (compares table definitions instead of data; see below). |
-| `--skip-tables` | `-T` | Comma list of tables to exclude. Applies to `--compare=structure` too. |  |
-| `--skip-file` | `-s` | File with list of tables to exclude. Applies to `--compare=structure` too. |  |
+| `--skip-tables` | `-T` | Comma list of tables to exclude, in every mode. An excluded table and its indexes are not compared and not reported as missing. |  |
+| `--skip-file` | `-s` | File with list of tables to exclude, in the same way as `--skip-tables`. |  |
 | `--block-size <int>` | `-b` | Rows per block when diffing tables. Default `100000`. |
 | `--concurrency-factor <float>` | `-c` | CPU ratio for the comparison of the blocks that differ (0.0–4.0); the number of hash workers comes from `--max-connections`. Default `0.5`. |
 | `--compare-unit-size <int>` | `-u` | Deprecated: no longer used. ACE accepts it and writes a warning. |

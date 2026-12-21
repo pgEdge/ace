@@ -1065,7 +1065,14 @@ func GetFunctionsInSchema(ctx context.Context, db DBQuerier, schema string) ([]s
 	return functions, nil
 }
 
-func GetIndicesInSchema(ctx context.Context, db DBQuerier, schema string) ([]string, error) {
+// IndexName is the name of an index and the name of its table.
+type IndexName struct {
+	Name  string
+	Table string
+}
+
+// GetIndicesInSchema lists the indexes in a schema, each with its table.
+func GetIndicesInSchema(ctx context.Context, db DBQuerier, schema string) ([]IndexName, error) {
 	sql, err := RenderSQL(SQLTemplates.GetIndicesInSchema, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render GetIndicesInSchema SQL: %w", err)
@@ -1077,13 +1084,13 @@ func GetIndicesInSchema(ctx context.Context, db DBQuerier, schema string) ([]str
 	}
 	defer rows.Close()
 
-	var indices []string
+	var indices []IndexName
 	for rows.Next() {
-		var indexName string
-		if err := rows.Scan(&indexName); err != nil {
+		var idx IndexName
+		if err := rows.Scan(&idx.Name, &idx.Table); err != nil {
 			return nil, fmt.Errorf("failed to scan index name: %w", err)
 		}
-		indices = append(indices, indexName)
+		indices = append(indices, idx)
 	}
 
 	if err := rows.Err(); err != nil {

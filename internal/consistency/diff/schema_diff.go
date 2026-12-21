@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +61,9 @@ type SchemaDiffCmd struct {
 	// per-table data diff) or CompareStructure (structural comparison via
 	// internal/consistency/schema).
 	Compare string
+	// RunSummary, when it is set, gets the outcome of each object of the
+	// run.
+	RunSummary *utils.RunSummary
 
 	skipTablesList []string
 	// checksRun records that RunChecks already ran for this task, so
@@ -191,6 +195,12 @@ func (c *SchemaDiffCmd) parseSkipList() error {
 	}
 	c.skipTablesList = tables
 	return nil
+}
+
+// skipsTable reports whether --skip-tables or --skip-file names the table
+// name. The name has no schema.
+func (c *SchemaDiffCmd) skipsTable(name string) bool {
+	return slices.Contains(c.skipTablesList, name)
 }
 
 // resolveCompareMode settles c.Compare before anything else runs.
@@ -363,36 +373,17 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 		}
 	}
 
-	// For --compare=structure, a table named by --skip-tables/--skip-file
-	// must be left out of missing-table reporting too, not only out of the
-	// per-table comparison. Otherwise a table the user explicitly excluded
-	// would still show up as "missing on some nodes" and still force
-	// schema.ExitIncompatible in schemaStructureDiff. This check must run
-	// here, before schema.Qualify turns the raw table name into its
-	// quoted, schema-qualified display form: c.skipTablesList holds the
-	// raw, unqualified form (see parseSkipList), and matching against the
-	// display form would miss any name that needs quoting.
-	//
-	// compare=data keeps its old behavior: a table missing on some nodes is
-	// still reported there even if --skip-tables named it, since that mode
-	// only uses the skip list to leave a table out of the per-table data
-	// diff (see the skip check around the tableList loop below), not to
-	// hide the fact that its presence is asymmetric across nodes.
-	skipForMissingReport := make(map[string]bool, len(c.skipTablesList))
-	if c.Compare == CompareStructure {
-		for _, t := range c.skipTablesList {
-			skipForMissingReport[t] = true
-		}
-	}
-
-	// Partition into common (all nodes) vs partial (some nodes).
+	// Partition into common (all nodes) vs partial (some nodes). A table
+	// named by --skip-tables or --skip-file is not an object of the run in
+	// any mode, so it is not reported as missing either. The check uses the
+	// raw name, not the quoted name for display.
 	var commonTables []string
 	var missingTables []MissingTableInfo
 	for table, presence := range tablePresence {
 		if len(presence) == len(nodeNames) {
 			commonTables = append(commonTables, table)
 		} else {
-			if skipForMissingReport[table] {
+			if c.skipsTable(table) {
 				continue
 			}
 			var presentOn, missingFrom []string
@@ -421,12 +412,71 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 	// An empty schema is a finding for --compare=data but not for
 	// --compare=structure: nodes agreeing on an empty schema should exit 0,
 	// not the same code an unreachable node gets.
-	if len(c.tableList) == 0 && len(c.missingTables) == 0 && c.Compare != CompareStructure {
+	if len(tablePresence) == 0 && c.Compare != CompareStructure {
 		return fmt.Errorf("no tables found in schema %s", c.SchemaName)
 	}
 
 	c.checksRun = true
 	return nil
+}
+
+// addNodeFailure records in the run summary, when there is one, that the
+// node name could not be read because of err.
+func (task *SchemaDiffCmd) addNodeFailure(name string, err error) {
+	if task.RunSummary != nil {
+		task.RunSummary.AddFailure("node "+name, err)
+	}
+}
+
+// countSchemaObjects counts in s the objects of the schema reports of the
+// nodes. An object that every node has is identical; any other object is
+// missing. Two or more reports are compared even when they have no objects,
+// so they give the run a verdict.
+func countSchemaObjects(s *utils.RunSummary, reports []NodeSchemaReport) {
+	if len(reports) < 2 {
+		return
+	}
+	s.Verdict = true
+	seen := make(map[string]int)
+	for _, r := range reports {
+		for kind, names := range map[string][]string{
+			"table":    r.Objects.Tables,
+			"view":     r.Objects.Views,
+			"function": r.Objects.Functions,
+			"index":    r.Objects.Indices,
+		} {
+			for _, name := range names {
+				seen[kind+" "+name]++
+			}
+		}
+	}
+	for _, n := range seen {
+		if n == len(reports) {
+			s.Counts.Compared++
+			s.Counts.Identical++
+		} else {
+			s.Counts.Missing++
+		}
+	}
+}
+
+// countStructureObjects counts in s the objects of a structure comparison.
+// The objects are the tables, and the objects outside a table that have a
+// finding, such as a type. A table is different when some finding belongs
+// to it.
+func countStructureObjects(s *utils.RunSummary, tables []string, divs []schema.Divergence) {
+	differentTables := make(map[string]bool)
+	differentOutside := make(map[string]bool)
+	for _, d := range divs {
+		if d.Table != "" {
+			differentTables[d.Table] = true
+		} else {
+			differentOutside[d.ObjectKey()] = true
+		}
+	}
+	s.Counts.Compared = len(tables) + len(differentOutside)
+	s.Counts.Different = len(differentTables) + len(differentOutside)
+	s.Counts.Identical = s.Counts.Compared - s.Counts.Different
 }
 
 func (task *SchemaDiffCmd) schemaObjectDiff() error {
@@ -446,13 +496,15 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 		pool, err := auth.GetClusterNodeConnection(task.Ctx, nodeWithDBInfo, auth.ConnectionOptions{PoolSize: task.MaxConnections})
 		if err != nil {
 			logger.Warn("could not connect to node %s: %v. Skipping.", nodeName, err)
+			task.addNodeFailure(nodeName, err)
 			continue
 		}
 		defer pool.Close()
 
-		objects, err := getObjectsForSchema(task.Ctx, pool, task.SchemaName)
+		objects, err := getObjectsForSchema(task.Ctx, pool, task.SchemaName, task.skipsTable)
 		if err != nil {
 			logger.Warn("could not get schema objects for node %s: %v. Skipping.", nodeName, err)
+			task.addNodeFailure(nodeName, err)
 			continue
 		}
 
@@ -460,6 +512,9 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 			NodeName: nodeName,
 			Objects:  *objects,
 		})
+	}
+	if task.RunSummary != nil {
+		countSchemaObjects(task.RunSummary, allNodeObjects)
 	}
 
 	// A stop of the command, for example by a signal, makes the queries
@@ -470,10 +525,11 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 	}
 
 	// The loop above skips a node that cannot be read, so fewer than two
-	// nodes can be left here even when more were selected.
+	// nodes can be left here even when more were selected. Such a run
+	// compares nothing and has no verdict, so it is an error.
 	if len(allNodeObjects) < 2 {
-		fmt.Println("{\"status\": \"Not enough nodes to compare (at least 2 required).\"}")
-		return nil
+		return fmt.Errorf("schema-diff could read %d of %d selected node(s), and it needs at least two nodes to compare",
+			len(allNodeObjects), len(task.clusterNodes))
 	}
 
 	finalReport := make(map[string]NodeComparisonReport)
@@ -559,9 +615,9 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 // the exit code) entirely. task.tableList itself is left untouched -
 // RunChecks built it once for the whole run - so this function derives its
 // own filtered compareTables instead. A table missing on some nodes is
-// excluded the same way: RunChecks already leaves a skipped table out of
-// task.missingTables (for this mode only), so it does not appear in the
-// report and does not force schema.ExitIncompatible.
+// excluded the same way: task.missingTables has no skipped table, so such a
+// table does not appear in the report and does not force
+// schema.ExitIncompatible.
 //
 // --output=json switches what is printed from the prose report to a
 // StructureDiffReport, for a script that wants the findings structured
@@ -637,14 +693,10 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 
 	compareTables := task.tableList
 	if len(task.skipTablesList) > 0 {
-		skip := make(map[string]bool, len(task.skipTablesList))
-		for _, t := range task.skipTablesList {
-			skip[t] = true
-		}
 		var skipped []string
 		compareTables = make([]string, 0, len(task.tableList))
 		for _, t := range task.tableList {
-			if skip[t] {
+			if task.skipsTable(t) {
 				skipped = append(skipped, t)
 				continue
 			}
@@ -672,6 +724,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 	// for one drifted column reads as two problems.
 	distinctFindings := make(map[string]bool)
 	var report strings.Builder
+	var allDivs []schema.Divergence
 	comparisons := make([]StructureComparisonReport, 0, len(conns)*(len(conns)-1)/2)
 
 	// Tables missing from some nodes are reported first, since a schema
@@ -702,6 +755,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 			if code := schema.WorstExitCode(divs); code > worst {
 				worst = code
 			}
+			allDivs = append(allDivs, divs...)
 
 			fmt.Fprintf(&report, "=== %s vs %s ===\n", a, b)
 			switch {
@@ -722,6 +776,12 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 				report.WriteString("\n")
 			}
 		}
+	}
+
+	if s := task.RunSummary; s != nil {
+		countStructureObjects(s, compareTables, allDivs)
+		s.Counts.Missing = len(task.missingTables)
+		s.Rank = worst
 	}
 
 	if strings.EqualFold(task.Output, utils.DiffOutputJSON) {
@@ -858,7 +918,7 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 				"tables_total":   len(task.tableList),
 				"tables_diffed":  tablesProcessed,
 				"tables_failed":  tablesFailed,
-				"tables_skipped": len(skippedTables) + summary.NoPrivilegeSkips,
+				"tables_skipped": len(skippedTables) + len(summary.UnreadableTables),
 				"compare":        task.Compare,
 				"ddl_only":       task.DDLOnly,
 			}
@@ -917,17 +977,10 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 			break
 		}
 
-		var skipped bool
-		for _, skip := range task.skipTablesList {
-			if skip == tableName {
-				if !task.Quiet {
-					logger.Info("Skipping table: %s", tableName)
-				}
-				skipped = true
-				break
+		if task.skipsTable(tableName) {
+			if !task.Quiet {
+				logger.Info("Skipping table: %s", tableName)
 			}
-		}
-		if skipped {
 			skippedTables = append(skippedTables, fmt.Sprintf("%s.%s", task.SchemaName, tableName))
 			continue
 		}
@@ -978,17 +1031,16 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 			continue
 		}
 
-		if tdTask.DiffResult.Summary.DiffPairs() > 0 {
-			summary.DifferedTables = append(summary.DifferedTables, qualifiedTableName)
-		} else {
-			summary.MatchedTables = append(summary.MatchedTables, qualifiedTableName)
-		}
+		summary.AddCompared(qualifiedTableName, tdTask)
 		tablesProcessed++
 	}
 
 	summary.FailedTables = failedTables
 	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)
 	summary.MissingTables = task.missingTables
+	if task.RunSummary != nil {
+		summary.FillRunSummary(task.RunSummary)
+	}
 	summaryErr := summary.PrintAndFinalize("Schema diff", "schema "+task.SchemaName)
 	if cause := stopCause(task.Ctx); cause != nil {
 		return fmt.Errorf("schema diff stopped before all tables were compared: %w", cause)
@@ -1024,13 +1076,13 @@ func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd 
 	return clone
 }
 
-func getObjectsForSchema(ctx context.Context, pool *pgxpool.Pool, schemaName string) (*SchemaObjects, error) {
+// getObjectsForSchema reads the objects of schemaName on one node. It omits
+// each table that skip names and the indexes of such a table.
+func getObjectsForSchema(ctx context.Context, pool *pgxpool.Pool, schemaName string, skip func(string) bool) (*SchemaObjects, error) {
 	tables, err := queries.GetTablesInSchema(ctx, pool, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("could not query tables: %w", err)
 	}
-	var tableNames []string
-	tableNames = append(tableNames, tables...)
 
 	views, err := queries.GetViewsInSchema(ctx, pool, schemaName)
 	if err != nil {
@@ -1050,13 +1102,23 @@ func getObjectsForSchema(ctx context.Context, pool *pgxpool.Pool, schemaName str
 	if err != nil {
 		return nil, fmt.Errorf("could not query indices: %w", err)
 	}
-	var indexNames []string
-	indexNames = append(indexNames, indices...)
+	return newSchemaObjects(tables, viewNames, functionSignatures, indices, skip), nil
+}
 
-	return &SchemaObjects{
-		Tables:    tableNames,
-		Views:     viewNames,
-		Functions: functionSignatures,
-		Indices:   indexNames,
-	}, nil
+// newSchemaObjects returns the objects of one node without each table that
+// skip names and without the indexes of such a table.
+func newSchemaObjects(tables, views, functions []string, indices []queries.IndexName,
+	skip func(string) bool) *SchemaObjects {
+	objects := &SchemaObjects{Views: views, Functions: functions}
+	for _, t := range tables {
+		if !skip(t) {
+			objects.Tables = append(objects.Tables, t)
+		}
+	}
+	for _, idx := range indices {
+		if !skip(idx.Table) {
+			objects.Indices = append(objects.Indices, idx.Name)
+		}
+	}
+	return objects
 }

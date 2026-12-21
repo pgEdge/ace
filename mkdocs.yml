@@ -66,6 +66,7 @@ nav:
       - schema-diff: commands/diff/schema-diff.md
       - spock-diff: commands/diff/spock-diff.md
       - table-rerun: commands/diff/table-rerun.md
+      - Exit codes and the run summary: commands/diff/exit-codes.md
     - Repair Commands:
       - Overview: commands/repair/index.md
       - table-repair: commands/repair/table-repair.md

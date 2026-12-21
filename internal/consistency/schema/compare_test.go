@@ -1474,3 +1474,61 @@ func TestFindingKey_DistinguishesPropertiesOnOneObject(t *testing.T) {
 		t.Fatalf("type and notnull on one column collapsed to one key: %q", typeDrift.FindingKey())
 	}
 }
+
+// TestCompare_FindingsCarryTheirTable: a finding about a table or a part of
+// it names the requested table, also when neither snapshot has the table.
+// A finding about a type names no table.
+func TestCompare_FindingsCarryTheirTable(t *testing.T) {
+	orders := "public.orders"
+	a := newSnapshot("n1").table(orders).
+		column(orders, "id", baseColumnProps()...).
+		column(orders, "discount", baseColumnProps()...).
+		key(orders).constraints(orders).
+		enum("public.mood", "happy").build()
+	b := newSnapshot("n2").table(orders).
+		column(orders, "id", baseColumnProps()...).
+		key(orders).constraints(orders).
+		enum("public.mood", "sad").build()
+
+	divs := Compare("public", []string{"orders", "Gone"}, a, b)
+
+	if d := findDivergence(t, divs, orders+".discount", ""); d.Table != "orders" {
+		t.Fatalf("column finding: want table %q, got %q", "orders", d.Table)
+	}
+	if d := findDivergence(t, divs, "public.Gone", ""); d.Table != "Gone" {
+		t.Fatalf("finding for a table absent on both nodes: want table %q, got %q", "Gone", d.Table)
+	}
+	if d := findDivergence(t, divs, "public.mood", "labels"); d.Table != "" {
+		t.Fatalf("type finding: want no table, got %q", d.Table)
+	}
+}
+
+// TestDatabaseLocaleKeysIgnoreDatabaseNames: three nodes name their
+// databases differently and one of them has another collation. The two
+// pairs that see the difference print different names, but they report
+// one object and one finding.
+func TestDatabaseLocaleKeysIgnoreDatabaseNames(t *testing.T) {
+	n1 := newSnapshot("n1").locale("db1", "C", "C", "c", "").build()
+	n2 := newSnapshot("n2").locale("db2", "C", "C", "c", "").build()
+	n3 := newSnapshot("n3").locale("db3", "en_US.UTF-8", "C", "c", "").build()
+
+	printed := make(map[string]bool)
+	objects := make(map[string]bool)
+	findings := make(map[string]bool)
+	for _, pair := range [][2]Snapshot{{n1, n2}, {n1, n3}, {n2, n3}} {
+		for _, d := range Compare("public", nil, pair[0], pair[1]) {
+			printed[d.Object] = true
+			objects[d.ObjectKey()] = true
+			findings[d.FindingKey()] = true
+		}
+	}
+	if len(printed) != 2 {
+		t.Fatalf("want two printed names, one per pair, got %v", printed)
+	}
+	if len(objects) != 1 {
+		t.Fatalf("want one object key for the database, got %v", objects)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("want one finding key for lc_collate, got %v", findings)
+	}
+}

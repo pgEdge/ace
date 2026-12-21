@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +66,8 @@ type RepsetDiffCmd struct {
 	// sample. Empty means table_diff.slicer from the config, or auto.
 	Slicer string
 	Ctx    context.Context
+	// RunSummary, when it is set, gets the outcome of each table of the run.
+	RunSummary *utils.RunSummary
 
 	ClientRole   string
 	InvokeMethod string
@@ -122,6 +125,14 @@ func (c *RepsetDiffCmd) parseSkipList() error {
 	return nil
 }
 
+// skipsTable reports whether --skip-tables or --skip-file names the table
+// name. The name has its schema.
+func (c *RepsetDiffCmd) skipsTable(name string) bool {
+	return slices.ContainsFunc(c.skipTablesList, func(s string) bool {
+		return strings.TrimSpace(s) == name
+	})
+}
+
 func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 	if !skipValidation {
 		if err := c.Validate(); err != nil {
@@ -141,30 +152,22 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 	}
 
 	// Query repset tables from every node that has the repset and build a union.
-	// In a uni-directional setup the repset may only exist on the publisher, but
-	// the tables themselves exist on all nodes, so we still diff them across
-	// every node.
+	// In a uni-directional setup the repset may only exist on the publisher,
+	// so every node is checked for the tables of the union.
 	tablePresence := make(map[string]map[string]bool)
+	relNames := make(map[string]queries.QualifiedName)
 	// unsupported records relations refused by the pre-check on any node,
 	// keyed by qualified name, with the node and reason. A relation that is
 	// a plain heap table on one node but has a foreign child on another must
 	// be left out everywhere, or table-diff fails the run on the second node.
 	unsupported := make(map[string]string) // table -> {nodeName: true}
-	var repsetNodeNames []string
+	var repsetNodeNames, clusterNodeNames []string
 
 	for _, nodeInfo := range c.clusterNodes {
 		nodeName := nodeInfo["Name"].(string)
+		clusterNodeNames = append(clusterNodeNames, nodeName)
 
-		nodeWithDBInfo := make(map[string]any)
-		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, c.database)
-		if portVal, ok := nodeWithDBInfo["Port"]; ok {
-			if portFloat, isFloat := portVal.(float64); isFloat {
-				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
-			}
-		}
-
-		pool, err := auth.GetClusterNodeConnection(c.Ctx, nodeWithDBInfo, c.connOpts())
+		pool, err := auth.GetClusterNodeConnection(c.Ctx, c.nodeConnInfo(nodeInfo), c.connOpts())
 		if err != nil {
 			return fmt.Errorf("could not connect to node %s: %w", nodeName, err)
 		}
@@ -211,7 +214,9 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 			}
 			if tree == nil {
 				logger.Warn("Table %s is in repset %s on node %s but was not found in the catalog", t, c.RepsetName, nodeName)
-			} else if reason := tree.UnsupportedReason(); reason != "" {
+				continue
+			}
+			if reason := tree.UnsupportedReason(); reason != "" {
 				logger.Info("Skipping %s in repset %s on node %s: %s", t, c.RepsetName, nodeName, reason)
 				if _, seen := unsupported[t]; !seen {
 					unsupported[t] = fmt.Sprintf("%s on node %s", reason, nodeName)
@@ -222,6 +227,7 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 				tablePresence[t] = make(map[string]bool)
 			}
 			tablePresence[t][nodeName] = true
+			relNames[t] = rel
 		}
 		pool.Close()
 	}
@@ -239,42 +245,121 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 		}
 	}
 
-	// Build the full table list (union) and track tables not in the repset
-	// on every node. All tables are still diffed (the data exists on all
-	// nodes), but asymmetric repset membership is reported in the summary.
-	var allTables []string
-	var missingTables []MissingTableInfo
-	for table, presence := range tablePresence {
-		allTables = append(allTables, table)
-		if len(presence) < len(repsetNodeNames) {
-			var presentOn, missingFrom []string
-			for _, n := range repsetNodeNames {
-				if presence[n] {
-					presentOn = append(presentOn, n)
-				} else {
-					missingFrom = append(missingFrom, n)
-				}
-			}
-			missingTables = append(missingTables, MissingTableInfo{
-				Table:       table,
-				PresentOn:   presentOn,
-				MissingFrom: missingFrom,
-			})
-		}
+	absentOn, err := c.findAbsentTables(tablePresence, relNames)
+	if err != nil {
+		return err
 	}
-	sort.Strings(allTables)
-	sort.Slice(missingTables, func(i, j int) bool {
-		return missingTables[i].Table < missingTables[j].Table
-	})
+	c.tableList, c.missingTables = splitRepsetTables(tablePresence, absentOn, repsetNodeNames, clusterNodeNames)
 
-	c.tableList = allTables
-	c.missingTables = missingTables
-
-	if len(c.tableList) == 0 {
+	if len(c.tableList) == 0 && len(c.missingTables) == 0 {
 		return fmt.Errorf("no tables found in repset %s", c.RepsetName)
 	}
+	// A table named by --skip-tables or --skip-file is not an object of the
+	// run, so it is not reported as missing either.
+	c.missingTables = slices.DeleteFunc(c.missingTables, func(m MissingTableInfo) bool {
+		return c.skipsTable(m.Table)
+	})
 
 	return nil
+}
+
+// nodeConnInfo returns the connection details of nodeInfo with the database
+// credentials of the command.
+func (c *RepsetDiffCmd) nodeConnInfo(nodeInfo map[string]any) map[string]any {
+	info := make(map[string]any)
+	maps.Copy(info, nodeInfo)
+	utils.ApplyDatabaseCredentials(info, c.database)
+	if portVal, ok := info["Port"]; ok {
+		if portFloat, isFloat := portVal.(float64); isFloat {
+			info["Port"] = strconv.Itoa(int(portFloat))
+		}
+	}
+	return info
+}
+
+// findAbsentTables returns, for each table of presence that some cluster
+// nodes do not have, the set of those nodes. A node that has the table in
+// its copy of the replication set has the table, so only the other nodes
+// are checked.
+func (c *RepsetDiffCmd) findAbsentTables(presence map[string]map[string]bool,
+	rels map[string]queries.QualifiedName) (map[string]map[string]bool, error) {
+	absentOn := make(map[string]map[string]bool)
+	for _, nodeInfo := range c.clusterNodes {
+		nodeName := nodeInfo["Name"].(string)
+		var toCheck []string
+		for t, nodes := range presence {
+			if !nodes[nodeName] {
+				toCheck = append(toCheck, t)
+			}
+		}
+		if len(toCheck) == 0 {
+			continue
+		}
+		pool, err := auth.GetClusterNodeConnection(c.Ctx, c.nodeConnInfo(nodeInfo), c.connOpts())
+		if err != nil {
+			return nil, fmt.Errorf("could not connect to node %s: %w", nodeName, err)
+		}
+		for _, t := range toCheck {
+			tree, err := queries.GetRelationTree(c.Ctx, pool, rels[t].Schema, rels[t].Name)
+			if err != nil {
+				pool.Close()
+				return nil, fmt.Errorf("could not look up %s on node %s: %w", t, nodeName, err)
+			}
+			if tree == nil {
+				if absentOn[t] == nil {
+					absentOn[t] = make(map[string]bool)
+				}
+				absentOn[t][nodeName] = true
+			}
+		}
+		pool.Close()
+	}
+	return absentOn, nil
+}
+
+// splitRepsetTables returns the sorted list of tables to compare and the
+// sorted list of tables that are not found on every node. presence gives,
+// for each table, the nodes that have it in the replication set, and
+// absentOn the cluster nodes that do not have the table at all. A table
+// that some cluster nodes do not have is missing from them and is not
+// compared. A table that every node has is compared; when only some nodes
+// have it in the set, it is also missing from the set on the other nodes.
+func splitRepsetTables(presence, absentOn map[string]map[string]bool,
+	repsetNodes, clusterNodes []string) ([]string, []MissingTableInfo) {
+	var tables []string
+	var missing []MissingTableInfo
+	for table, inSet := range presence {
+		has, nodes := inSet, repsetNodes
+		if absent := absentOn[table]; len(absent) > 0 {
+			has, nodes = make(map[string]bool), clusterNodes
+			for _, n := range clusterNodes {
+				has[n] = !absent[n]
+			}
+		} else {
+			tables = append(tables, table)
+			if len(inSet) == len(repsetNodes) {
+				continue
+			}
+		}
+		var presentOn, missingFrom []string
+		for _, n := range nodes {
+			if has[n] {
+				presentOn = append(presentOn, n)
+			} else {
+				missingFrom = append(missingFrom, n)
+			}
+		}
+		missing = append(missing, MissingTableInfo{
+			Table:       table,
+			PresentOn:   presentOn,
+			MissingFrom: missingFrom,
+		})
+	}
+	sort.Strings(tables)
+	sort.Slice(missing, func(i, j int) bool {
+		return missing[i].Table < missing[j].Table
+	})
+	return tables, missing
 }
 
 func (c *RepsetDiffCmd) Validate() error {
@@ -378,7 +463,7 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 				"tables_total":   len(task.tableList),
 				"tables_diffed":  tablesProcessed,
 				"tables_failed":  tablesFailed,
-				"tables_skipped": len(skippedTables) + summary.NoPrivilegeSkips,
+				"tables_skipped": len(skippedTables) + len(summary.UnreadableTables),
 			}
 			if len(failedTables) > 0 {
 				names := make([]string, len(failedTables))
@@ -421,17 +506,10 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 			break
 		}
 
-		var skipped bool
-		for _, skip := range task.skipTablesList {
-			if strings.TrimSpace(skip) == tableName {
-				if !task.Quiet {
-					logger.Info("Skipping table: %s", tableName)
-				}
-				skipped = true
-				break
+		if task.skipsTable(tableName) {
+			if !task.Quiet {
+				logger.Info("Skipping table: %s", tableName)
 			}
-		}
-		if skipped {
 			skippedTables = append(skippedTables, tableName)
 			continue
 		}
@@ -484,17 +562,16 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 			continue
 		}
 
-		if tdTask.DiffResult.Summary.DiffPairs() > 0 {
-			summary.DifferedTables = append(summary.DifferedTables, tableName)
-		} else {
-			summary.MatchedTables = append(summary.MatchedTables, tableName)
-		}
+		summary.AddCompared(tableName, tdTask)
 		tablesProcessed++
 	}
 
 	summary.FailedTables = failedTables
 	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)
 	summary.MissingTables = task.missingTables
+	if task.RunSummary != nil {
+		summary.FillRunSummary(task.RunSummary)
+	}
 	summaryErr := summary.PrintAndFinalize("Repset diff", "repset "+task.RepsetName)
 	if cause := stopCause(task.Ctx); cause != nil {
 		return fmt.Errorf("repset diff stopped before all tables were compared: %w", cause)

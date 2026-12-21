@@ -121,13 +121,19 @@ type DiffEntryLine struct {
 	Row2  json.RawMessage `json:"row2,omitempty"`
 }
 
+// diffResultNameChars replaces the characters of a schema or table name
+// that cannot stay in the name of a diff result.
+var diffResultNameChars = strings.NewReplacer(".", "_", "/", "_", `\`, "_")
+
 // DiffResultBase returns the path, without an extension, of the result of a
 // diff of schema.table that starts at now: the name of the result directory
-// and the base name of the JSON and HTML reports.
+// and the base name of the JSON and HTML reports. Each ".", "/" and "\" in
+// the schema and table names becomes "_", so the path is always one name in
+// the current directory.
 func DiffResultBase(schema, table string, now time.Time) string {
 	return fmt.Sprintf("%s_%s_diffs-%s",
-		strings.ReplaceAll(schema, ".", "_"),
-		strings.ReplaceAll(table, ".", "_"),
+		diffResultNameChars.Replace(schema),
+		diffResultNameChars.Replace(table),
 		now.Format("20060102150405"),
 	)
 }
@@ -578,12 +584,12 @@ func (w *DiffResultWriter) publish(ctx context.Context, tmp string, m DiffResult
 	// in two processes. The later run gets a number at the end. A rename
 	// does not replace a directory that has files, so when two processes
 	// take the same free name at the same time, one of them gets an error
-	// and takes the next name. A name is taken only when the name of the
-	// JSON report is free too, so that a report of this result never
-	// replaces the report of another result.
+	// and takes the next name. A name is taken only when the names of the
+	// JSON report and of the run summary are free too, so that a report or
+	// a summary of this result never replaces the one of another result.
 	base := w.base
 	for i := 2; ; i++ {
-		if !pathExists(w.base) && !pathExists(w.base+".json") {
+		if !pathExists(w.base) && !pathExists(w.base+".json") && !pathExists(w.base+RunSummarySuffix) {
 			err := os.Rename(tmp, w.base)
 			if err == nil {
 				return w.base, nil

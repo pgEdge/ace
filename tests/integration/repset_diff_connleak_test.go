@@ -275,9 +275,9 @@ func TestConnLeak_100Tables_ConnectionExhaustion(t *testing.T) {
 // background goroutines that prevent garbage collection, so the connections
 // persist for the lifetime of the process.
 //
-// This test creates a repset with a mix of valid and invalid tables (dropped
-// from one node), then runs multiple sequential repset-diffs and watches the
-// connection count grow.
+// This test creates a repset with a mix of valid and invalid tables (without
+// a primary key on one node), then runs multiple sequential repset-diffs and
+// watches the connection count grow.
 func TestConnLeak_RunChecksLeakAccumulation(t *testing.T) {
 	const (
 		numGoodTables  = 10
@@ -326,17 +326,25 @@ func TestConnLeak_RunChecksLeakAccumulation(t *testing.T) {
 		}
 	}
 
-	// Now break the bad tables: drop them from n2 so RunChecks fails with
-	// "table not found" when it queries columns on that node.
+	// Now break the bad tables: drop their primary key on n2, so RunChecks
+	// of the table fails after it has connected to the nodes. The table is
+	// still on both nodes, so repset-diff compares it; a table that one
+	// node does not have would be reported as missing and not compared.
 	badTableNames := allTableNames[numGoodTables:]
 	for _, qn := range badTableNames {
 		_, err := pgCluster.Node2Pool.Exec(ctx, fmt.Sprintf(
 			`SELECT spock.repset_remove_table('%s', '%s')`, repsetName, qn))
 		require.NoError(t, err, "remove %s from repset on n2", qn)
 
-		_, err = pgCluster.Node2Pool.Exec(ctx, fmt.Sprintf(
-			`DROP TABLE IF EXISTS %s CASCADE`, qn))
-		require.NoError(t, err, "drop %s on n2", qn)
+		_, err = pgCluster.Node2Pool.Exec(ctx, fmt.Sprintf(`
+			DO $$
+			DECLARE c text;
+			BEGIN
+				SELECT conname INTO c FROM pg_constraint
+				WHERE conrelid = '%s'::regclass AND contype = 'p';
+				EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %%I', c);
+			END $$`, qn, qn))
+		require.NoError(t, err, "drop the primary key of %s on n2", qn)
 	}
 
 	t.Cleanup(func() {
@@ -348,7 +356,7 @@ func TestConnLeak_RunChecksLeakAccumulation(t *testing.T) {
 		}
 	})
 
-	t.Logf("Setup: %d good tables (both nodes) + %d bad tables (n1 only, dropped from n2)",
+	t.Logf("Setup: %d good tables (both nodes) + %d bad tables (no primary key on n2)",
 		numGoodTables, numBadTables)
 
 	monitorPools := map[string]*pgxpool.Pool{

@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 // ---------------------------------------------------------------------------
@@ -378,4 +380,30 @@ func assertStringSlice(t *testing.T, got, want []string) {
 			t.Errorf("[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
+}
+
+// TestSplitRepsetTables checks which tables of a replication set are
+// compared and which are reported as missing.
+func TestSplitRepsetTables(t *testing.T) {
+	cluster := []string{"n1", "n2", "n3"}
+	repsetNodes := []string{"n1", "n2"}
+	presence := map[string]map[string]bool{
+		"public.everywhere": {"n1": true, "n2": true},
+		"public.set_n1":     {"n1": true},
+		"public.only_n1":    {"n1": true},
+		"public.not_on_n3":  {"n1": true, "n2": true},
+	}
+	absentOn := map[string]map[string]bool{
+		"public.only_n1":   {"n2": true, "n3": true},
+		"public.not_on_n3": {"n3": true},
+	}
+
+	tables, missing := splitRepsetTables(presence, absentOn, repsetNodes, cluster)
+
+	assert.Equal(t, []string{"public.everywhere", "public.set_n1"}, tables)
+	assert.Equal(t, []MissingTableInfo{
+		{Table: "public.not_on_n3", PresentOn: []string{"n1", "n2"}, MissingFrom: []string{"n3"}},
+		{Table: "public.only_n1", PresentOn: []string{"n1"}, MissingFrom: []string{"n2", "n3"}},
+		{Table: "public.set_n1", PresentOn: []string{"n1"}, MissingFrom: []string{"n2"}},
+	}, missing)
 }

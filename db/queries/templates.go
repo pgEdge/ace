@@ -855,7 +855,7 @@ var SQLTemplates = Templates{
 			n.nspname = $1;
 	`)),
 	GetIndicesInSchema: template.Must(template.New("getIndicesInSchema").Parse(
-		`SELECT indexname FROM pg_indexes WHERE schemaname = $1;`,
+		`SELECT indexname, tablename FROM pg_indexes WHERE schemaname = $1;`,
 	)),
 	CheckRepSetExists: template.Must(template.New("checkRepSetExists").Parse(
 		`SELECT EXISTS(SELECT 1 FROM spock.replication_set WHERE set_name = $1);`,
