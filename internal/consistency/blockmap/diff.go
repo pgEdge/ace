@@ -288,7 +288,7 @@ func (t *Task) freshOnNode(n *node, info *tableInfo) error {
 	if err := t.checkDirtyShare(n, info); err != nil {
 		return err
 	}
-	_, _, _, err := rehashDirty(t.Ctx, n.pool, info, n.name, blockPos{}, 0)
+	_, _, _, err := rehashDirty(t.Ctx, n.pool, info, n.name, blockPos{}, 0, nil)
 	return err
 }
 
