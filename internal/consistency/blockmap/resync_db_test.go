@@ -13,6 +13,7 @@ package blockmap
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -95,5 +96,38 @@ func TestResyncRemovesStarts(t *testing.T) {
 	}
 	if got := testDirty(t, nodes[1]); !reflect.DeepEqual(got, [][]string{{"10"}}) {
 		t.Fatalf("dirty blocks on n2 = %v", got)
+	}
+}
+
+// TestResyncFromOldRead checks that a resync does not change a block list
+// when another command finished the split and split more blocks after the
+// resync read the reference node. If the old read were written, the block
+// lists would be two splits apart, and no command would finish them.
+func TestResyncFromOldRead(t *testing.T) {
+	ended := true
+	nodes := structureTestNodes(t, &ended, "a", "b")
+	ctx := context.Background()
+	splitOneNode(t, nodes[0], [][]string{{"3"}, {"6"}})
+	ref, starts := testGeneration(t, nodes[0]), testStarts(t, nodes[0])
+
+	(&Task{}).finishSplits(ctx, nodes)
+	for _, s := range []string{"12", "14"} {
+		c := splitCandidate{node: nodes[0].name, q: "s.t", start: []string{"10"}}
+		if err := (&Task{}).applySplit(ctx, nodes, c, testGeneration(t, nodes[0]).gen, [][]string{{s}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := resyncNode(ctx, nodes[1], "s.t", ref, starts); !errors.Is(err, errNotOneGeneration) {
+		t.Errorf("a resync from an old read gave %v, want errNotOneGeneration", err)
+	}
+	if err := resyncTable(ctx, nodes[0], ref, nodes[1:], "s.t"); !errors.Is(err, errNotOneGeneration) {
+		t.Errorf("a resync from a reference that changed gave %v, want errNotOneGeneration", err)
+	}
+	if a, b := testStarts(t, nodes[0]), testStarts(t, nodes[1]); !reflect.DeepEqual(a, b) {
+		t.Errorf("starts on n1 = %v, on n2 = %v, want them equal", a, b)
+	}
+	if a, b := testGeneration(t, nodes[0]), testGeneration(t, nodes[1]); !a.gen.Equal(b.gen) {
+		t.Errorf("generation on n1 = %v, on n2 = %v, want them equal", a.gen, b.gen)
 	}
 }

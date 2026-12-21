@@ -69,8 +69,18 @@ func describeBlock(start []string) string {
 // miss one that exists. The window is accepted: blockmap finds differences.
 // A new build removes the wrong hashes made so far, but a later change can
 // fall in the window again.
-func rehashBlock(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node string, start []string) (bool, error) {
+//
+// A split of the block can commit after the snapshot of the query and
+// before its lock. Then the hash covers the old, wider range of the block.
+// Such a hash cannot hide a difference: it covers all rows of the block,
+// and if the extra range has rows, it differs from the hashes of the other
+// nodes. The comparison that finds the difference makes the block dirty
+// again.
+//
+// It also returns the number of rows of the block.
+func rehashBlock(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node string, start []string) (bool, int64, error) {
 	hashed := false
+	var rows int64
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		b, ok, err := lockDirtyBlock(ctx, tx, info, start)
 		if err != nil || !ok {
@@ -79,7 +89,8 @@ func rehashBlock(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node 
 		if err := checkBuiltFor(ctx, tx, info, node); err != nil {
 			return err
 		}
-		h, err := queries.ComputeLeafHashes(ctx, tx, info.schema, info.table, info.key,
+		var h []byte
+		h, rows, err = queries.ComputeLeafHashAndCount(ctx, tx, info.schema, info.table, info.key,
 			info.castTypes[node], b.start, b.end, info.cols, info.forms[node])
 		if err != nil {
 			return err
@@ -92,9 +103,9 @@ func rehashBlock(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node 
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("failed to hash %s of %s.%s again: %w", describeBlock(start), info.schema, info.table, err)
+		return false, 0, fmt.Errorf("failed to hash %s of %s.%s again: %w", describeBlock(start), info.schema, info.table, err)
 	}
-	return hashed, nil
+	return hashed, rows, nil
 }
 
 // lockDirtyBlock locks the block of the table that starts at start in tx
@@ -171,22 +182,34 @@ func dirtyBlocks(ctx context.Context, db queries.DBQuerier, info *tableInfo, pos
 // most limit of them, or all of them for a limit of zero or less. It
 // returns the place after the last block that it looked at, the number of
 // blocks that it looked at, and the number of them that another session
-// held. On an error of a block, the number of blocks that it looked at
-// counts the failed block too.
-func rehashDirty(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node string, pos blockPos, limit int) (blockPos, int, int, error) {
+// held or that wait for a split. On an error of a block, the number of
+// blocks that it looked at counts the failed block too. With a queue, it
+// adds to the queue each block that it finds with more than twice the
+// target block size of rows, as a candidate found on node, and it skips
+// the blocks that the queue has: they are about to change.
+func rehashDirty(ctx context.Context, pool *pgxpool.Pool, info *tableInfo, node string, pos blockPos, limit int,
+	queue *splitQueue) (blockPos, int, int, error) {
 	starts, err := dirtyBlocks(ctx, pool, info, pos, limit)
 	if err != nil {
 		return pos, 0, 0, fmt.Errorf("failed to read the dirty blocks of %s.%s: %w", info.schema, info.table, err)
 	}
+	q := info.schema + "." + info.table
 	skipped := 0
 	for i, start := range starts {
 		pos = blockPos{set: true, start: start}
-		hashed, err := rehashBlock(ctx, pool, info, node, start)
+		if queue != nil && queue.has(q, start) {
+			skipped++
+			continue
+		}
+		hashed, rows, err := rehashBlock(ctx, pool, info, node, start)
 		if err != nil {
 			return pos, i + 1, skipped, err
 		}
 		if !hashed {
 			skipped++
+		}
+		if queue != nil && grown(rows, info.blockSize) {
+			queue.add(splitCandidate{node: node, q: q, start: start})
 		}
 	}
 	return pos, len(starts), skipped, nil
@@ -209,11 +232,12 @@ type rehasher struct {
 	dirty func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error)
 }
 
-// newRehasher returns the rehasher of node n.
-func newRehasher(n *node, limit int, period time.Duration) *rehasher {
+// newRehasher returns the rehasher of node n. queue gets the candidates for
+// a split, or is nil.
+func newRehasher(n *node, limit int, period time.Duration, queue *splitQueue) *rehasher {
 	r := &rehasher{n: n, names: n.tableNames(), limit: limit, period: period}
 	r.dirty = func(ctx context.Context, info *tableInfo, pos blockPos, limit int) (blockPos, int, int, error) {
-		return rehashDirty(ctx, n.pool, info, n.name, pos, limit)
+		return rehashDirty(ctx, n.pool, info, n.name, pos, limit, queue)
 	}
 	return r
 }
