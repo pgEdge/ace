@@ -14,11 +14,13 @@ package diff
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/schema"
 	utils "github.com/pgedge/ace/pkg/common"
 )
@@ -491,5 +493,129 @@ func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
 	err = task.schemaStructureDiff()
 	if err == nil || !strings.Contains(err.Error(), "on node n1") {
 		t.Fatalf("schemaStructureDiff = %v, want an error from node n1", err)
+	}
+}
+
+// TestSchemaObjectCountsSkipTables checks that a --ddl-only run does not
+// count a table named by the skip list, nor the indexes of that table, even
+// when only some nodes have the table.
+func TestSchemaObjectCountsSkipTables(t *testing.T) {
+	n1Indexes := []queries.IndexName{
+		{Name: "excluded_pkey", Table: "excluded"},
+		{Name: "same_pkey", Table: "same"},
+	}
+	n2Indexes := []queries.IndexName{{Name: "same_pkey", Table: "same"}}
+
+	tests := []struct {
+		name      string
+		skip      string
+		want      utils.RunCounts
+		wantCode  int
+		wantTable []string
+	}{
+		{
+			name:      "excluded",
+			skip:      "public.excluded",
+			want:      utils.RunCounts{Compared: 2, Identical: 2},
+			wantCode:  0,
+			wantTable: []string{"same"},
+		},
+		{
+			name:      "not excluded",
+			want:      utils.RunCounts{Compared: 2, Identical: 2, Missing: 2},
+			wantCode:  utils.ExitDifferences,
+			wantTable: []string{"excluded", "same"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &SchemaDiffCmd{SchemaName: "public", SkipTables: tt.skip}
+			if err := cmd.parseSkipList(); err != nil {
+				t.Fatalf("parseSkipList: %v", err)
+			}
+			n1 := newSchemaObjects([]string{"excluded", "same"}, nil, nil, n1Indexes, cmd.skipsTable)
+			n2 := newSchemaObjects([]string{"same"}, nil, nil, n2Indexes, cmd.skipsTable)
+			if strings.Join(n1.Tables, ",") != strings.Join(tt.wantTable, ",") {
+				t.Fatalf("tables of n1 = %v, want %v", n1.Tables, tt.wantTable)
+			}
+
+			s := utils.NewRunSummary("schema-diff", "public")
+			countSchemaObjects(s, []NodeSchemaReport{
+				{NodeName: "n1", Objects: *n1},
+				{NodeName: "n2", Objects: *n2},
+			})
+			s.Settle(nil)
+			if s.Counts != tt.want || s.ExitCode != tt.wantCode {
+				t.Fatalf("counts = %+v, exit code = %d, want %+v and %d", s.Counts, s.ExitCode, tt.want, tt.wantCode)
+			}
+		})
+	}
+}
+
+// TestSchemaObjectCountsNoObjects checks that schema-diff --ddl-only that
+// compares nodes with no objects to count still has a verdict: a node that
+// could not be read then makes the run partial, as it does when there are
+// objects. A single report compares nothing and gives no verdict.
+func TestSchemaObjectCountsNoObjects(t *testing.T) {
+	cmd := &SchemaDiffCmd{SchemaName: "public", SkipTables: "public.excluded"}
+	if err := cmd.parseSkipList(); err != nil {
+		t.Fatalf("parseSkipList: %v", err)
+	}
+	indexes := []queries.IndexName{{Name: "excluded_pkey", Table: "excluded"}}
+	empty := func() NodeSchemaReport {
+		return NodeSchemaReport{Objects: *newSchemaObjects([]string{"excluded"}, nil, nil, indexes, cmd.skipsTable)}
+	}
+
+	tests := []struct {
+		name       string
+		reports    int
+		wantStatus string
+		wantCode   int
+	}{
+		{name: "two nodes", reports: 2, wantStatus: utils.RunPartial, wantCode: utils.ExitIncomplete},
+		{name: "one node", reports: 1, wantStatus: utils.RunError, wantCode: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var reports []NodeSchemaReport
+			for i := 0; i < tt.reports; i++ {
+				reports = append(reports, empty())
+			}
+			s := utils.NewRunSummary("schema-diff", "public")
+			countSchemaObjects(s, reports)
+			s.AddFailure("node n3", errors.New("connection refused"))
+			s.Settle(nil)
+			if s.Counts != (utils.RunCounts{}) {
+				t.Fatalf("counts = %+v, want none", s.Counts)
+			}
+			if s.Status != tt.wantStatus || s.ExitCode != tt.wantCode {
+				t.Fatalf("status = %q, exit code = %d, want %q and %d", s.Status, s.ExitCode, tt.wantStatus, tt.wantCode)
+			}
+		})
+	}
+}
+
+// TestSchemaObjectDiffTooFewReadableNodes checks that schema-diff --ddl-only
+// that can read fewer than two of the selected nodes compares nothing and
+// ends with an error and exit code 1, not with a partial result.
+func TestSchemaObjectDiffTooFewReadableNodes(t *testing.T) {
+	nodes := []map[string]any{
+		{"Name": "n1", "Host": "127.0.0.1", "Port": "1", "DBName": "postgres", "DBUser": "ace"},
+		{"Name": "n2", "Host": "127.0.0.1", "Port": "1", "DBName": "postgres", "DBUser": "ace"},
+	}
+	s := utils.NewRunSummary("schema-diff", "public")
+	task := &SchemaDiffCmd{Ctx: context.Background(), SchemaName: "public", RunSummary: s}
+	task.clusterNodes = nodes
+
+	err := task.schemaObjectDiff()
+	if err == nil {
+		t.Fatal("schemaObjectDiff = nil, want an error")
+	}
+	s.Settle(err)
+	if s.Status != utils.RunError || s.ExitCode != 1 {
+		t.Fatalf("status = %q, exit code = %d, want %q and 1", s.Status, s.ExitCode, utils.RunError)
+	}
+	if s.Counts.Compared != 0 {
+		t.Fatalf("compared = %d, want 0", s.Counts.Compared)
 	}
 }

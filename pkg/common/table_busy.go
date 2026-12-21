@@ -23,11 +23,6 @@ import (
 // process can name the version of the holder.
 var ACEVersion = "dev"
 
-// ExitIncomplete is the exit code of a diff whose result is not complete,
-// for example a Merkle tree diff that did not read the changes of CDC on a
-// node and compared the tree as it was.
-const ExitIncomplete = 3
-
 // ExitTableBusy is the exit code of a command that did nothing because
 // another ACE process works with its table.
 const ExitTableBusy = 4

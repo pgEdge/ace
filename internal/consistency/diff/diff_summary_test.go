@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	utils "github.com/pgedge/ace/pkg/common"
 )
 
 func noSelect(table, node string) error {
@@ -38,8 +40,8 @@ func TestSkipIfUnreadable(t *testing.T) {
 	if len(s.SkippedTables) != 1 || s.SkippedTables[0] != want[0] {
 		t.Fatalf("SkippedTables = %q, want %q", s.SkippedTables, want)
 	}
-	if s.NoPrivilegeSkips != 1 {
-		t.Fatalf("NoPrivilegeSkips = %d, want 1", s.NoPrivilegeSkips)
+	if len(s.UnreadableTables) != 1 || s.UnreadableTables[0].Table != "public.t" {
+		t.Fatalf("UnreadableTables = %v, want public.t only", s.UnreadableTables)
 	}
 }
 
@@ -75,6 +77,38 @@ func TestPrintAndFinalizeWithPrivilegeSkips(t *testing.T) {
 			wantErr: "compared no tables",
 		},
 		{
+			name: "skips and a missing table",
+			summary: func() *DiffSummary {
+				s := &DiffSummary{MissingTables: []MissingTableInfo{{Table: "public.a"}}}
+				s.SkipIfUnreadable("public.b", noSelect("public.b", "n1"), true)
+				return s
+			},
+			wantErr: "compared no tables",
+		},
+		{
+			name: "skips, a missing table and a compared table",
+			summary: func() *DiffSummary {
+				s := &DiffSummary{
+					MatchedTables: []string{"public.c"},
+					MissingTables: []MissingTableInfo{{Table: "public.a"}},
+				}
+				s.SkipIfUnreadable("public.b", noSelect("public.b", "n1"), true)
+				return s
+			},
+		},
+		{
+			name: "a failed table and a missing table",
+			summary: func() *DiffSummary {
+				return &DiffSummary{
+					MissingTables: []MissingTableInfo{{Table: "public.b"}},
+					FailedTables: []FailedTableInfo{
+						{Table: "public.a", Err: errors.New("no primary key found")},
+					},
+				}
+			},
+			wantErr: "1 table(s) failed",
+		},
+		{
 			// --skip-tables entries are the user's choice, not a privilege
 			// problem, so skipping everything that way still succeeds.
 			name: "only skip-list skips",
@@ -93,6 +127,15 @@ func TestPrintAndFinalizeWithPrivilegeSkips(t *testing.T) {
 			},
 			wantErr: "1 table(s) failed",
 		},
+		{
+			name: "a failed table and a compared table",
+			summary: func() *DiffSummary {
+				return &DiffSummary{MatchedTables: []string{"public.b"}, FailedTables: []FailedTableInfo{
+					{Table: "public.a", Err: errors.New("no primary key found")},
+				}}
+			},
+			wantErr: "1 table(s) failed",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,7 +145,46 @@ func TestPrintAndFinalizeWithPrivilegeSkips(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
 				t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+			case tt.wantErr != "" && utils.ExitCodeOf(err) != utils.ExitIncomplete:
+				t.Fatalf("exit code of %v = %d, want %d", err, utils.ExitCodeOf(err), utils.ExitIncomplete)
 			}
 		})
+	}
+}
+
+func TestFillRunSummary(t *testing.T) {
+	s := &DiffSummary{
+		MatchedTables:  []string{"public.a", "public.b"},
+		DifferedTables: []string{"public.c"},
+		FailedTables:   []FailedTableInfo{{Table: "public.d", Err: errors.New("no primary key found")}},
+		MissingTables:  []MissingTableInfo{{Table: "public.e"}},
+		SkippedTables:  []string{"public.f"},
+		ResultDirs:     []string{"public_c_diffs-20261221120000"},
+		RowsDifferent:  7,
+	}
+	s.SkipIfUnreadable("public.g", noSelect("public.g", "n1"), true)
+
+	r := utils.NewRunSummary("schema-diff", "public")
+	s.FillRunSummary(r)
+
+	want := utils.RunCounts{Compared: 3, Identical: 2, Different: 1, Failed: 2, Missing: 1}
+	if r.Counts != want {
+		t.Fatalf("Counts = %+v, want %+v", r.Counts, want)
+	}
+	if len(r.Failures) != 2 || r.Failures[0].Object != "public.d" || r.Failures[1].Object != "public.g" {
+		t.Fatalf("Failures = %+v, want public.d and public.g", r.Failures)
+	}
+	if r.RowsDifferent == nil || *r.RowsDifferent != 7 {
+		t.Fatalf("RowsDifferent = %v, want 7", r.RowsDifferent)
+	}
+	if len(r.Results) != 1 || r.Results[0] != s.ResultDirs[0] {
+		t.Fatalf("Results = %v, want %v", r.Results, s.ResultDirs)
+	}
+
+	// A table that the user cannot read makes the verdict incomplete, even
+	// when the run itself ends without an error.
+	r.Settle(nil)
+	if r.Status != utils.RunPartial || r.ExitCode != utils.ExitIncomplete {
+		t.Fatalf("status = %s, exit code = %d, want %s and %d", r.Status, r.ExitCode, utils.RunPartial, utils.ExitIncomplete)
 	}
 }

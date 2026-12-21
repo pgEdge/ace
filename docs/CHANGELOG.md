@@ -5,6 +5,27 @@ All notable changes to ACE will be captured in this document. This project follo
 ## [Unreleased]
 
 ### ⚠️ Breaking Change
+- **Diff commands exit with a code that gives the result, and write a run
+  summary.** `table-diff`, `blockmap table-diff`, `table-rerun`,
+  `mtree table-diff`, `schema-diff`, `repset-diff` and `spock-diff` exit
+  with `0` when the run is complete and found no differences, `2` when it
+  is complete and found differences, `3` when some objects could not be
+  compared, and `1` on an error, as before. Before, a run that found
+  differences exited with `0`, and a `schema-diff` or `repset-diff` with a
+  table that could not be compared exited with `1`. A script that reads
+  `0` as "no differences" now gets the right answer; a script that reads
+  any code other than `0` as an error must accept `2` and `3`. A table that
+  the user cannot read now makes the result of `schema-diff` and
+  `repset-diff` incomplete (`3`). A run whose only results are objects
+  that it could not read or compare has no verdict and exits with `1`, as
+  before. `repset-diff` now reports a table of the
+  set that some nodes do not have as missing and does not compare it, as
+  `schema-diff` does; before, it also counted the table as failed.
+  `schema-diff --compare=structure` keeps
+  its rank codes, and code `4` (the table is busy) does not change. Each
+  run, except a run with `--schedule`, writes a summary in JSON next to its
+  result, `<base name>.summary.json`, with the same fields for every
+  command. See "Exit Codes and the Run Summary" in the diff commands.
 - **A diff writes only its result directory by default.** `table-diff`,
   `table-rerun`, `mtree table-diff`, `repset-diff` and
   `schema-diff --compare=data` have the new default `--output none`: the

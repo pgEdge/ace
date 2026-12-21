@@ -15,6 +15,9 @@
 # table on one node only, must give the error that names this problem.
 # Every command must end within the time limit and without a panic.
 #
+# The result of a diff command comes only from its exit code and its run
+# summary file, not from its log.
+#
 # schema-diff --ddl-only and --compare=structure have no reference: they
 # must report no differences when both nodes run the same major version,
 # and must end cleanly in any case. The data mode of schema-diff must give
@@ -334,7 +337,6 @@ def make_differences(node, t1, t2):
     return changed, timed_out
 
 
-FOUND_RE = re.compile(r"Found (\d+) differences between")
 ERROR_RE = re.compile(r"\bERRO\b\s*(.*)")
 # The lines that the Go runtime prints after a panic or a fatal error: the
 # panic message and the first line of a goroutine dump, each at the start of
@@ -345,10 +347,63 @@ PANIC_RE = re.compile(r"^(panic: |goroutine \d+ \[)", re.M)
 # The error of a table whose columns or primary key differ on two nodes.
 SCHEMA_MISMATCH_RE = re.compile(
     r"table '.*' schema differs between nodes|table schemas don't match between nodes")
+# A diff command writes its run summary into the work directory, in a file
+# with this suffix.
+SUMMARY_SUFFIX = ".summary.json"
+# The exit codes that match each status of a run summary. The status "error"
+# matches any exit code that is not in this map.
+STATUS_CODES = {"identical": {0}, "differences": {2, *range(16, 65)}, "partial": {3}}
+DIFF_COMMANDS = ("table-diff", "table-rerun", "schema-diff", "repset-diff", "spock-diff",
+                 "mtree table-diff", "blockmap table-diff")
+
+
+def is_diff_command(args):
+    """Tell whether the ACE arguments args run a diff command."""
+    return " ".join(args[:1]) in DIFF_COMMANDS or " ".join(args[:2]) in DIFF_COMMANDS
+
+
+def status_matches_exit(status, code):
+    """Tell whether the exit code matches the status of a run summary."""
+    if status == "error":
+        return all(code not in codes for codes in STATUS_CODES.values())
+    return code in STATUS_CODES.get(status, ())
+
+
+def read_summary(workdir):
+    """Return the run summary in workdir, None when there is none, or a
+    string that says why it cannot be read. The work directory is cleaned
+    at start and after each command, so a summary there belongs to the last
+    command."""
+    files = [f for f in os.listdir(workdir) if f.endswith(SUMMARY_SUFFIX)]
+    if not files:
+        return None
+    if len(files) > 1:
+        return "the command wrote %d run summaries" % len(files)
+    try:
+        with open(os.path.join(workdir, files[0])) as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        return "cannot read the run summary %s: %s" % (files[0], e)
+
+
+def refusal_outcome(detail):
+    """Name the refusal that the error detail gives, or "error"."""
+    if "no primary key found" in detail:
+        return "no-pk"
+    if re.search(r"the primary key of .* has the generated column", detail):
+        return "generated-key"
+    if re.search(r"table '.*' has no columns on", detail):
+        return "no-columns"
+    if re.search(r"table '.*' not found on", detail):
+        return "missing"
+    if SCHEMA_MISMATCH_RE.search(detail):
+        return "schema-mismatch"
+    return "error"
 
 
 def run_ace(ace, workdir, args, timeout):
-    """Run one ACE command; return (outcome, differences, detail, output)."""
+    """Run one ACE command; return (outcome, differences, detail, output,
+    summary). summary is the run summary of a diff command, or None."""
     start = time.monotonic()
     # ACE reads ACE_CONFIG, ACE_PGSERVICEFILE and PGSERVICEFILE before the
     # files in the work directory; set the ACE ones so that no other
@@ -363,104 +418,75 @@ def run_ace(ace, workdir, args, timeout):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except subprocess.TimeoutExpired as e:
         out = (e.output or b"").decode(errors="replace")
-        return "hang", None, "no result after %d s" % timeout, out
+        return "hang", None, "no result after %d s" % timeout, out, None
     out = p.stdout.decode(errors="replace")
     took = "%.1fs" % (time.monotonic() - start)
-    if p.returncode != 0 and PANIC_RE.search(out):
-        return "panic", None, "", out
     if p.returncode < 0:
         # Ended by a signal: whatever it printed is not a result.
-        return "killed", None, "ended by signal %d" % -p.returncode, out
-    errors = ERROR_RE.findall(out)
-    if p.returncode == 0 and not errors:
-        if "TABLES MATCH" in out or "Merkle trees are identical" in out:
-            return "match", 0, took, out
-        if "TABLES DO NOT MATCH" in out:
-            return "diff", sum(int(n) for n in FOUND_RE.findall(out)), took, out
-        return "ok", None, took, out
-    # table-diff and mtree table-diff exit with 0 when the tables differ,
-    # so a verdict with any other exit status belongs to a run that did not
-    # end well (for example, it was killed) and is an error.
-    lines = out.strip().splitlines()
-    detail = errors[-1].strip() if errors else (lines[-1] if lines else "exit %d" % p.returncode)
-    if "no primary key found" in detail:
-        return "no-pk", None, detail, out
-    if re.search(r"the primary key of .* has the generated column", detail):
-        return "generated-key", None, detail, out
-    if re.search(r"table '.*' has no columns on", detail):
-        return "no-columns", None, detail, out
-    if re.search(r"table '.*' not found on", detail):
-        return "missing", None, detail, out
-    if SCHEMA_MISMATCH_RE.search(detail):
-        return "schema-mismatch", None, detail, out
-    return "error", None, detail, out
+        return "killed", None, "ended by signal %d" % -p.returncode, out, None
+    if p.returncode != 0 and PANIC_RE.search(out):
+        return "panic", None, "", out, None
+    if not is_diff_command(args):
+        errors = ERROR_RE.findall(out)
+        if p.returncode == 0 and not errors:
+            return "ok", None, took, out, None
+        lines = out.strip().splitlines()
+        detail = errors[-1].strip() if errors else (lines[-1] if lines else "exit %d" % p.returncode)
+        return refusal_outcome(detail), None, detail, out, None
+
+    summary = read_summary(workdir)
+    if not isinstance(summary, dict):
+        return "error", None, summary or "exit %d and no run summary" % p.returncode, out, None
+    if summary.get("exit_code") != p.returncode:
+        return "error", None, "exit %d, but the run summary has exit code %s" % (
+            p.returncode, summary.get("exit_code")), out, summary
+    status = summary.get("status")
+    if not status_matches_exit(status, p.returncode):
+        return "error", None, "exit %d does not go with the status %r of the run summary" % (
+            p.returncode, status), out, summary
+    if status == "identical":
+        return "match", 0, took, out, summary
+    if status == "differences":
+        return "diff", summary.get("rows_different"), took, out, summary
+    failures = summary.get("failures") or []
+    detail = failures[0].get("message", "") if failures else "exit %d" % p.returncode
+    if status == "partial":
+        return "partial", None, detail, out, summary
+    return refusal_outcome(detail), None, detail, out, summary
 
 
-def classify_schema_ddl(outcome, out):
-    """Turn the result of schema-diff --ddl-only into identical/diff/error.
-
-    The command prints a JSON status for each pair of nodes. A run that
-    compared no pair (for example, a node was skipped) prints another
-    status and still exits with 0, so only IDENTICAL and MISMATCH count.
-    """
-    if outcome in HARD:
-        return outcome
-    if outcome != "ok":
-        return "error"
-    statuses = re.findall(r'"status":\s*"([^"]*)"', out)
-    if not statuses or any(s not in ("IDENTICAL", "MISMATCH") for s in statuses):
-        return "error"
-    return "diff" if "MISMATCH" in statuses else "identical"
-
-
-def classify_schema_struct(outcome, out):
-    """Turn the result of schema-diff --compare=structure into
+def classify_schema_verdict(outcome, out, summary):
+    """Turn the result of schema-diff --ddl-only or --compare=structure into
     identical/diff/error."""
     if outcome in HARD:
         return outcome
-    # The command reports differences as an error with this text, so it is
-    # read before the general error check.
-    if re.search(r"divergence\(s\) found", out):
-        return "diff"
-    return "identical" if outcome == "ok" else "error"
+    return {"match": "identical", "diff": "diff"}.get(outcome, "error")
 
 
-# The counts that schema-diff prints at the end of a data run, and the
-# reference outcome that each table of the schema must give.
+# The counts of a schema-diff data run, and the reference outcome that each
+# table of the schema must give.
 SCHEMA_DATA_COUNTS = ("match", "diff", "missing", "error")
 SCHEMA_DATA_CLASS = {"no-pk": "error", "no-columns": "error", "generated-key": "error",
                      "schema-mismatch": "error"}
-SCHEMA_DATA_RE = {
-    "match": r"(\d+) table\(s\) are identical",
-    "diff": r"(\d+) table\(s\) have differences",
-    "missing": r"(\d+) table\(s\) not present on all nodes",
-    "error": r"(\d+) table\(s\) encountered errors",
-}
+# The field of the counts in the run summary for each count.
+SCHEMA_DATA_FIELD = {"match": "identical", "diff": "different", "missing": "missing", "error": "failed"}
 
 
-def classify_schema_data(outcome, out):
-    """Turn the summary of a schema-diff data run into "match=N diff=N ..."."""
+def classify_schema_data(outcome, out, summary):
+    """Turn the run summary of a schema-diff data run into "match=N diff=N ...".
+
+    A run that compared the tables ends with match, diff or partial; a
+    table that could not be compared is counted. Any other end, for example
+    a stop of the run, fails the check even when the counts are right."""
     if outcome in HARD:
         return outcome
-    if "summary:" not in out:
+    if outcome not in ("match", "diff", "partial") or not summary:
         return "error"
-    # ok, match and diff mean exit status 0 and no error. The per-table
-    # verdicts that the command also prints do not matter here.
-    if outcome not in ("ok", "match", "diff"):
-        # The only error allowed after the summary is the one that counts
-        # the tables that failed. Any other error, for example a stop of
-        # the run, fails the check even when the counts are right.
-        errors = ERROR_RE.findall(out)
-        if not errors or not re.search(r"\d+ table\(s\) failed during Schema diff", errors[-1]):
-            return "error"
-    counts = []
-    for k in SCHEMA_DATA_COUNTS:
-        m = re.search(SCHEMA_DATA_RE[k], out)
-        counts.append("%s=%s" % (k, m.group(1) if m else "0"))
-    return " ".join(counts)
+    counts = summary.get("counts") or {}
+    return " ".join("%s=%d" % (k, counts.get(SCHEMA_DATA_FIELD[k], 0)) for k in SCHEMA_DATA_COUNTS)
 
 
-def classify_mtree_build(outcome, out):
+def classify_mtree_build(outcome, out, summary):
     """Tell the refusals of mtree build that are by design from errors."""
     if outcome in HARD + ("ok",):
         return outcome
@@ -483,7 +509,7 @@ BMAP_REFUSAL_RE = re.compile(
     r"|blockmap needs REPLICA IDENTITY DEFAULT")
 
 
-def classify_bmap_build(outcome, out):
+def classify_bmap_build(outcome, out, summary):
     """Tell the refusals of blockmap build from errors."""
     if outcome in HARD + ("ok",):
         return outcome
@@ -498,12 +524,12 @@ BMAP_EQUAL_RE = re.compile(r"blockmap: all blocks of .* are equal on all nodes")
 def classify_bmap_diff(outcome, diffs, out):
     """Check that blockmap table-diff used the block lists.
 
-    With equal block lists the command prints no verdict of rows, so that
-    case is a match. A comparison of the whole table says nothing about the
-    block lists, so it is the outcome "whole-table". Return (outcome,
-    differences, detail or None).
+    With equal block lists the command compares no rows, and its result is a
+    match. A comparison of the whole table says nothing about the block
+    lists, so it is the outcome "whole-table". Return (outcome, differences,
+    detail or None).
     """
-    if outcome == "ok" and BMAP_EQUAL_RE.search(out):
+    if outcome == "match" and BMAP_EQUAL_RE.search(out):
         return "match", 0, None
     if outcome in ("ok", "match", "diff") and BMAP_NARROW not in out:
         return "whole-table", None, "the block lists were not used"
@@ -585,6 +611,10 @@ class Runner:
             if res.returncode != 0 or not os.path.isfile(tmp):
                 sys.exit("ace config init failed with exit status %d, see %s" % (res.returncode, log))
             os.replace(tmp, config)
+        # A run that was stopped can leave the files of its last command,
+        # such as a run summary, in a work directory that is used again.
+        # Remove them, so that the first command finds only its own files.
+        self.clean()
 
     def clean(self):
         """Remove what a command left in the work directory, except the config."""
@@ -602,14 +632,14 @@ class Runner:
         """Run one ACE command, compare the result with the expected one, and
         record it. Return the outcome.
 
-        classify turns the output into an outcome without a number of
-        differences. adjust can change the outcome, the number of
-        differences and the detail of a command with a verdict of rows; it
-        gets no outcome that always fails."""
-        outcome, diffs, detail, out = run_ace(self.ace, self.acedir, args, self.timeout)
+        classify turns the outcome, the output and the run summary into an
+        outcome without a number of differences. adjust can change the
+        outcome, the number of differences and the detail of a command with a
+        verdict of rows; it gets no outcome that always fails."""
+        outcome, diffs, detail, out, summary = run_ace(self.ace, self.acedir, args, self.timeout)
         self.clean()
         if classify:
-            outcome, diffs = classify(outcome, out), None
+            outcome, diffs = classify(outcome, out, summary), None
         if adjust and outcome not in HARD:
             outcome, diffs, why = adjust(outcome, diffs, out)
             detail = why or detail
@@ -845,9 +875,9 @@ def main():
         # ends the options before it.
         for s in schemas:
             r.run("schema-ddl", s, 0, ["schema-diff", "--ddl-only", "--", CLUSTER, s],
-                  expected, classify=classify_schema_ddl)
+                  expected, classify=classify_schema_verdict)
             r.run("schema-struct", s, 0, ["schema-diff", "--compare=structure", "--", CLUSTER, s],
-                  expected, classify=classify_schema_struct)
+                  expected, classify=classify_schema_verdict)
         # The data mode runs table-diff on every table of the schema and
         # prints how many tables match, differ, are on one node only, or
         # fail. Each count must agree with the reference results.

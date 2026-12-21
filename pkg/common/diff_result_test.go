@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -230,6 +231,22 @@ func TestNormalizeDiffOutput(t *testing.T) {
 	}
 	_, err := NormalizeDiffOutput("csv")
 	require.ErrorContains(t, err, "none, json or html")
+}
+
+// TestDiffResultBase checks that the result of a diff is one name in the
+// current directory, whatever characters the schema and table names have.
+func TestDiffResultBase(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ schema, table, want string }{
+		{"public", "t", "public_t_diffs-20261221120000"},
+		{"my.schema", "a.b", "my_schema_a_b_diffs-20261221120000"},
+		{"s/x", "../a/b", "s_x____a_b_diffs-20261221120000"},
+		{`s\x`, `a\b`, "s_x_a_b_diffs-20261221120000"},
+	} {
+		got := DiffResultBase(c.schema, c.table, now)
+		require.Equal(t, c.want, got, "%s.%s", c.schema, c.table)
+		require.Equal(t, got, filepath.Base(got), "%s.%s", c.schema, c.table)
+	}
 }
 
 // A run with no entries writes nothing.
