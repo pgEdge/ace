@@ -284,6 +284,21 @@ func dirtyBlocksSQL(info *tableInfo, pos blockPos, limit any) (string, []any) {
 // gives the start of the next block as text, all NULL for the last block.
 // It also returns the parameters of the query.
 func lockDirtyBlockSQL(info *tableInfo, start []string) (string, []any) {
+	return blockAndNextSQL(info, start, " AND b.dirty FOR UPDATE OF b SKIP LOCKED")
+}
+
+// blockEndSQL returns the query of the start of the block after the block
+// of the table that starts at start, as text, all NULL for the last block,
+// and its parameters. It gives no row when no block starts at start.
+func blockEndSQL(info *tableInfo, start []string) (string, []any) {
+	return blockAndNextSQL(info, start, "")
+}
+
+// blockAndNextSQL returns the query of the start of the block after the
+// block of the table that starts at start, as text, all NULL for the last
+// block, and its parameters. tail is added after the condition of the
+// query.
+func blockAndNextSQL(info *tableInfo, start []string, tail string) (string, []any) {
 	n := len(info.key)
 	bt := blockTableName(info.schema, info.table)
 	cond, args := blockCondSQL(info, "b", start, 1)
@@ -294,7 +309,7 @@ func lockDirtyBlockSQL(info *tableInfo, start []string) (string, []any) {
 	return `SELECT ` + startTextSQL(n, "nx") + ` FROM ` + bt + ` b
 		LEFT JOIN LATERAL (SELECT ` + startListSQL(n, "x", "") + ` FROM ` + bt + ` x
 			WHERE ` + after + ` ORDER BY ` + keyOrderSQL(n, "x") + ` LIMIT 1) nx ON true
-		WHERE ` + cond + ` AND b.dirty FOR UPDATE OF b SKIP LOCKED`, args
+		WHERE ` + cond + tail, args
 }
 
 // storeHashSQL returns the statement that stores the hash $1 of the block
@@ -340,7 +355,7 @@ const slotFlushSQL = `SELECT confirmed_flush_lsn::text FROM pg_catalog.pg_replic
 // the shape of the table $1.$2 that its block list was built for, and of
 // the comment of its block table in the schema $3.
 func listStateSQL() string {
-	return `SELECT hash_version, hash_basis, shape,
+	return `SELECT hash_version, hash_basis, shape, block_size,
 			pg_catalog.obj_description(pg_catalog.to_regclass(pg_catalog.format('%I.%I', $3::text, block_table)), 'pg_class')
 		FROM ` + metadataTableName() + `
 		WHERE schema_name = $1 AND table_name = $2`
@@ -532,6 +547,11 @@ func insertStartsSQL(info *tableInfo) string {
 	}
 	return `INSERT INTO ` + blockTableName(info.schema, info.table) + ` (` + startListSQL(n, "", "") + `, hash, dirty)
 		SELECT ` + joinComma(sel) + `, NULL, true FROM unnest(` + joinComma(unnest) + `) AS u(` + joinComma(alias) + `)`
+}
+
+// countBlocksSQL returns the query of the number of blocks of the table.
+func countBlocksSQL(info *tableInfo) string {
+	return `SELECT count(*) FROM ` + blockTableName(info.schema, info.table)
 }
 
 // clearBlockSQL returns the statement that marks the block of the table

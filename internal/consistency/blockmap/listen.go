@@ -288,6 +288,7 @@ func (t *Task) loadBuiltTable(n *node, q string) (*tableInfo, error) {
 	if err := checkHashVersion(n.name, info, state); err != nil {
 		return nil, err
 	}
+	info.blockSize = state.blockSize
 	return info, nil
 }
 
@@ -298,6 +299,9 @@ type listState struct {
 	version int
 	basis   string
 	built   queries.TableShape
+	// blockSize is the target number of rows of a block, 0 if the size of
+	// a block does not matter.
+	blockSize int64
 	// layout is the comment of the block table, or nil.
 	layout *string
 }
@@ -307,7 +311,7 @@ type listState struct {
 func readListState(ctx context.Context, db queries.DBQuerier, nodeName, schema, table string) (listState, error) {
 	var s listState
 	err := db.QueryRow(ctx, listStateSQL(), schema, table, config.Get().BlockMap.SchemaName()).
-		Scan(&s.version, &s.basis, &s.built, &s.layout)
+		Scan(&s.version, &s.basis, &s.built, &s.blockSize, &s.layout)
 	if err != nil {
 		return listState{}, fmt.Errorf("node %s: failed to read the block list of %s.%s: %w", nodeName, schema, table, err)
 	}
@@ -391,6 +395,10 @@ func (t *Task) Listen(ctx context.Context) error {
 	defer closePools(nodes)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var queue *splitQueue
+	if t.mayChangeStructure(nodes) {
+		queue = newSplitQueue()
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
@@ -404,18 +412,18 @@ func (t *Task) Listen(ctx context.Context) error {
 			cancel()
 		}
 	}
-	if t.mayChangeStructure(nodes) {
+	if queue != nil {
 		t.finishSplits(ctx, nodes)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			t.structureLoop(ctx, nodes, t.RehashInterval)
+			t.structureLoop(ctx, nodes, queue, t.RehashInterval)
 		}()
 	}
 	for _, n := range nodes {
 		wg.Add(2)
 		go run(n, func(ctx context.Context) error { return t.stream(ctx, n, true) })
-		go run(n, newRehasher(n, t.RehashBatch, t.RehashInterval).run)
+		go run(n, newRehasher(n, t.RehashBatch, t.RehashInterval, queue).run)
 	}
 	wg.Wait()
 	return errors.Join(errs...)
@@ -438,13 +446,18 @@ func (t *Task) Update() error {
 		return err
 	}
 	defer closePools(nodes)
+	var queue *splitQueue
 	if t.mayChangeStructure(nodes) {
+		queue = newSplitQueue()
 		t.finishSplits(t.Ctx, nodes)
 	}
 	for _, n := range nodes {
-		if err := t.updateNode(n); err != nil {
+		if err := t.updateNode(n, queue); err != nil {
 			return fmt.Errorf("node %s: %w", n.name, err)
 		}
+	}
+	if queue != nil {
+		t.drainSplits(t.Ctx, nodes, queue)
 	}
 	return nil
 }
@@ -456,8 +469,9 @@ func closePools(nodes []*node) {
 	}
 }
 
-// updateNode makes the block lists of all tables fresh on node n.
-func (t *Task) updateNode(n *node) error {
+// updateNode makes the block lists of all tables fresh on node n. queue
+// gets the candidates for a split, or is nil.
+func (t *Task) updateNode(n *node, queue *splitQueue) error {
 	read, err := t.streamIfFree(n)
 	if err != nil {
 		return err
@@ -466,11 +480,11 @@ func (t *Task) updateNode(n *node) error {
 		logger.Info("node %s: another process reads slot %s; hashing the dirty blocks only", n.name, n.slot)
 	}
 	for _, q := range n.tableNames() {
-		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, blockPos{}, 0)
+		_, looked, busy, err := rehashDirty(t.Ctx, n.pool, n.tables[q], n.name, blockPos{}, 0, queue)
 		if err != nil {
 			return err
 		}
-		logger.Info("Hashed %d dirty blocks of %s on node %s again; %d were busy in another session", looked-busy, q, n.name, busy)
+		logger.Info("Hashed %d dirty blocks of %s on node %s again; %d were busy in another session or wait for a split", looked-busy, q, n.name, busy)
 	}
 	return nil
 }

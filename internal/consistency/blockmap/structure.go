@@ -192,9 +192,11 @@ func (t *Task) mayChangeStructure(nodes []*node) bool {
 }
 
 // structureLoop finishes the splits that changed some of the nodes only
-// every period, until ctx ends. A node that was not available when a split
-// stopped gets the rest of the split once it answers again.
-func (t *Task) structureLoop(ctx context.Context, nodes []*node, period time.Duration) {
+// every period, and splits the blocks of the candidates of the queue
+// whenever the queue gets one, until ctx ends. A node that was not
+// available when a split stopped gets the rest of the split once it
+// answers again.
+func (t *Task) structureLoop(ctx context.Context, nodes []*node, queue *splitQueue, period time.Duration) {
 	tick := time.NewTicker(period)
 	defer tick.Stop()
 	for {
@@ -203,6 +205,8 @@ func (t *Task) structureLoop(ctx context.Context, nodes []*node, period time.Dur
 			return
 		case <-tick.C:
 			t.finishSplits(ctx, nodes)
+		case <-queue.wake:
+			t.drainSplits(ctx, nodes, queue)
 		}
 	}
 }
