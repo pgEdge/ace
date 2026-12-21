@@ -121,7 +121,7 @@ func resyncTable(ctx context.Context, ref *node, list nodeList, targets []*node,
 func resyncNode(ctx context.Context, n *node, q string, ref nodeList, starts [][]string) error {
 	info := n.tables[q]
 	err := pgx.BeginFunc(ctx, n.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+structureLockTimeout+"'"); err != nil {
+		if err := setStructureLockTimeout(ctx, tx); err != nil {
 			return err
 		}
 		own, err := readNodeBlocks(ctx, tx, n.name, info)

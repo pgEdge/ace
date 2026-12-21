@@ -365,7 +365,7 @@ func (t *Task) applySplit(ctx context.Context, nodes []*node, c splitCandidate, 
 		tx, err := n.pool.Begin(sctx)
 		if err == nil {
 			txs = append(txs, tx)
-			_, err = tx.Exec(sctx, "SET LOCAL lock_timeout = '"+structureLockTimeout+"'")
+			err = setStructureLockTimeout(sctx, tx)
 		}
 		cancel()
 		if err != nil {
