@@ -139,20 +139,22 @@ func readLists(ctx context.Context, nodes []*node) error {
 	return nil
 }
 
-// blockLists returns one text that names every block list of a node and
-// its generation.
+// blockLists returns one text that names every block list of a node by its
+// table and the block table of the build that stored it.
 func blockLists(ctx context.Context, db queries.DBQuerier) (string, error) {
 	var lists string
-	err := db.QueryRow(ctx, blockListsSQL()).Scan(&lists)
+	err := db.QueryRow(ctx, blockListsSQL(), config.Get().BlockMap.SchemaName()).Scan(&lists)
 	return lists, err
 }
 
 // checkLists runs each time a stream of node n gets the slot. The block
-// lists of the node must be the ones that the stream read before. A build
-// stores a block list only while it shows the claim s, so they cannot
-// change while a stream of a blockmap command holds the slot. If they
-// changed while no stream held the slot, the stream does not know a block
-// list and would skip the changes of its table: it stops.
+// lists of the node must be the ones that the stream read before: the same
+// tables, each with the block table of the same build. A build stores a
+// block list only while it shows the claim s, so they cannot change while a
+// stream of a blockmap command holds the slot. If they changed while no
+// stream held the slot, the stream does not know a block list and would
+// skip the changes of its table: it stops. A change of the structure of a
+// block list keeps its block table, so it does not count as a change.
 func checkLists(ctx context.Context, n *node) error {
 	lists, err := blockLists(ctx, n.pool)
 	if err != nil {
@@ -402,6 +404,14 @@ func (t *Task) Listen(ctx context.Context) error {
 			cancel()
 		}
 	}
+	if t.mayChangeStructure(nodes) {
+		t.finishSplits(ctx, nodes)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t.structureLoop(ctx, nodes, t.RehashInterval)
+		}()
+	}
 	for _, n := range nodes {
 		wg.Add(2)
 		go run(n, func(ctx context.Context) error { return t.stream(ctx, n, true) })
@@ -428,6 +438,9 @@ func (t *Task) Update() error {
 		return err
 	}
 	defer closePools(nodes)
+	if t.mayChangeStructure(nodes) {
+		t.finishSplits(t.Ctx, nodes)
+	}
 	for _, n := range nodes {
 		if err := t.updateNode(n); err != nil {
 			return fmt.Errorf("node %s: %w", n.name, err)
