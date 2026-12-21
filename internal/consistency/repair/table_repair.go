@@ -385,10 +385,6 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("repair options are incompatible: %w", err)
 	}
 
-	if t.checkIfSourceOfTruthIsNeeded() && t.SourceOfTruth == "" {
-		return fmt.Errorf("source_of_truth is required unless --fix-nulls or --bidirectional is specified")
-	}
-
 	parts := strings.Split(t.QualifiedTableName, ".")
 	if len(parts) != 2 {
 		return fmt.Errorf("table_name must be in schema.table format, got: %s", t.QualifiedTableName)
@@ -455,7 +451,10 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		logger.Info("Diff file was generated with table filter: %s", t.diff.summary.TableFilter)
 	}
 	if strings.TrimSpace(t.diff.summary.AgainstOrigin) != "" && !t.RecoveryMode {
-		return fmt.Errorf("diff file indicates an origin-scoped comparison (--against-origin); re-run table-repair with --recovery-mode or provide an explicit source_of_truth")
+		return fmt.Errorf("diff file indicates an origin-scoped comparison (--against-origin); re-run table-repair with --recovery-mode (source_of_truth is then optional)")
+	}
+	if t.checkIfSourceOfTruthIsNeeded() && t.SourceOfTruth == "" {
+		return fmt.Errorf("source_of_truth is required unless --fix-nulls or --bidirectional is specified")
 	}
 
 	if strings.TrimSpace(t.RepairPlanPath) != "" {
