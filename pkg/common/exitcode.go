@@ -11,6 +11,21 @@
 
 package common
 
+import "errors"
+
+// ExitCodeOf returns the exit code of a command that ends with err: 0 for
+// nil, the code that err carries, or 1.
+func ExitCodeOf(err error) int {
+	if err == nil {
+		return 0
+	}
+	var withCode interface{ ExitCode() int }
+	if errors.As(err, &withCode) {
+		return withCode.ExitCode()
+	}
+	return 1
+}
+
 // ExitCodeError wraps an error with a specific process exit code, letting a
 // caller distinguish how severe a failure was without parsing stdout.
 //

@@ -13,7 +13,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,12 +75,7 @@ func main() {
 
 		// Default exit code is 1. A command can carry a more specific
 		// code by wrapping its error in pkg/common.ExitCodeError.
-		code := 1
-		var withCode interface{ ExitCode() int }
-		if errors.As(err, &withCode) {
-			code = withCode.ExitCode()
-		}
-		os.Exit(code)
+		os.Exit(utils.ExitCodeOf(err))
 	}
 }
 

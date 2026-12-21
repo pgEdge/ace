@@ -552,6 +552,11 @@ func SetupCLI(version string) *cli.Command {
 		Name:    "ace",
 		Usage:   "ACE - Active Consistency Engine",
 		Version: version,
+		// The error of a command, with its exit code, is returned to the
+		// caller, which logs it and ends the process. Without this handler,
+		// the CLI library itself would end the process on an error that
+		// carries an exit code.
+		ExitErrHandler: func(context.Context, *cli.Command, error) {},
 		Commands: []*cli.Command{
 			{
 				Name:  "config",
