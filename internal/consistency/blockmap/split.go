@@ -346,7 +346,7 @@ func (t *Task) applySplit(ctx context.Context, nodes []*node, c splitCandidate, 
 			return fmt.Errorf("node %s: %w", n.name, err)
 		}
 		txs = append(txs, tx)
-		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+structureLockTimeout+"'"); err != nil {
+		if err := setStructureLockTimeout(ctx, tx); err != nil {
 			return fmt.Errorf("node %s: %w", n.name, err)
 		}
 		err = applyStructure(ctx, tx, n, n.tables[c.q], structureChange{
