@@ -26,7 +26,7 @@ If you notice a pronounced change in a node's performance:
 When invoking [ACE commands](commands/index.md), review the available command options; many of the options are designed to improve performance.  For example:
 
 - **`--block-size`**
-    Controls the number of rows hashed per block. Larger blocks reduce round-trips but can increase memory usage or hash time. Defaults to `100000`, and respects the guardrails defined in `ace.yaml` unless `--override-block-size`/`-B` is set.
+    Controls the number of rows hashed per block. Larger blocks reduce round-trips but can increase memory usage or hash time. Defaults to `10000`, and respects the guardrails defined in `ace.yaml` unless `--override-block-size`/`-B` is set.
 
 - **`--concurrency-factor`**
     CPU ratio that controls how many comparisons of the blocks that differ ACE runs at the same time, relative to available CPUs (0.0–4.0). For example, `0.5` on a 16-CPU machine runs 8 comparisons. Higher values find the differing rows faster on machines with spare CPU, but can create contention on smaller or busier hosts. It does not change the speed of hashing; for that, see `--max-connections`. Default is `0.5`.

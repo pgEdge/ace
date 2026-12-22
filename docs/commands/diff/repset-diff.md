@@ -21,7 +21,7 @@ Runs `table-diff` on every table in a replication set and reports differences.
 | `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
 | `--skip-tables` | `-T` | Comma list of tables to exclude |  |
 | `--skip-file` | `-s` | File with list of tables to exclude |  |
-| `--block-size <int>` | `-b` | Rows per block when diffing each table. Default `100000`. |
+| `--block-size <int>` | `-b` | Rows per block when diffing each table. Default `10000`. |
 | `--concurrency-factor <float>` | `-c` | CPU ratio for the comparison of the blocks that differ (0.0–4.0); the number of hash workers comes from `--max-connections`. Default `0.5`. |
 | `--compare-unit-size <int>` | `-u` | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `--output <none\|json\|html>` | `-o` | The report to write next to the result directory of each table: `none`, `json` or `html`. Default `none`. |

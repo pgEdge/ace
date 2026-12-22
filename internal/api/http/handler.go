@@ -288,10 +288,10 @@ func (s *APIServer) resolveBlockSize(cfg *config.Config, requested int) int {
 	if requested > 0 {
 		return requested
 	}
-	if cfg != nil && cfg.TableDiff.DiffBlockSize > 0 {
-		return cfg.TableDiff.DiffBlockSize
+	if cfg != nil {
+		return cfg.TableDiff.BlockSize()
 	}
-	return 100000
+	return config.DefaultBlockSize
 }
 
 func (s *APIServer) resolveConcurrency(cfg *config.Config, requested float64) float64 {
@@ -1242,7 +1242,7 @@ func (s *APIServer) resolveMtreeBlockSize(requested int) int {
 	if requested > 0 {
 		return requested
 	}
-	return 10000
+	return config.DefaultBlockSize
 }
 
 func (s *APIServer) resolveMtreeMaxCPURatio(requested float64) float64 {

@@ -177,7 +177,7 @@ func NewTask() *Task {
 			ColTypes:  make(map[string]map[string]string),
 			PKeyTypes: make(map[string]string),
 		},
-		BlockSize:      10000,
+		BlockSize:      config.DefaultBlockSize,
 		Workers:        4,
 		RehashInterval: 10 * time.Second,
 		RehashBatch:    1000,

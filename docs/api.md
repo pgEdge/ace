@@ -27,7 +27,7 @@ Compares a table between nodes and generates a diff report.
 | Flag                   | Alias | Description                                                         | Default |
 |------------------------|-------|---------------------------------------------------------------------|---------|
 | `--dbname`             | `-d`  | Name of the database                                                |         |
-| `--block-size`         | `-b`  | Number of rows per block                                            | 100000  |
+| `--block-size`         | `-b`  | Number of rows per block                                            | 10000   |
 | `--concurrency-factor` | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                  | 0.5     |
 | `--compare-unit-size`  | `-u`  | Deprecated: no longer used; ACE writes a warning                    |         |
 | `--output`             | `-o`  | Report to write next to the result directory (`none`, `json` or `html`) | none    |
@@ -147,7 +147,7 @@ Compares schemas across nodes in a pgEdge cluster. By default, `schema-diff` per
 | Flag                   | Alias | Description                                                             | Default |
 |------------------------|-------|-------------------------------------------------------------------------|---------|
 | `--dbname`             | `-d`  | Name of the database                                                    |         |
-| `--block-size`         | `-b`  | Number of rows per block                                                | 100000  |
+| `--block-size`         | `-b`  | Number of rows per block                                                | 10000   |
 | `--concurrency-factor` | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                      | 0.5     |
 | `--compare-unit-size`  | `-u`  | Deprecated: no longer used; ACE writes a warning                        |         |
 | `--output`             | `-o`  | Report to write next to the result of each table (`none`, `json` or `html`). With `--compare=structure`, `json` prints the findings as JSON and `html` is refused | none    |
@@ -195,7 +195,7 @@ Performs a `table-diff` on every table in a replication set and reports differen
 | `--nodes`               | `-n`  | Nodes to include in the diff (comma-separated, or "all")                    | all     |
 | `--skip-tables`         | `-T`  | Tables to exclude from the diff (comma-separated)                           |         |
 | `--skip-file`           | `-s`  | File containing a list of tables to exclude                                 |         |
-| `--block-size`          | `-b`  | Rows per block when diffing tables                                          | 100000  |
+| `--block-size`          | `-b`  | Rows per block when diffing tables                                          | 10000   |
 | `--concurrency-factor`  | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                           | 0.5     |
 | `--compare-unit-size`   | `-u`  | Deprecated: no longer used; ACE writes a warning                            |         |
 | `--output`              | `-o`  | Report to write next to the result of each table (`none`, `json` or `html`) | none    |

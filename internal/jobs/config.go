@@ -97,9 +97,7 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 	base.QualifiedTableName = def.TableName
 	base.DBName = stringArg(def.Args, "dbname")
 	base.Nodes = stringArg(def.Args, "nodes")
-	if v := intArg(def.Args, "block_size", 0); v > 0 {
-		base.BlockSize = v
-	}
+	base.BlockSize = jobBlockSize(cfg, def)
 	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
 		base.ConcurrencyFactor = v
 	}
@@ -133,9 +131,6 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 		} else {
 			base.ConcurrencyFactor = 0.5
 		}
-	}
-	if base.BlockSize == 0 && cfg.TableDiff.DiffBlockSize > 0 {
-		base.BlockSize = cfg.TableDiff.DiffBlockSize
 	}
 	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
 		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
@@ -179,9 +174,7 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 	if base.DDLOnly {
 		return Job{}, fmt.Errorf("schema-diff jobs with ddl_only=true cannot be scheduled")
 	}
-	if v := intArg(def.Args, "block_size", 0); v > 0 {
-		base.BlockSize = v
-	}
+	base.BlockSize = jobBlockSize(cfg, def)
 	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
 		base.ConcurrencyFactor = v
 	}
@@ -206,9 +199,6 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		} else {
 			base.ConcurrencyFactor = 0.5
 		}
-	}
-	if base.BlockSize == 0 && cfg.TableDiff.DiffBlockSize > 0 {
-		base.BlockSize = cfg.TableDiff.DiffBlockSize
 	}
 	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
 		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
@@ -249,9 +239,7 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 	base.SkipTables = stringArg(def.Args, "skip_tables")
 	base.SkipFile = stringArg(def.Args, "skip_file")
 	base.Quiet = boolArg(def.Args, "quiet", base.Quiet)
-	if v := intArg(def.Args, "block_size", 0); v > 0 {
-		base.BlockSize = v
-	}
+	base.BlockSize = jobBlockSize(cfg, def)
 	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
 		base.ConcurrencyFactor = v
 	}
@@ -276,9 +264,6 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		} else {
 			base.ConcurrencyFactor = 0.5
 		}
-	}
-	if base.BlockSize == 0 && cfg.TableDiff.DiffBlockSize > 0 {
-		base.BlockSize = cfg.TableDiff.DiffBlockSize
 	}
 	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
 		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
@@ -310,6 +295,15 @@ func selectCluster(cfg *config.Config, override string) string {
 		return override
 	}
 	return strings.TrimSpace(cfg.DefaultCluster)
+}
+
+// jobBlockSize returns block_size of the job, or the default of the
+// configuration if the job has none.
+func jobBlockSize(cfg *config.Config, def config.JobDef) int {
+	if v := intArg(def.Args, "block_size", 0); v > 0 {
+		return v
+	}
+	return cfg.TableDiff.BlockSize()
 }
 
 func jobName(def config.JobDef, kind, target string) string {

@@ -502,6 +502,7 @@ func NewTableDiffTask() *TableDiffTask {
 		},
 		Mode:              "diff",
 		InvokeMethod:      "cli",
+		BlockSize:         config.DefaultBlockSize,
 		DiffSummary:       make(map[string]string),
 		blockHashSQLCache: make(map[string]string),
 		DerivedFields: types.DerivedFields{

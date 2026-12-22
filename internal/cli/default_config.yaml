@@ -41,7 +41,6 @@ table_diff:
   max_html_value_length: 1024  # max characters of a value in the HTML report
   min_diff_block_size: 1
   max_diff_block_size: 1000000
-  diff_block_size: 1000
   diff_batch_size: 1
   max_diff_batch_size: 1000
   # Memory limit, in MB, for the keys of one mismatched block while ACE
