@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/schema"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
 )
 
 // writeSkipFile is a helper that writes lines to a temp file and returns its path.
@@ -458,6 +460,53 @@ func TestSchemaDiffRunChecks_OneSelectedNode(t *testing.T) {
 	err := task.RunChecks(true)
 	if err == nil || !strings.Contains(err.Error(), "at least two nodes") {
 		t.Fatalf("RunChecks = %v, want an error about at least two nodes", err)
+	}
+}
+
+// TestValidate_MoreThanThreeNodes verifies that a list of node names has no
+// upper limit: table-diff and schema-diff accept it and select every node of
+// it, as they do for "all".
+func TestValidate_MoreThanThreeNodes(t *testing.T) {
+	names := []string{"n1", "n2", "n3", "n4", "n5"}
+	var content strings.Builder
+	for _, n := range names {
+		fmt.Fprintf(&content, "[fivenode.%s]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n", n)
+	}
+	service := filepath.Join(t.TempDir(), "pg_service.conf")
+	if err := os.WriteFile(service, []byte(content.String()), 0o600); err != nil {
+		t.Fatalf("write service file: %v", err)
+	}
+	t.Setenv("ACE_PGSERVICEFILE", service)
+	cfg := &config.Config{}
+	cfg.TableDiff.MinBlockSize = 1
+	cfg.TableDiff.MaxBlockSize = 1000000
+	config.Set(cfg)
+	t.Cleanup(func() { config.Set(nil) })
+
+	for _, nodes := range []string{strings.Join(names, ","), "all"} {
+		td := NewTableDiffTask()
+		td.ClusterName = "fivenode"
+		td.QualifiedTableName = "public.t"
+		td.BlockSize = 1000
+		td.ConcurrencyFactor = 1
+		td.Nodes = nodes
+		if err := td.Validate(); err != nil {
+			t.Fatalf("table-diff --nodes %s: %v", nodes, err)
+		}
+		if len(td.ClusterNodes) != len(names) {
+			t.Errorf("table-diff --nodes %s selected %d node(s), want %d", nodes, len(td.ClusterNodes), len(names))
+		}
+
+		sd := &SchemaDiffCmd{Ctx: context.Background(), ClusterName: "fivenode", SchemaName: "public", Nodes: nodes}
+		if err := sd.Validate(); err != nil {
+			t.Fatalf("schema-diff --nodes %s: %v", nodes, err)
+		}
+		if err := utils.ReadClusterInfo(sd); err != nil {
+			t.Fatalf("ReadClusterInfo --nodes %s: %v", nodes, err)
+		}
+		if len(sd.clusterNodes) != len(names) {
+			t.Errorf("schema-diff --nodes %s selected %d node(s), want %d", nodes, len(sd.clusterNodes), len(names))
+		}
 	}
 }
 

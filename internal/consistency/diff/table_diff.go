@@ -641,10 +641,6 @@ func (t *TableDiffTask) Validate() error {
 
 	t.NodeList = nodeList
 
-	if len(nodeList) > 3 {
-		return fmt.Errorf("table-diff currently supports up to a three-way table comparison")
-	}
-
 	if t.Nodes != "all" && len(nodeList) == 1 {
 		return fmt.Errorf("table-diff needs at least two nodes to compare")
 	}

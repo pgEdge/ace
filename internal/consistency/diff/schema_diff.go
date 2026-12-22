@@ -246,10 +246,6 @@ func (c *SchemaDiffCmd) Validate() error {
 	}
 	c.SetNodeList(nodeList)
 
-	if len(nodeList) > 3 {
-		return fmt.Errorf("schema-diff currently supports up to a three-way schema comparison")
-	}
-
 	if c.Nodes != "all" && len(nodeList) == 1 {
 		return fmt.Errorf("schema-diff needs at least two nodes to compare")
 	}
@@ -601,9 +597,8 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 // / Compare pair that table-diff's preflight uses to explain a mismatch,
 // so both call sites share one comparison layer.
 //
-// Every pair of participating nodes is compared (up to three, per
-// Validate's node-count limit): with three nodes, "A matches B" does not
-// imply "B matches C".
+// Every pair of participating nodes is compared: with three nodes, "A
+// matches B" does not imply "B matches C".
 //
 // Tables present on only some nodes were already found by RunChecks
 // (task.missingTables) and are reported separately here: CollectSnapshot

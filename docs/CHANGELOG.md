@@ -424,6 +424,10 @@ All notable changes to ACE will be captured in this document. This project follo
   configuration, which the Docker image also uses, no longer sets it to
   `1000`. If `min_diff_block_size` is larger than `10000`, give
   `--block-size` on the command line, or the diff is refused.
+- **`table-diff` and `schema-diff` take more than three nodes in
+  `--nodes`.** A list with more than three names was refused, while `all`
+  on a cluster with more than three nodes compared every pair of them. A
+  list of names now works in the same way.
 - **ACE connections no longer set `max_parallel_workers_per_gather = 0`
   by default.** The server setting and the planner decide on parallel
   workers, so a hash query can use the cores that the workers of ACE
