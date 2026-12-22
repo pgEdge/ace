@@ -190,7 +190,7 @@ When `table-diff` finds differences, it writes a result directory `<schema>_<tab
 ### Recovery-focused options
 
 Use `--against-origin` when you need a diff scoped to transactions from a failed node; combine with `--until` to fence at a known commit timestamp. The diff summary records:
-- `only_origin` (raw id), `only_origin_resolved` (node name if known), `origin_only` (bool)
+- `against_origin` (the value of `--against-origin`), `against_origin_resolved` (node name if known), `origin_only` (bool)
 - `until` (commit timestamp fence)
 - `table_filter` (raw) and `effective_filter` (combined predicates)
 

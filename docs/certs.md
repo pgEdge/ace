@@ -21,6 +21,8 @@ GRANT api_user TO ace_user;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO api_user;
 ```
 
+A repair can need more rights for this role, for example on a Spock node: see [The database role of ACE](configuration.md#the-database-role-of-ace).
+
 ## Certificate types you will likely need
 
 - API server certificate: used by the ACE HTTP server (`server.tls_cert_file`, `server.tls_key_file`).

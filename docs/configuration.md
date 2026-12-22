@@ -34,6 +34,7 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 | table_diff --> concurrency_factor | CPU ratio for the comparison of the blocks that differ (0.0–4.0, e.g. 0.5 uses half of available CPUs): the number of comparison tasks that run at the same time. The number of hash workers comes from `max_connections`. **Default: 0.5** |
 | table_diff --> min_diff_block_size | Minimum diff block (row chunk) size. **Default: 1** |
 | table_diff --> max_diff_block_size | Maximum diff block size. **Default: 1000000** |
+| table_diff --> diff_block_size | Default for `block_size`, the number of rows in a block, in the `table-diff`, `repset-diff` and `schema-diff` jobs of `ace start` and requests of the HTTP API. A `block_size` in the job or in the request has priority. The command line does not read this property: `--block-size` has its own default, `100000`, also with `--schedule`. If the property is not set, the HTTP API uses `100000`, and a job without `block_size` fails. The sample configuration sets `1000`. **Default: not set** |
 | table_diff --> compare_unit_size | No longer used. ACE accepts it and writes a warning; remove it from the file. |
 | table_diff --> key_map_max_memory_mb | Memory limit, in MB, for the keys of one mismatched block, when table-diff, repset-diff and schema-diff look for the differing rows. A block that needs more stops the run with an error. Several blocks are compared at the same time, so the total can be the number of workers times this limit. `0` (or a negative value) means no limit. **Default: 512** |
 | table_diff --> max_connections | Old name of `max_connections --> default`. ACE uses it only when `max_connections.default` is not set. **Default: 0** (not set) |
@@ -55,7 +56,7 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 | mtree → cdc --> spool_max_mb | Size limit (MB) of the spool files that one listener uses in `spool_dir`. When they reach it, the listener stops writing to them: a batch that changes a tree whose lock a command holds waits for that command, and the replication slot keeps WAL for this time. While it waits, it applies no file, also not the file of a tree whose lock is already free. Before each batch of changes, the listener first applies the files of the trees whose lock is free, and then checks the limit, so the files can grow past it by the data of one batch. A file that the listener does not use, such as a damaged file that no mark finds, does not count. `0` or a negative value means no limit. **Default: 0** |
 | mtree --> schema | Schema of ACE for the Merkle tree objects. `mtree init` creates it and marks it with a comment. It refuses a schema that already exists: with the comment, init already ran on the node, and `mtree teardown` must run first (see [mtree init](commands/mtree/mtree-init.md)); without it, the schema does not belong to ACE. `mtree teardown` drops it with `CASCADE`. A configuration reload that changes it is refused as a whole, and no other setting of that reload is applied; restart ACE to use a new name. To move ACE to another schema, run `mtree teardown`, set the new name, restart ACE, run `mtree init` and build every tree again. **Default: "pgedge_ace"** |
 | mtree → diff --> min_block_size | Minimum Merkle diff block size. **Default: 1000** |
-| mtree → diff --> block_size | Target Merkle diff block size. **Default: 100000** |
+| mtree → diff --> block_size | Not used: ACE accepts it, and it has no effect. The number of rows in a leaf block comes from `--block-size` of `mtree build`, or from `block_size` in the request of the HTTP API; both have the default `10000`. |
 | mtree → diff --> max_block_size | Maximum Merkle diff block size. **Default: 1000000** |
 | mtree → diff --> key_map_max_memory_mb | Memory limit, in MB, for the keys of one work item when `mtree table-diff` looks for the differing rows. A work item that needs more stops the run with an error. `0` (or a negative value) means no limit. **Default: 512** |
 | server --> listen_address | Address the ACE server listens on. **Default: "0.0.0.0"** |
@@ -137,9 +138,18 @@ The role needs:
 - `CREATE` on the database. `mtree init` creates the schema of ACE (`mtree.schema`): the schema belongs to this role, has a comment of ACE and gives no privileges to other roles. `mtree teardown` drops only a schema with this comment, with `CASCADE`. Do not put other objects into this schema and do not give other roles privileges on it.
 - `REPLICATION`: the CDC of Merkle trees uses a logical replication slot. A logical replication connection matches the database name in `pg_hba.conf`, not the keyword `replication`, so an ordinary entry for the database is enough.
 - `USAGE` on the schemas and `SELECT` on the tables that ACE compares.
+- For the diff commands on a Spock node, `USAGE` on the schema `spock` and `SELECT` on the table `spock.node`: ACE reads the names of the row origins there. Without these rights a diff still compares the rows, but it writes a warning and shows the numbers of the origins, and `--against-origin` fails. `repset-diff` also needs `SELECT` on `spock.replication_set` and `spock.tables`, and `spock-diff` on `spock.subscription` and `spock.tables`; these two commands fail without them.
 - For a table with a Merkle tree, membership in the role that owns the table: PostgreSQL adds a table to a publication only for its owner.
 - For `table-repair`, `INSERT`, `UPDATE` and `DELETE` on the tables and the right to set `session_replication_role` (`GRANT SET ON PARAMETER`, PostgreSQL 15 and later). On a Spock node, also `USAGE` on the schema `spock` and `EXECUTE` on `spock.repair_mode(boolean)`.
+- For `table-repair --preserve-origin`, `EXECUTE` on the functions `pg_replication_origin_create`, `pg_replication_origin_session_setup`, `pg_replication_origin_session_reset` and `pg_replication_origin_xact_setup`.
+- For `table-repair --preserve-origin`, and for `table-repair --recovery-mode` when ACE chooses the source of truth, `SELECT` on the view `pg_replication_origin_status` and `EXECUTE` on the function `pg_show_replication_origin_status`, which the view calls. By default, PostgreSQL gives the rights on the view and on all these functions only to superusers; `REPLICATION` does not include them. On a Spock node, also `SELECT` on the tables `spock.node` and `spock.subscription`.
 - For the HTTP API, membership in the roles of the API clients (see [certs.md](certs.md)).
+
+A repair through the HTTP API uses two roles. In each transaction that changes rows, ACE first sets `session_replication_role` and starts the repair mode of Spock as its own role. Then it changes to the role of the API client, and everything after that, up to the end of the transaction, runs as the role of the client, also the triggers that fire. The comparisons of values for a repair plan run as this role too. So the role of the client itself needs:
+
+- `USAGE` on the schemas of the tables and of the types of their columns, and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the tables.
+- On a Spock node, `USAGE` on the schema `spock` and `EXECUTE` on `spock.repair_mode(boolean)`, because ACE ends the repair mode as this role.
+- For `preserve_origin`, `EXECUTE` on `pg_replication_origin_xact_setup`.
 
 Privileges do not cover everything:
 
@@ -154,6 +164,9 @@ CREATE ROLE ace LOGIN REPLICATION PASSWORD '...';
 GRANT CREATE ON DATABASE appdb TO ace;
 GRANT USAGE ON SCHEMA app TO ace;
 GRANT SELECT ON ALL TABLES IN SCHEMA app TO ace;
+-- Diff commands on a Spock node
+GRANT USAGE ON SCHEMA spock TO ace;
+GRANT SELECT ON spock.node, spock.subscription, spock.replication_set, spock.tables TO ace;
 -- Tables with a Merkle tree: membership in the owner of the tables.
 GRANT app_owner TO ace;
 -- table-repair
@@ -161,6 +174,23 @@ GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO ace;
 GRANT SET ON PARAMETER session_replication_role TO ace;
 GRANT USAGE ON SCHEMA spock TO ace;
 GRANT EXECUTE ON FUNCTION spock.repair_mode(boolean) TO ace;
+-- table-repair --preserve-origin
+GRANT EXECUTE ON FUNCTION
+  pg_replication_origin_create,
+  pg_replication_origin_session_setup,
+  pg_replication_origin_session_reset,
+  pg_replication_origin_xact_setup
+  TO ace;
+-- table-repair --preserve-origin and --recovery-mode
+GRANT SELECT ON pg_replication_origin_status TO ace;
+GRANT EXECUTE ON FUNCTION pg_show_replication_origin_status TO ace;
+GRANT SELECT ON spock.node, spock.subscription TO ace;
+-- HTTP API: for the role of each API client, here api_user
+GRANT api_user TO ace;
+GRANT USAGE ON SCHEMA app, spock TO api_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO api_user;
+GRANT EXECUTE ON FUNCTION spock.repair_mode(boolean) TO api_user;
+GRANT EXECUTE ON FUNCTION pg_replication_origin_xact_setup TO api_user;
 ```
 
 And in `pg_hba.conf`, one entry for the database covers the logical replication connection too:

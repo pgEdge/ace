@@ -177,13 +177,13 @@ Request body:
 | `generate_report` | bool | no | Write a JSON report. |
 | `fix_nulls` | bool | no | Fill NULLs using peer values. |
 | `bidirectional` | bool | no | Insert on each node the rows that only the other node has. |
-| `preserve_origin` | bool | no | Preserve replication origin node ID and LSN with per-row timestamp accuracy. Default: `false` |
+| `preserve_origin` | bool | no | Write the repaired rows with the replication origin and commit timestamp of the source rows, where possible. See the note below. Default: `false` |
 
 Notes:
 
 - Recovery-mode is not exposed via HTTP; origin-only diff files will be rejected.
-- The client certificate CN must map to a DB role that can run `SET ROLE` and perform required DML.
-- Preserve-origin maintains microsecond-precision timestamps for each repaired row, ensuring accurate temporal ordering in recovery scenarios.
+- The client certificate CN must be the name of a DB role, and the role of ACE must be a member of it. [The database role of ACE](configuration.md#the-database-role-of-ace) lists the rights that the role of the client needs.
+- `preserve_origin` works as the `--preserve-origin` flag of the CLI. The section "Preserving replication origin" of [table-repair](commands/repair/table-repair.md) describes which rows keep their origin and commit timestamp.
 - Each row operation must change exactly one row, and a failed row rolls back its command of up to 1000 rows. If any row was not applied, the task status is `FAILED`; the repair report (`generate_report`) lists the failed rows. See [How repair applies the changes](commands/repair/table-repair.md#how-repair-applies-the-changes).
 - Unless `dry_run` is set, the request takes the table on the nodes of the repair before it answers, and the task keeps it until it ends. A request with `dry_run` takes nothing. If another repair has a claim on the table on one of these nodes and at least one of the two claims can change rows there, the answer is `409 Conflict` with `"error": "table_busy"`, as for the mtree requests above, and no task starts (see [One repair of a table at a time](commands/repair/table-repair.md#one-repair-of-a-table-at-a-time)).
 

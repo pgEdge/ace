@@ -30,7 +30,7 @@ Performs repairs on tables of divergent nodes based on the diff report generated
 | `--bidirectional` | `-Z` | Perform insert-only repairs in both directions | `false` |
 | `--fire-triggers` | `-t` | Execute triggers (otherwise runs with `session_replication_role='replica'`) | `false` |
 | `--recovery-mode` |  | Enable recovery-mode repair when the diff was generated with `--against-origin`; can auto-select a source of truth using Spock LSNs | `false` |
-| `--preserve-origin` |  | Preserve replication origin node ID and LSN with per-row timestamp accuracy for repaired rows. When enabled, repaired rows will have commits with the original node's origin ID and exact commit timestamp (microsecond precision) instead of the local node ID. Requires LSN to be available from a survivor node. | `false` |
+| `--preserve-origin` |  | Write the repaired rows with the replication origin and commit timestamp of the source rows, where possible. See "Preserving replication origin" below. | `false` |
 | `--quiet` | `-q` | Suppress non-essential logging | `false` |
 | `--debug` | `-v` | Enable verbose logging | `false` |
 
@@ -54,8 +54,8 @@ The diff result directory has the name that `table-diff` gives it (for example `
 
 ### Recovery-mode behavior
 
-- If the diff file indicates `only_origin`, `table-repair` refuses to run unless `--recovery-mode` is set.
-- In recovery-mode, if no `--source-of-truth` is provided, ACE probes surviving nodes for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and picks the highest. Ties or missing LSNs require you to provide `--source-of-truth`.
+- If the diff file indicates `against_origin`, `table-repair` refuses to run unless `--recovery-mode` is set.
+- In recovery-mode, if no `--source-of-truth` is provided, ACE probes surviving nodes for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and picks the highest. Ties or missing LSNs require you to provide `--source-of-truth`. ACE considers only the nodes where its role has the rights to read the origin LSN (see [The database role of ACE](../../configuration.md#the-database-role-of-ace)).
 - The chosen source (auto or explicit) is recorded in the repair report along with the LSN probes.
 - Recovery-mode still accepts `--repair-plan`; the plan is applied after the source of truth is determined. If no repair plan is provided, ACE performs a standard repair with the recovery-mode source selection.
 
@@ -111,47 +111,28 @@ Replication hiccups can leave some columns NULL on one node while populated on a
 
 ## Preserving replication origin (`--preserve-origin`)
 
-When `--preserve-origin` is enabled, repaired rows maintain the correct replication origin node ID and LSN from the original transaction, along with precise per-row timestamp preservation. This is particularly important in recovery scenarios where:
+By default, a repaired row is a new local change of the target node: it has no replication origin, and its commit timestamp is the time of the repair. With `--preserve-origin`, ACE writes the inserted and updated rows with the replication origin and the commit timestamp that the diff holds for them, where possible.
 
-- A node fails and rows are repaired from a survivor
-- The failed node may come back online
-- Without origin tracking, the repaired rows would have the local node's origin ID, which could cause conflicts when the original node resumes replication
-- Temporal ordering and conflict resolution depend on accurate commit timestamps
+### Which rows keep their origin and commit timestamp
+
+- **Replication origin.** A row gets a replication origin only if the diff holds one for it. A row that was written on the source node itself has no origin. The diff also has no origin for a row if the source node does not have the commit data of the row, for example because `track_commit_timestamp` was off when the row was written, or because PostgreSQL already removed this data. ACE repairs a row without an origin as a new local change.
+- **Commit timestamp.** A row gets the original commit timestamp, with microseconds, only if it gets a replication origin, the diff holds its commit timestamp, and an LSN of the origin node is available (see "LSN retrieval" below). Otherwise the row is still repaired, but without the original commit timestamp.
+- **Several rows with one key.** With a repair plan, `--fix-nulls` or `--bidirectional`, the diff can hold more than one row for a key. ACE takes the origin and the commit timestamp from one of these rows, and it is not always the row that gives the values.
+- **Deletes.** A delete is always a new local change.
 
 ### How it works
 
-1. **Origin extraction**: ACE extracts the `node_origin` and `commit_ts` from the diff file metadata for each row being repaired.
+1. **LSN retrieval**: PostgreSQL accepts the original commit timestamp only together with an LSN of the origin. The diff does not hold this LSN, so ACE asks one other node of the repair how far it has received the changes of the origin node. ACE calculates an LSN from the answer; it is not the LSN of the original transaction. If the LSN is not available, ACE writes a warning.
+2. **Replication origin**: On the target node, ACE uses a replication origin with the name `node_<origin>`, where `<origin>` is the origin node as the diff names it. ACE creates this origin if it does not exist.
+3. **Transactions**: Each command of the repair is one transaction (see [How repair applies the changes](#how-repair-applies-the-changes)) and holds only rows with the same origin and the same commit timestamp. Rows that come from many different transactions need many commands.
 
-2. **LSN retrieval**: For each origin node, ACE queries a survivor node to obtain the origin LSN. If the LSN is not available, the affected rows fall back to a regular repair without origin preservation (a warning will be logged).
+### Privileges
 
-3. **Replication origin session**: Before executing repairs for each origin group, ACE:
-   - Gets or creates a replication origin for the origin node
-   - Sets up a replication origin session
-   - Configures the session with the origin LSN and timestamp
-   - Executes the repairs
-   - Resets the session
+The role of ACE needs the rights that [The database role of ACE](../../configuration.md#the-database-role-of-ace) lists for `--preserve-origin`. It does not have to be a superuser, but the `REPLICATION` attribute is not enough.
 
-4. **Transaction management**: Repair always runs one transaction per command (see [How repair applies the changes](#how-repair-applies-the-changes)). With preserve-origin, the inserts and updates are grouped by (origin node, LSN, timestamp), and each command holds rows of one group only, so that its transaction gets the replication origin xact of these rows (`pg_replication_origin_xact_setup` is transaction-scoped). Deletes have no origin. The repair is not all-or-nothing: commands that committed stay committed, and a failed command is rolled back and reported.
-
-5. **Timestamp precision**: Timestamps are stored in RFC3339Nano format (e.g., `2026-01-15T14:23:45.123456Z`) to preserve microsecond-level accuracy. This precision is essential when:
-   - Multiple transactions occurred within the same second on the origin node
-   - Conflict resolution depends on precise temporal ordering
-   - Recovery scenarios require exact timestamp matching for conflict-free reintegration
-
-### Requirements and limitations
-
-- **LSN availability**: The origin LSN should be available from at least one survivor node. If not available, the affected rows fall back to a regular repair without origin preservation.
-- **Survivor nodes**: At least one survivor node must be accessible to fetch the origin LSN.
-- **Privileges**: Replication origin functions require superuser or replication privileges on the target database.
-- **Missing metadata**: If origin metadata is missing from the diff file for some rows, those rows will be repaired without origin tracking (a warning will be logged).
+- If a missing right does not let ACE read the LSN, the LSN is not available.
+- If a missing right does not let ACE create, set or reset the replication origin, the repair stops with an error.
 
 ### When to use
 
-Enable `--preserve-origin` in recovery scenarios where:
-- You want to prevent replication conflicts when the origin node returns
-- You need to maintain the original transaction timestamps and origin metadata
-
-Origin preservation is off by default. Consider leaving it disabled if:
-- You're certain the origin node will not come back online
-- You've permanently removed the origin node from the cluster
-- You want repaired rows to be treated as local writes
+The option is off by default. Use it when a node failed, its rows are repaired from another node, and the failed node can return to the cluster later, or when you need the original origin and commit timestamp of the rows. Do not use it when the repaired rows must be new local changes.

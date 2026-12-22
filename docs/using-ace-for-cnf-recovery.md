@@ -50,7 +50,7 @@ Key idea: scope the diff to `node_origin = n1` and fence at the last trusted com
    ```
    - `--against-origin n1` limits rows to those whose `node_origin` is `n1`.
    - `--until` fences at the last trusted commit from the failed node (timestamp or LSN converted to timestamp).
-   - The diff summary records `only_origin`, `only_origin_resolved`, `until`, `table_filter`, and `effective_filter`.
+   - The diff summary records `against_origin`, `against_origin_resolved`, `until`, `table_filter`, and `effective_filter`.
 
 2) **Recover with `table-repair`**  
    Use the diff result directory produced above. In recovery-mode, ACE **by default** probes survivors for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and auto-picks the survivor with the highest LSN as source of truth. Ties or missing LSNs require an explicit `--source-of-truth`.
