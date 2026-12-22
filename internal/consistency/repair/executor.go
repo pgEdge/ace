@@ -226,10 +226,7 @@ func resolvePlanAction(task *TableRepairTask, tablePlan planner.RepairTablePlan,
 	// Row overrides
 	for idx, override := range tablePlan.RowOverrides {
 		if pkMatchesOverride(task.Key, row.pkMap, override.PK) {
-			name := override.Name
-			if strings.TrimSpace(name) == "" {
-				name = fmt.Sprintf("row_override_%d", idx)
-			}
+			name := planRuleName(override.Name, "row_override", idx)
 			if err := validateActionCompatibility(&override.Action, row); err != nil {
 				return nil, "", err
 			}
@@ -264,11 +261,7 @@ func resolvePlanAction(task *TableRepairTask, tablePlan planner.RepairTablePlan,
 		if err := validateActionCompatibility(&rule.Action, row); err != nil {
 			return nil, "", err
 		}
-		name := rule.Name
-		if strings.TrimSpace(name) == "" {
-			name = fmt.Sprintf("rule_%d", idx)
-		}
-		return &rule.Action, name, nil
+		return &rule.Action, planRuleName(rule.Name, "rule", idx), nil
 	}
 
 	if tablePlan.DefaultAction != nil {
@@ -285,6 +278,15 @@ func resolvePlanAction(task *TableRepairTask, tablePlan planner.RepairTablePlan,
 	}
 
 	return nil, "", fmt.Errorf("no default action configured in repair plan")
+}
+
+// planRuleName returns the name of a rule or of a row override. One without
+// a name gets its kind and its position in the plan.
+func planRuleName(name, kind string, idx int) string {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Sprintf("%s_%d", kind, idx)
+	}
+	return name
 }
 
 // pkMatchesOverride reports whether the key of a row is the key of an
@@ -780,12 +782,19 @@ func substituteValue(v planner.PlanValue, row planDiffRow) (any, error) {
 	if !v.Valid {
 		return nil, nil
 	}
-	str := strings.TrimSpace(v.Text)
-	if strings.HasPrefix(str, "{{") && strings.HasSuffix(str, "}}") {
-		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(str, "{{"), "}}"))
+	if inner, ok := templateOf(v); ok {
 		return lookupTemplate(inner, row)
 	}
 	return v.Text, nil
+}
+
+// templateOf returns the text between the braces if v is a template.
+func templateOf(v planner.PlanValue) (string, bool) {
+	str := strings.TrimSpace(v.Text)
+	if !v.Valid || !strings.HasPrefix(str, "{{") || !strings.HasSuffix(str, "}}") {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(str, "{{"), "}}")), true
 }
 
 func unionKeys(maps ...map[string]any) map[string]struct{} {

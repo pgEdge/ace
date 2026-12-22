@@ -19,7 +19,8 @@ import (
 
 // WhenExpr represents a compiled predicate over diff row values (n1./n2.).
 type WhenExpr struct {
-	root exprNode
+	root    exprNode
+	columns []string
 }
 
 // Value is a value in a when expression: the text of a column value or of a
@@ -94,7 +95,16 @@ func CompileWhenExpression(expr string) (*WhenExpr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &WhenExpr{root: root}, nil
+	return &WhenExpr{root: root, columns: p.columns}, nil
+}
+
+// Columns returns the names of the columns that the predicate reads, without
+// n1 or n2. A column that it reads twice is there twice.
+func (w *WhenExpr) Columns() []string {
+	if w == nil {
+		return nil
+	}
+	return w.columns
 }
 
 type tokenType int
@@ -302,6 +312,8 @@ func (l *lexer) scanIdent() (token, error) {
 type parser struct {
 	tokens []token
 	pos    int
+	// columns collects the names of the columns of the expression.
+	columns []string
 }
 
 func (p *parser) current() token {
@@ -465,6 +477,7 @@ func (p *parser) parseValue() (exprNode, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid identifier %q at pos %d: %w", tok.lit, tok.pos, err)
 		}
+		p.columns = append(p.columns, col)
 		return &identNode{source: source, column: col}, nil
 	case tokString, tokNumber, tokBool, tokNull:
 		p.advance()

@@ -41,6 +41,7 @@ A value in a plan is the text of a YAML scalar, as the file writes it: `1.50`, `
 - `apply_from mode: insert` and `bidirectional` are invalid on `row_mismatch`.  
 - `diff_type` is validated; incompatible action/diff combos are rejected at parse time and at execution.  
 - `custom` requires `custom_row` or `helpers`.
+- A plan that reads `commit_ts` or `node_origin`, or that has `allow_stale_repairs: false`, needs a diff result with commit timestamps: see [Repair without commit timestamps](table-repair.md#repair-without-commit-timestamps).
 - `custom` cannot change the primary key: a key column in `custom_row` must have the key text of the diff row, such as `id: 42` for the row with key `42`, or a template such as `{{n1.id}}`. Otherwise the plan is refused before any write.
 
 ### Diff timing and stale rows

@@ -421,6 +421,12 @@ All notable changes to ACE will be captured in this document. This project follo
   `commit_ts_tracked` with the value `false`. An option that selects rows
   by commit timestamp or origin (`--until`, `--against-origin`) is refused
   before the comparison then.
+  `table-repair` refuses, before the first write, a repair that needs the
+  timestamps or origins when the diff result does not have them:
+  `--preserve-origin`, and a repair plan that reads `commit_ts` or
+  `node_origin` or has `allow_stale_repairs: false`. A plan with
+  `allow_stale_repairs: false` is also refused when the setting is off on
+  a node of the repair at that time.
 - **`auto_repair_config` is no longer in the sample configuration.** The
   section had no effect: ACE does not repair tables by itself. A
   configuration file that still has it stays valid.

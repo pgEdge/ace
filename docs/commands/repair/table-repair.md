@@ -109,6 +109,17 @@ Before it changes anything, `table-repair` takes the table on every node of the 
 
 Replication hiccups can leave some columns NULL on one node while populated on another. The `--fix-nulls` mode cross-fills those NULLs in both directions using values from the paired node(s); it does **not** require a source-of-truth. Use it when the diff shows only NULL/NOT NULL mismatches and you want to reconcile columns without preferring a single node. Each update sets a column only if it is still NULL on the node; if a value appeared there after the diff, the update changes no row and its command is reported as failed.
 
+## Repair without commit timestamps
+
+A diff that runs while `track_commit_timestamp` is off on a node has no commit timestamps and origins in its result (see [Commit timestamps and origins](../diff/table-diff.md#commit-timestamps-and-origins)). `table-repair` works with such a result, but it refuses, before the first write, a repair that needs them:
+
+- `--preserve-origin`;
+- a repair plan that reads `commit_ts` or `node_origin` of a row, or that has `allow_stale_repairs: false`.
+
+One such rule is enough to refuse the whole plan, also if no row of the diff selects it. The error names the option or the rule.
+
+A plan with `allow_stale_repairs: false` also reads the commit timestamps of the current rows, so it needs `track_commit_timestamp = on` on every node of the repair when the repair runs.
+
 ## Preserving replication origin (`--preserve-origin`)
 
 By default, a repaired row is a new local change of the target node: it has no replication origin, and its commit timestamp is the time of the repair. With `--preserve-origin`, ACE writes the inserted and updated rows with the replication origin and the commit timestamp that the diff holds for them, where possible.

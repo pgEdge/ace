@@ -82,3 +82,12 @@ func TestWhenNeedsAColumn(t *testing.T) {
 	_, err = CompileWhenExpression(`'a' IN ('a', 'b')`)
 	require.ErrorContains(t, err, "needs a column")
 }
+
+// Columns gives every column that the expression reads, in any part of it.
+func TestWhenColumns(t *testing.T) {
+	w, err := CompileWhenExpression(`n1.a = 1 OR NOT (n2.commit_ts IS NULL AND n1.b IN (1, 2)) OR n1.c < n2.d`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "commit_ts", "b", "c", "d"}, w.Columns())
+	var none *WhenExpr
+	require.Empty(t, none.Columns())
+}
