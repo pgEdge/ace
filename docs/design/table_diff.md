@@ -411,7 +411,7 @@ flowchart LR
 
 ### Limits and Edge Cases
 
-- Requires a declared PK; up to three-way diffs only.
+- Requires a declared PK.
 - `table_filter` creates per-node materialized views; filters must match exactly across nodes.
 - Parts from an old histogram or a sample can be uneven. This changes only how the cutting work is shared between workers, not the block size.
 - Wide JSON/bytea/UDT columns increase hash and fetch cost.
