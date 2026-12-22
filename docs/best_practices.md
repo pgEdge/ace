@@ -34,10 +34,9 @@ ACE (Active Consistency Engine) helps keep nodes in a pgEdge Distributed Postgre
 
   - Statistics do not change the block size. ACE uses them to choose the anchor node and, when the first primary-key column has a histogram, to split the cutting work into parts at no cost. Without a histogram ACE reads a small `TABLESAMPLE` (a few thousand pages) instead; the log shows which source it used. Run `ANALYZE` on large tables that changed a lot before heavy comparisons.
 
-**Use a Connection Pooler.** 
+**Connect ACE Directly to Each Node.**
 
-  - Point ACE at pgBouncer or pgCat for stable, efficient connections.
-  - The mtree commands and `table-repair` show which table they work with in the `application_name` of a connection that they keep for the whole run (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)). This needs a direct connection to the node or a pooler in session mode. A pooler in transaction mode, for example PgBouncer with `pool_mode = transaction`, does not keep the session: the name can show on another server connection, or go away, while the command runs.
+  - Connect ACE directly to each database node, without a connection pooler. Some commands show which table they work with in a server session that they keep for the whole run (see [One command at a time on a table](commands/mtree/index.md#one-command-at-a-time-on-a-table)), and a pooler can move the next query to another session.
 
 **Automate checks.**
 

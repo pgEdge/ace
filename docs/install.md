@@ -17,44 +17,39 @@ ACE needs PostgreSQL 15 or later on every node of the cluster. ACE does not chec
 
 Choose the option that fits your environment:
 
-- Go install (fastest if you have Go toolchains)
 - Download a release tarball
+- Build from source with Go
 - Run the published container image
-
-## Install via Go
-
-Requires Go 1.26.10+. No CGO or system SQLite libraries needed — the project uses a pure-Go SQLite driver.
-
-```sh
-# Latest release
-go install github.com/pgedge/ace/cmd/ace@latest
-
-# Specific version — update to the latest tag from GitHub Releases
-go install github.com/pgedge/ace/cmd/ace@v1.9.0
-```
-
-The binary lands in `GOBIN` if set, otherwise `$GOPATH/bin` (defaults to `~/go/bin`). Add that to your `PATH`:
-
-```sh
-export PATH="$(go env GOBIN || go env GOPATH)/bin:$PATH"
-```
 
 ## Download a release tarball
 
-Grab the prebuilt archive for your platform from GitHub Releases and unpack the `ace` binary:
+Download the archive of the latest release for your platform and install the `ace` binary from it. Set `OS` to `Linux` or `Darwin` (macOS), and `ARCH` to `x86_64` or `arm64`:
 
 ```sh
-ACE_VER=v1.9.0  # update to the latest tag from GitHub Releases
-OS=Linux    # or Darwin
-ARCH=x86_64 # or arm64
+OS=Linux
+ARCH=x86_64
 
-curl -fsSL "https://github.com/pgedge/ace/releases/download/${ACE_VER}/ace_${OS}_${ARCH}.tar.gz" -o /tmp/ace.tgz
-tar -xzf /tmp/ace.tgz -C /tmp
-sudo install -m 0755 /tmp/ace/ace /usr/local/bin/ace
+DIR=$(mktemp -d) &&
+  curl -fsSL "https://github.com/pgEdge/ace/releases/latest/download/ace_${OS}_${ARCH}.tar.gz" -o "$DIR/ace.tgz" &&
+  tar -xzf "$DIR/ace.tgz" -C "$DIR" --strip-components=1 &&
+  sudo install -m 0755 "$DIR/ace" /usr/local/bin/ace &&
+  rm -rf "$DIR"
 ```
 
-Notes:
-- macOS uses `Darwin`.
+## Build from source
+
+Requires Go 1.26.10+. No CGO or system SQLite libraries needed — the project uses a pure-Go SQLite driver.
+
+Run the commands in a directory that has no `ace` subdirectory. Replace `v3.0.0` with the tag of the latest release from GitHub Releases:
+
+```sh
+git clone --branch v3.0.0 https://github.com/pgEdge/ace.git &&
+  cd ace &&
+  go build -o ace ./cmd/ace &&
+  sudo install -m 0755 ace /usr/local/bin/ace
+```
+
+Do not use `go install github.com/pgedge/ace/cmd/ace@latest`: it installs an old 1.x release.
 
 ## Run with Docker/Podman
 

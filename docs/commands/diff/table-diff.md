@@ -177,12 +177,6 @@ ace table-diff my-cluster public._events \
       the warning appears. Re-run `table-diff` after each repair pass, and
       continue until the command reports `TABLES MATCH`.
 
-### Large divergence
-
-When the number of differences between nodes is very large (approaching or 
-exceeding `max_diff_rows`), `table-diff` emits a warning and stops 
-enumeration early:
-
 ### The diff result
 
 When `table-diff` finds differences, it writes a result directory `<schema>_<table>_diffs-<timestamp>/`, with one file for each compared block that has differences. The report that `--output` asks for is built from it at the end of the run. A run that fails, times out or is stopped writes no result. See [diff-report](diff-report.md) for the layout. `repset-diff` and `schema-diff` write one result for each table.

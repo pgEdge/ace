@@ -27,7 +27,7 @@ You must perform two setup steps before using Merkle trees effectively. The firs
 
 `./ace mtree init cluster_name`
 
-The second command creates the Merkle metadata table and triggers for the target table:
+The second command builds the Merkle tree of the target table on each node and adds the table to the publication:
 
 `./ace mtree build cluster_name schema.table_name`
 
