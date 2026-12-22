@@ -58,4 +58,7 @@ func TestDefaultConfigTemplateParses(t *testing.T) {
 	if got, want := cfg.TableDiff.ConcurrencyFactor, 0.5; got != want {
 		t.Errorf("table_diff.concurrency_factor = %v, want %v (matches the --concurrency-factor flag default)", got, want)
 	}
+	if got, want := cfg.TableDiff.BlockSize(), config.DefaultBlockSize; got != want {
+		t.Errorf("block size of a diff = %d, want %d (matches the --block-size flag default)", got, want)
+	}
 }

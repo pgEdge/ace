@@ -27,6 +27,7 @@ import (
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/slicer"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/urfave/cli/v3"
 )
@@ -95,7 +96,7 @@ func blockmapTeardownFlags(commonFlags []cli.Flag) []cli.Flag {
 // blockmapBuildFlags returns the flags of blockmap build.
 func blockmapBuildFlags(commonFlags []cli.Flag) []cli.Flag {
 	return append([]cli.Flag{
-		&cli.IntFlag{Name: "block-size", Usage: "Rows per block", Value: 10000},
+		&cli.IntFlag{Name: "block-size", Usage: "Rows per block", Value: config.DefaultBlockSize},
 		&cli.IntFlag{Name: "workers", Usage: "Hashing workers per node", Value: 4},
 		&cli.DurationFlag{Name: "slot-wait", Usage: "Longest wait for the replication slot of blockmap, counted from the first failed try; 0 means no limit", Value: 10 * time.Minute},
 	}, commonFlags...)

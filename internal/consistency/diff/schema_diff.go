@@ -149,7 +149,8 @@ func NewSchemaDiffTask() *SchemaDiffCmd {
 			TaskType:   taskstore.TaskTypeSchemaDiff,
 			TaskStatus: taskstore.StatusPending,
 		},
-		Ctx: context.Background(),
+		BlockSize: config.DefaultBlockSize,
+		Ctx:       context.Background(),
 	}
 }
 

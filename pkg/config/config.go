@@ -20,6 +20,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// DefaultBlockSize is the number of rows in a block when the user gives no
+// block size.
+const DefaultBlockSize = 10000
+
 type Config struct {
 	DefaultCluster string         `yaml:"default_cluster"`
 	Postgres       PostgresConfig `yaml:"postgres"`
@@ -70,13 +74,16 @@ type DiffConfig struct {
 	MaxHTMLRows       int64   `yaml:"max_html_rows"`
 	// MaxHTMLValueLength is the number of characters of a value that the
 	// HTML report shows. 0 means the default.
-	MaxHTMLValueLength int64   `yaml:"max_html_value_length"`
-	MinBlockSize       int     `yaml:"min_diff_block_size"`
-	MaxBlockSize       int     `yaml:"max_diff_block_size"`
-	DiffBlockSize      int     `yaml:"diff_block_size"`
-	MaxCPURatio        float64 `yaml:"max_cpu_ratio"`
-	BatchSize          int     `yaml:"diff_batch_size"`
-	MaxBatchSize       int     `yaml:"max_diff_batch_size"`
+	MaxHTMLValueLength int64 `yaml:"max_html_value_length"`
+	MinBlockSize       int   `yaml:"min_diff_block_size"`
+	MaxBlockSize       int   `yaml:"max_diff_block_size"`
+	// XXX: DiffBlockSize is a legacy name. It has exactly the same meaning
+	// as the block_size parameter of the diff commands. Only the HTTP API and
+	// the scheduled jobs read it.
+	DiffBlockSize int     `yaml:"diff_block_size"`
+	MaxCPURatio   float64 `yaml:"max_cpu_ratio"`
+	BatchSize     int     `yaml:"diff_batch_size"`
+	MaxBatchSize  int     `yaml:"max_diff_batch_size"`
 	// CompareUnitSize is no longer used; a run that gets it warns.
 	CompareUnitSize int `yaml:"compare_unit_size"`
 	// KeyMapMaxMemoryMB limits the memory for the keys of one mismatched
@@ -93,6 +100,15 @@ type DiffConfig struct {
 	// Slicer is the way to cut a table into blocks: auto, cutter or
 	// sample. Empty means auto.
 	Slicer string `yaml:"slicer"`
+}
+
+// BlockSize returns the block size of a diff that comes without one:
+// diff_block_size if it is set, or DefaultBlockSize.
+func (c *DiffConfig) BlockSize() int {
+	if c.DiffBlockSize > 0 {
+		return c.DiffBlockSize
+	}
+	return DefaultBlockSize
 }
 
 // DefaultMaxConnections is the number of connections per node when neither

@@ -94,7 +94,8 @@ func NewRepsetDiffTask() *RepsetDiffCmd {
 			TaskType:   taskstore.TaskTypeRepsetDiff,
 			TaskStatus: taskstore.StatusPending,
 		},
-		Ctx: context.Background(),
+		BlockSize: config.DefaultBlockSize,
+		Ctx:       context.Background(),
 	}
 }
 

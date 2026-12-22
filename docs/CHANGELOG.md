@@ -414,6 +414,16 @@ All notable changes to ACE will be captured in this document. This project follo
 - **`auto_repair_config` is no longer in the sample configuration.** The
   section had no effect: ACE does not repair tables by itself. A
   configuration file that still has it stays valid.
+- **One default block size, 10000 rows.** `table-diff`, `schema-diff` and
+  `repset-diff` use it from the command line (before, `100000`), and from
+  the HTTP API and the jobs of `ace start` when `table_diff.diff_block_size`
+  is not set (before, `100000` in the HTTP API, and a job without
+  `block_size` failed). `blockmap build` and `mtree build` already had this
+  default. `diff_block_size` is a legacy name for `block_size`: a
+  configuration file that sets it keeps its value, but the sample
+  configuration, which the Docker image also uses, no longer sets it to
+  `1000`. If `min_diff_block_size` is larger than `10000`, give
+  `--block-size` on the command line, or the diff is refused.
 - **ACE connections no longer set `max_parallel_workers_per_gather = 0`
   by default.** The server setting and the planner decide on parallel
   workers, so a hash query can use the cores that the workers of ACE

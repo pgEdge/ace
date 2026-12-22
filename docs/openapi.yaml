@@ -504,7 +504,7 @@ components:
           $ref: "#/components/schemas/Nodes"
         block_size:
           type: integer
-          description: Defaults to table_diff.diff_block_size or 100000.
+          description: Defaults to table_diff.diff_block_size or 10000.
         concurrency_factor:
           type: number
           description: CPU ratio for the comparison of the blocks that differ (0.0–4.0); the number of hash workers comes from max_connections. Defaults to table_diff.concurrency_factor or 0.5.
@@ -617,7 +617,7 @@ components:
           type: boolean
         block_size:
           type: integer
-          description: Defaults to table_diff.diff_block_size or 100000.
+          description: Defaults to table_diff.diff_block_size or 10000.
         concurrency_factor:
           type: number
           description: CPU ratio for the comparison of the blocks that differ (0.0–4.0); the number of hash workers comes from max_connections. Defaults to table_diff.concurrency_factor or 0.5.
@@ -659,7 +659,7 @@ components:
           description: Path on the API server filesystem.
         block_size:
           type: integer
-          description: Defaults to table_diff.diff_block_size or 100000.
+          description: Defaults to table_diff.diff_block_size or 10000.
         concurrency_factor:
           type: number
           description: CPU ratio for the comparison of the blocks that differ (0.0–4.0); the number of hash workers comes from max_connections. Defaults to table_diff.concurrency_factor or 0.5.

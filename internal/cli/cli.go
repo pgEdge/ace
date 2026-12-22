@@ -101,7 +101,7 @@ func SetupCLI(version string) *cli.Command {
 			Name:    "block-size",
 			Aliases: []string{"b"},
 			Usage:   "Number of rows per block",
-			Value:   "100000",
+			Value:   strconv.Itoa(config.DefaultBlockSize),
 		},
 		&cli.Float64Flag{
 			Name:    "concurrency-factor",
@@ -380,7 +380,7 @@ func SetupCLI(version string) *cli.Command {
 			Name:    "block-size",
 			Aliases: []string{"b"},
 			Usage:   "Rows per leaf block",
-			Value:   "10000",
+			Value:   strconv.Itoa(config.DefaultBlockSize),
 		},
 		&cli.Float64Flag{
 			Name:    "max-cpu-ratio",
