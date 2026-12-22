@@ -411,6 +411,9 @@ All notable changes to ACE will be captured in this document. This project follo
   `mtree table-diff`.
 
 ### Changed
+- **`auto_repair_config` is no longer in the sample configuration.** The
+  section had no effect: ACE does not repair tables by itself. A
+  configuration file that still has it stays valid.
 - **ACE connections no longer set `max_parallel_workers_per_gather = 0`
   by default.** The server setting and the planner decide on parallel
   workers, so a hash query can use the cores that the workers of ACE

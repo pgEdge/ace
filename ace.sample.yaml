@@ -168,13 +168,6 @@ server:
 schedule_jobs: []
 schedule_config: []
 
-auto_repair_config:
-  enabled: false
-  cluster_name: ""
-  dbname: ""
-  poll_frequency: "10m"
-  repair_frequency: "15m"
-
 cert_auth:
   use_cert_auth: false
   ace_user_cert_file: "data/pg16/pki/admin-cert/admin.crt"
