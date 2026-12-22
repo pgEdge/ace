@@ -511,7 +511,7 @@ func (m *MerkleTreeTask) processWorkItem(work CompareRangesWorkItem, pool1, pool
 	// mtree refuses inheritance parents, so there are no children to scan.
 	s1 := keydiff.Side{Name: node1Name, Conn: pool1, CastTypes: m.nodeCastTypes(node1Name), HashForm: m.hashForms[node1Name]}
 	s2 := keydiff.Side{Name: node2Name, Conn: pool2, CastTypes: m.nodeCastTypes(node2Name), HashForm: m.hashForms[node2Name]}
-	tbl := keydiff.Table{Schema: m.Schema, Name: m.Table, Key: m.Key, Cols: m.Cols}
+	tbl := keydiff.Table{Schema: m.Schema, Name: m.Table, Key: m.Key, Cols: m.Cols, NoCommitTS: !m.DiffResult.Summary.HasCommitTS()}
 	until := queries.CommitTimestampFilter(m.untilTime)
 	block := keydiff.Block{Range: work.Range, Filter: until, ReadFilter: until}
 	out := m.result.OpenBlock(nodePairKey, node1Name, node2Name, 0, work.Seq)
@@ -2710,6 +2710,26 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	}
 	defer release()
 
+	// One pool per node for the whole diff, opened when the table was
+	// taken. The traversal, the compare workers, and the stale-block refresh
+	// all draw from it, so the connections ACE holds on a node never exceed
+	// this pool's size. The connection that holds the table runs the
+	// transaction of the refresh.
+	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
+	for _, nodeInfo := range m.ClusterNodes {
+		pool, err := m.heldPool(nodeInfo["Name"].(string))
+		if err != nil {
+			return err
+		}
+		pools[nodeInfo["Name"].(string)] = pool
+	}
+	// The check comes before the update, so that a refused --until leaves the
+	// trees as they are.
+	commitTSTracked, err := keydiff.CommitTSTracked(m.Ctx, pools, m.Until, "")
+	if err != nil {
+		return err
+	}
+
 	if err = m.UpdateMtree(true); err != nil {
 		// A missing tree already carries a complete, actionable message;
 		// prefixing it with update-failure context only buries the fix.
@@ -2728,22 +2748,9 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	mtreeTableIdentifier := pgx.Identifier{m.aceSchema(), fmt.Sprintf("ace_mtree_%s_%s", m.Schema, m.Table)}
 	mtreeTableName := mtreeTableIdentifier.Sanitize()
 
-	// One pool per node for the whole diff, opened when the table was
-	// taken. The traversal, the compare workers, and the stale-block refresh
-	// all draw from it, so the connections ACE holds on a node never exceed
-	// this pool's size. The connection that holds the table runs the
-	// transaction of the refresh. CompareRanges logs the worker count when it
-	// starts, so only the pool size is reported here.
+	// The worker count is not known yet, so only the pool size is reported.
 	if opts, err := m.poolOptions(cmdDiff); err == nil {
 		logger.Info("Using a pool of %d connection(s) per node", opts.PoolSize)
-	}
-	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
-	for _, nodeInfo := range m.ClusterNodes {
-		pool, err := m.heldPool(nodeInfo["Name"].(string))
-		if err != nil {
-			return err
-		}
-		pools[nodeInfo["Name"].(string)] = pool
 	}
 
 	// pairDiffWork collects, per node pair, the pkey ranges to row-compare plus
@@ -2798,6 +2805,7 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 			// The rows that the diff reads, so that a rerun reads the same.
 			EffectiveFilter: queries.CommitTimestampFilter(m.untilTime),
 			Until:           strings.TrimSpace(m.Until),
+			CommitTSTracked: &commitTSTracked,
 		},
 	}
 	// The differing rows go to disk as soon as they are found. A diff that

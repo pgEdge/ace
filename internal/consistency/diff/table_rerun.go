@@ -110,11 +110,18 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 		}
 	}()
 
+	summary := stored.Manifest.Summary
+	// The rerun applies the filter of the diff again.
+	commitTSTracked, err := keydiff.CommitTSTracked(ctx, pools, summary.Until, summary.AgainstOrigin)
+	if err != nil {
+		return fmt.Errorf("diff result %s: %w", stored.Dir, err)
+	}
+
 	if err := t.loadNodeOriginNames(); err != nil {
 		logger.Warn("table-diff rerun: unable to load node origin names; using raw node_origin values: %v", err)
 	}
 
-	tbl := keydiff.Table{Schema: t.Schema, Name: t.Table, Key: t.Key, Cols: t.Cols}
+	tbl := keydiff.Table{Schema: t.Schema, Name: t.Table, Key: t.Key, Cols: t.Cols, NoCommitTS: !commitTSTracked}
 	for _, p := range pools {
 		if tbl.ScanChildren, err = keydiff.HasInheritanceChildren(ctx, p, t.Schema, t.Table); err != nil {
 			return err
@@ -122,7 +129,7 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 		break
 	}
 
-	summary := stored.Manifest.Summary
+	summary.CommitTSTracked = &commitTSTracked
 	summary.DiffRowsCount = make(map[string]int)
 	summary.TotalRowsChecked = 0
 	summary.MismatchedRangesCount = 0

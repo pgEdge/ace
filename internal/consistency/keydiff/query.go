@@ -134,6 +134,8 @@ func (t Table) readFormats() pgx.QueryResultFormats {
 // The text must be the same as in the key query, or a key never matches
 // itself.
 //
+// With Table.NoCommitTS the commit timestamp and the origin are NULL.
+//
 // filter, if not empty, is added to the WHERE clause of the lookup as it is.
 func (t Table) ReadQuery(castTypes map[string]string, filter string, nKeys int, form queries.HashForm) (string, error) {
 	if len(t.Key) == 0 {
@@ -180,11 +182,13 @@ func (t Table) ReadQuery(castTypes map[string]string, filter string, nKeys int, 
 		conds = append(conds, "("+f+")")
 	}
 
+	commitTS := "pg_xact_commit_timestamp(" + tableAlias + ".xmin)"
+	origin := "to_json(pg_xact_commit_timestamp_origin(" + tableAlias + ".xmin))->>'roident'"
+	if t.NoCommitTS {
+		commitTS, origin = "NULL::timestamptz", "NULL::text"
+	}
 	sel := make([]string, 0, len(t.Cols)+3)
-	sel = append(sel,
-		h+" AS "+rowHashCol,
-		"pg_xact_commit_timestamp("+tableAlias+".xmin) AS commit_ts",
-		"to_json(pg_xact_commit_timestamp_origin("+tableAlias+".xmin))->>'roident' AS node_origin")
+	sel = append(sel, h+" AS "+rowHashCol, commitTS+" AS commit_ts", origin+" AS node_origin")
 	for _, c := range t.Cols {
 		sel = append(sel, queries.ColExpr("", c))
 	}

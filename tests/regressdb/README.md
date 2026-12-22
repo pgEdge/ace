@@ -20,6 +20,8 @@ A restored database has the same objects as its source, but not the same history
 
 The copy must be complete. Roles that node n2 does not have are created first, and the rest of `pg_dumpall --globals-only` is loaded after them. Any error of `pg_restore` stops the case. The restored database is dumped again, and this dump must have the same lines as the first one. Both dumps are printed in the order of their sorted lists (`dump-lines.py`), so the order of the objects does not count, but every change inside an object does. Only two differences inside an object are allowed: the order of the rows of a table, and the column order of a table with inherited columns: `pg_dump` does not keep it, and the restored table has the inherited columns first. So in the second run such tables have their columns in another order on the two nodes. The regression tests leave such tables only without a primary key, so `setup-node.sh` adds one with a primary key: `regressdb_inh_child`. In `known.tsv` and in the output, the second run has the case name with `-restored` at the end, for example `old-restored`.
 
+In the second run `track_commit_timestamp` is off on node n2 and on on node n1. The results of ACE must be the same as with the setting on, so the reference results do not depend on it.
+
 ## What is checked
 
 `run.py` computes a reference result for each table with plain SQL and checks the result of each ACE command against it:

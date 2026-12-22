@@ -17,7 +17,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,6 +186,40 @@ func ServerEncoding(ctx context.Context, db DBQuerier) (string, error) {
 		return "", fmt.Errorf("query to get the server encoding failed: %w", err)
 	}
 	return enc, nil
+}
+
+// commitTSSQL reports whether the server has commit timestamps. A standby gets
+// them from its primary, so its own setting does not count, and no function
+// shows the setting of the primary. pg_last_committed_xact() raises SQLSTATE
+// 55000 when the server has no commit timestamps. A primary does not call it,
+// so that its log has no error for each run of ACE.
+const commitTSSQL = `
+	SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
+		THEN (SELECT pg_catalog.count(*) = 1 FROM pg_catalog.pg_last_committed_xact())
+		ELSE pg_catalog.current_setting('track_commit_timestamp')::bool
+	END`
+
+// NodesWithoutCommitTS returns the nodes of conns where track_commit_timestamp
+// is off, in the order of the names, as text for a message: the name of the
+// node, with a note if it is a standby of a primary with the setting off. On
+// such a node the server has no commit timestamps and origins of transactions,
+// and the functions that read them raise an error.
+func NodesWithoutCommitTS[Q DBQuerier](ctx context.Context, conns map[string]Q) ([]string, error) {
+	var off []string
+	for _, node := range slices.Sorted(maps.Keys(conns)) {
+		var on bool
+		err := conns[node].QueryRow(ctx, commitTSSQL).Scan(&on)
+		var pgErr *pgconn.PgError
+		switch {
+		case errors.As(err, &pgErr) && pgErr.Code == "55000":
+			off = append(off, node+" (a standby, the setting is off on its primary)")
+		case err != nil:
+			return nil, fmt.Errorf("query to get track_commit_timestamp failed on node %s: %w", node, err)
+		case !on:
+			off = append(off, node)
+		}
+	}
+	return off, nil
 }
 
 // nullMark returns the hash of a NULL in the column at position i of the row

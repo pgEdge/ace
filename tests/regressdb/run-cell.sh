@@ -3,7 +3,8 @@
 # Run one case of the regression database test: create two nodes, load the
 # regression database on each, and run ACE on them with run.py. Then
 # replace the database on n2 with a copy made by pg_dump and pg_restore
-# (see dump-restore.sh) and run ACE again.
+# (see dump-restore.sh), turn track_commit_timestamp off on n2 and run ACE
+# again.
 #
 # Usage: run-cell.sh <cell> <pgdir1> <pgdir2> <workdir> <ace>
 #
@@ -70,6 +71,11 @@ ace_run() {
 echo "== ACE"
 rc=0
 ace_run "$workdir/run" "$cell" || rc=1
+
+echo "== node n2: restart with track_commit_timestamp = off"
+"$pg2/install/bin/psql" -X -q -h 127.0.0.1 -p "$port2" -U postgres -d postgres \
+	-v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET track_commit_timestamp = off'
+"$pg2/install/bin/pg_ctl" -D "$workdir/n2" -l "$workdir/n2.log" -m fast -w restart >/dev/null
 
 echo "== node n2: new regression database from the dump"
 "$here/dump-restore.sh" restore "$pg2" "$port2" "$workdir/dump"
