@@ -57,4 +57,4 @@ Using a [Merkle tree](commands/mtree/index.md) can improve performance when your
 
 !!! note
 
-    Merkle tree initialization adds triggers; measure the impact of this addition on write-heavy workloads.
+    Merkle trees track changes with a publication and a logical replication slot on each node. The slot keeps WAL until ACE reads it, so run `mtree listen`, or run `mtree update` regularly, and watch the disk space of the nodes.
