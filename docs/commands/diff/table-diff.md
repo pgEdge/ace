@@ -189,6 +189,8 @@ At the start of the run, `table-diff` reads this setting on every node of the ru
 
 An option that selects rows by commit timestamp or origin (`--until`, `--against-origin`) needs the setting on every node. Otherwise the run stops with an error before the comparison.
 
+`table-repair` refuses to use a result without timestamps for a repair that needs them: see [Repair without commit timestamps](../repair/table-repair.md#repair-without-commit-timestamps).
+
 ### Recovery-focused options
 
 Use `--against-origin` when you need a diff scoped to transactions from a failed node; combine with `--until` to fence at a known commit timestamp. The diff summary records:

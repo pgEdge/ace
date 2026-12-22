@@ -34,9 +34,9 @@
 #    commit_ts with the SAME UTC offset (ideally all UTC). Nodes in different
 #    timezones can make the freshest comparison pick the wrong side.
 #
-# 3. track_commit_timestamp MUST BE ON everywhere. If one node has it off, that
-#    node's rows always show a NULL commit_ts regardless of how recently they
-#    changed, which silently breaks the "side with a timestamp is newer" logic.
+# 3. track_commit_timestamp MUST BE ON everywhere when the diff runs. If one
+#    node has it off, the diff result has no commit_ts for any node, and
+#    table-repair refuses this plan.
 #
 # 4. LATEST-WRITE != ALWAYS-CORRECT. This is a last-write-wins strategy: it
 #    picks the most recently written row, which is not necessarily the

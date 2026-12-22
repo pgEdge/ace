@@ -643,6 +643,10 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("failed to establish a connection to the source_of_truth node: %s", t.SourceOfTruth)
 	}
 
+	if err := t.checkCommitTS(); err != nil {
+		return err
+	}
+
 	// A dry run changes nothing, so it runs next to a repair of the table.
 	if !t.DryRun {
 		if err := t.claimTable(); err != nil {

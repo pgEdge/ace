@@ -209,8 +209,9 @@ Caveats:
   "prefer the alphabetically-first node on a tie", not a node you can name; the
   plan DSL cannot target a physical node (that is what `--source-of-truth` is
   for).
-- **`track_commit_timestamp` must be on** across all nodes, or a node's rows
-  always read a NULL `commit_ts` regardless of recency.
+- **`track_commit_timestamp` must be on** across all nodes when the diff
+  runs, or the diff result has no `commit_ts` and `table-repair` refuses the
+  plan.
 - **`commit_ts` is compared as a string**, so "newer wins" is only reliable
   when all nodes emit it with the same UTC offset (ideally UTC).
 - **Last-write-wins is not the same as always-correct** — a recent errant

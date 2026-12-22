@@ -14,6 +14,8 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/pgedge/ace/internal/consistency/diff"
@@ -21,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testCommitTimestampsOff runs the diff commands on native-n1,
+// testCommitTimestampsOff runs the diff commands and table-repair on native-n1,
 // where track_commit_timestamp is on, and native-n4, where it is off.
 func testCommitTimestampsOff(t *testing.T, state *nativeClusterState) {
 	const (
@@ -143,5 +145,35 @@ func testCommitTimestampsOff(t *testing.T, state *nativeClusterState) {
 			m["summary"].(map[string]any)["until"] = "2100-01-01T00:00:00Z"
 		})
 		require.ErrorContains(t, rerun.ExecuteRerunTask(), "--until cannot be used")
+	})
+
+	t.Run("Repair", func(t *testing.T) {
+		n1Rows, n4Rows := tableRows(t, ctx, env.N1Pool, table), tableRows(t, ctx, env.N2Pool, table)
+
+		preserve := env.newTableRepairTask(nativeServiceN1, table, diffDir)
+		preserve.PreserveOrigin = true
+		require.ErrorContains(t, preserve.Run(false), "--preserve-origin needs")
+
+		stale := filepath.Join(t.TempDir(), "plan.yaml")
+		require.NoError(t, os.WriteFile(stale, []byte(`
+version: 1
+tables:
+  `+table+`:
+    default_action: {type: keep_n1, allow_stale_repairs: false}
+`), 0o600))
+		for _, c := range []struct{ result, want string }{
+			{diffDir, "track_commit_timestamp was off"},
+			{tracked, "track_commit_timestamp is off on node(s) " + nativeServiceN4},
+		} {
+			task := env.newTableRepairTask("", table, c.result)
+			task.RepairPlanPath = stale
+			require.ErrorContains(t, task.Run(false), c.want)
+		}
+		require.Equal(t, n1Rows, tableRows(t, ctx, env.N1Pool, table), "a refused repair must not write")
+		require.Equal(t, n4Rows, tableRows(t, ctx, env.N2Pool, table), "a refused repair must not write")
+
+		plain := env.newTableRepairTask(nativeServiceN1, table, diffDir)
+		require.NoError(t, plain.Run(false))
+		env.assertNoTableDiff(t, table)
 	})
 }
