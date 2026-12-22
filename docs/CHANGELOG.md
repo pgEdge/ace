@@ -411,6 +411,16 @@ All notable changes to ACE will be captured in this document. This project follo
   `mtree table-diff`.
 
 ### Changed
+- **The diff commands work with `track_commit_timestamp` off.** Before,
+  `table-diff`, `mtree table-diff` and `table-rerun` failed at the first
+  row that differs when the setting was off on a node. Now they read the
+  setting on every node at the start. If it is off on at least one node,
+  they write a warning that names the nodes and do not read the commit
+  timestamps and origins of the rows on any node: `commit_ts` and
+  `node_origin` are null in the result, and its summary has the new field
+  `commit_ts_tracked` with the value `false`. An option that selects rows
+  by commit timestamp or origin (`--until`, `--against-origin`) is refused
+  before the comparison then.
 - **`auto_repair_config` is no longer in the sample configuration.** The
   section had no effect: ACE does not repair tables by itself. A
   configuration file that still has it stays valid.

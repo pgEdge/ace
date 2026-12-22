@@ -39,6 +39,7 @@ const (
 	nativeServiceN1     = "native-n1"
 	nativeServiceN2     = "native-n2"
 	nativeServiceN3     = "native-n3"
+	nativeServiceN4     = "native-n4"
 	nativeContainerPort = "5432/tcp"
 	nativeComposeFile   = "docker-compose-native.yaml"
 	nativeClusterName   = "native_test_cluster"
@@ -56,6 +57,9 @@ type nativeClusterState struct {
 	n3Host string
 	n3Port string
 	n3Pool *pgxpool.Pool
+	n4Host string
+	n4Port string
+	n4Pool *pgxpool.Pool
 }
 
 func setupNativeCluster(t *testing.T) *nativeClusterState {
@@ -83,6 +87,7 @@ func setupNativeCluster(t *testing.T) *nativeClusterState {
 		WaitForService(nativeServiceN1, waitForPort()).
 		WaitForService(nativeServiceN2, waitForPort()).
 		WaitForService(nativeServiceN3, waitForPort()).
+		WaitForService(nativeServiceN4, waitForPort()).
 		Up(ctx, compose.Wait(true))
 	require.NoError(t, execErr, "start native compose stack")
 
@@ -102,6 +107,7 @@ func setupNativeCluster(t *testing.T) *nativeClusterState {
 	state.n1Host, state.n1Port = getHostPort(nativeServiceN1)
 	state.n2Host, state.n2Port = getHostPort(nativeServiceN2)
 	state.n3Host, state.n3Port = getHostPort(nativeServiceN3)
+	state.n4Host, state.n4Port = getHostPort(nativeServiceN4)
 
 	// Connect
 	state.n1Pool, err = connectToNode(state.n1Host, state.n1Port, nativeUser, nativePassword, nativeDBName)
@@ -110,9 +116,11 @@ func setupNativeCluster(t *testing.T) *nativeClusterState {
 	require.NoError(t, err, "connect to native-n2")
 	state.n3Pool, err = connectToNode(state.n3Host, state.n3Port, nativeUser, nativePassword, nativeDBName)
 	require.NoError(t, err, "connect to native-n3")
+	state.n4Pool, err = connectToNode(state.n4Host, state.n4Port, nativeUser, nativePassword, nativeDBName)
+	require.NoError(t, err, "connect to native-n4")
 
-	log.Printf("Native PG cluster ready: n1=%s:%s, n2=%s:%s, n3=%s:%s",
-		state.n1Host, state.n1Port, state.n2Host, state.n2Port, state.n3Host, state.n3Port)
+	log.Printf("Native PG cluster ready: n1=%s:%s, n2=%s:%s, n3=%s:%s, n4=%s:%s",
+		state.n1Host, state.n1Port, state.n2Host, state.n2Port, state.n3Host, state.n3Port, state.n4Host, state.n4Port)
 	return state
 }
 
@@ -126,6 +134,9 @@ func (s *nativeClusterState) teardown(t *testing.T) {
 	}
 	if s.n3Pool != nil {
 		s.n3Pool.Close()
+	}
+	if s.n4Pool != nil {
+		s.n4Pool.Close()
 	}
 	if s.stack != nil {
 		execErr := s.stack.Down(
@@ -148,9 +159,19 @@ func (s *nativeClusterState) teardown(t *testing.T) {
 // tasks use to discover nodes and credentials.
 func (s *nativeClusterState) writeClusterConfig(t *testing.T) {
 	t.Helper()
+	writeNativeClusterConfig(t, nativeClusterName, []types.NodeGroup{
+		{Name: nativeServiceN1, IsActive: "yes", PublicIP: s.n1Host, Port: s.n1Port},
+		{Name: nativeServiceN2, IsActive: "yes", PublicIP: s.n2Host, Port: s.n2Port},
+	})
+}
+
+// writeNativeClusterConfig writes the config file of the cluster
+// clusterName with these nodes.
+func writeNativeClusterConfig(t *testing.T, clusterName string, nodes []types.NodeGroup) {
+	t.Helper()
 	cfg := types.ClusterConfig{
 		JSONVersion: "1.0",
-		ClusterName: nativeClusterName,
+		ClusterName: clusterName,
 		LogLevel:    "info",
 		UpdateDate:  time.Now().Format(time.RFC3339),
 		PGEdge: struct {
@@ -169,25 +190,12 @@ func (s *nativeClusterState) writeClusterConfig(t *testing.T) {
 				},
 			},
 		},
-		NodeGroups: []types.NodeGroup{
-			{
-				Name:     nativeServiceN1,
-				IsActive: "yes",
-				PublicIP: s.n1Host,
-				Port:     s.n1Port,
-			},
-			{
-				Name:     nativeServiceN2,
-				IsActive: "yes",
-				PublicIP: s.n2Host,
-				Port:     s.n2Port,
-			},
-		},
+		NodeGroups: nodes,
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	require.NoError(t, err, "marshal native cluster config")
-	require.NoError(t, os.WriteFile(nativeClusterName+".json", data, 0644), "write native cluster config")
+	require.NoError(t, os.WriteFile(clusterName+".json", data, 0644), "write native cluster config")
 }
 
 // TestNativePG runs the full suite of native PostgreSQL (no spock) tests.
@@ -481,6 +489,10 @@ func TestNativePG(t *testing.T) {
 
 	t.Run("TableRepair_PreserveOrigin_NativePG", func(t *testing.T) {
 		testNativePreserveOrigin(t, state, env)
+	})
+
+	t.Run("CommitTimestampsOff", func(t *testing.T) {
+		testCommitTimestampsOff(t, state)
 	})
 }
 

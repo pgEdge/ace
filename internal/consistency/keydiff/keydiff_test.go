@@ -436,6 +436,20 @@ func TestReadQuery(t *testing.T) {
 	}
 	tbl.ScanChildren = false
 
+	if !strings.Contains(q, "pg_xact_commit_timestamp(") || !strings.Contains(q, "pg_xact_commit_timestamp_origin(") {
+		t.Fatalf("read query does not read the commit timestamp and the origin: %q", q)
+	}
+	tbl.NoCommitTS = true
+	q, err = tbl.ReadQuery(castTypes, "", 1, queries.HashFormBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(q, "pg_xact_commit_timestamp") ||
+		!strings.Contains(q, "NULL::timestamptz AS commit_ts, NULL::text AS node_origin, ") {
+		t.Fatalf("read query with NoCommitTS must return NULLs: %q", q)
+	}
+	tbl.NoCommitTS = false
+
 	if _, err := tbl.ReadQuery(map[string]string{"id": "integer"}, "", 1, queries.HashFormBytes); err == nil {
 		t.Fatal("a key column without a cast type must give an error")
 	}

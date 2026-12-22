@@ -1325,6 +1325,11 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 	t.diffSem = make(chan struct{}, compareTasks)
 	logger.Info("Using %d CPUs, up to %d comparison tasks at the same time", runtime.NumCPU(), compareTasks)
 
+	commitTSTracked, err := keydiff.CommitTSTracked(ctx, pools, t.Until, t.AgainstOrigin)
+	if err != nil {
+		return err
+	}
+
 	if err := t.loadNodeOriginNames(); err != nil {
 		logger.Warn("table-diff: unable to load node origin names; using raw node_origin values: %v", err)
 	}
@@ -1395,7 +1400,8 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 				}
 				return strings.TrimSpace(t.Until)
 			}(),
-			OriginOnly: t.resolvedAgainstOrigin != "",
+			OriginOnly:      t.resolvedAgainstOrigin != "",
+			CommitTSTracked: &commitTSTracked,
 		},
 	}
 
@@ -1983,7 +1989,14 @@ func (t *TableDiffTask) compareMismatch(ctx context.Context, task mismatchTask) 
 	s1.KeyWidth = t.keyWidths[task.node1]
 	s2.KeyWidth = t.keyWidths[task.node2]
 
-	tbl := keydiff.Table{Schema: t.Schema, Name: t.Table, Key: t.Key, Cols: t.Cols, ScanChildren: t.scanChildren}
+	tbl := keydiff.Table{
+		Schema:       t.Schema,
+		Name:         t.Table,
+		Key:          t.Key,
+		Cols:         t.Cols,
+		ScanChildren: t.scanChildren,
+		NoCommitTS:   !t.DiffResult.Summary.HasCommitTS(),
+	}
 	block := keydiff.Block{
 		Range:      task.r,
 		Filter:     t.EffectiveFilter,

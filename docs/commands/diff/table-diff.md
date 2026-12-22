@@ -181,6 +181,14 @@ ace table-diff my-cluster public._events \
 
 When `table-diff` finds differences, it writes a result directory `<schema>_<table>_diffs-<timestamp>/`, with one file for each compared block that has differences. The report that `--output` asks for is built from it at the end of the run. A run that fails, times out or is stopped writes no result. See [diff-report](diff-report.md) for the layout. `repset-diff` and `schema-diff` write one result for each table.
 
+### Commit timestamps and origins
+
+For each row that differs, the diff reads its commit timestamp and its replication origin (`commit_ts` and `node_origin` in the result). The comparison does not use them. The server has them only with `track_commit_timestamp = on`. A physical standby gets them from its primary, so the setting of the primary counts for it, not its own.
+
+At the start of the run, `table-diff` reads this setting on every node of the run. If it is off on at least one node, the run writes a warning that names the nodes, compares the table as usual, and does not read the timestamps and origins on any node. The summary of the result then has `"commit_ts_tracked": false`, and `commit_ts` and `node_origin` are null in every row. With `"commit_ts_tracked": true`, a null `commit_ts` means that the server has no timestamp for this row, for example because the row was written before the setting was turned on.
+
+An option that selects rows by commit timestamp or origin (`--until`, `--against-origin`) needs the setting on every node. Otherwise the run stops with an error before the comparison.
+
 ### Recovery-focused options
 
 Use `--against-origin` when you need a diff scoped to transactions from a failed node; combine with `--until` to fence at a known commit timestamp. The diff summary records:

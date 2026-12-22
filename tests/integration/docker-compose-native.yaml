@@ -55,3 +55,17 @@ services:
       - "wal_level=logical"
     ports:
       - "5432"
+  # The node without commit timestamps: track_commit_timestamp is off by
+  # default.
+  native-n4:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: testdb
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+    ports:
+      - "5432"

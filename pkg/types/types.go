@@ -172,6 +172,12 @@ type DiffSummary struct {
 	AgainstOriginResolved string         `json:"against_origin_resolved,omitempty"`
 	Until                 string         `json:"until,omitempty"`
 	OriginOnly            bool           `json:"origin_only,omitempty"`
+	// CommitTSTracked is false if the run did not read the commit timestamps
+	// and the origins of the rows, because track_commit_timestamp was off on
+	// a node. Then commit_ts and node_origin are null in every row. If it is
+	// true, a null commit_ts means that the server has no timestamp for this
+	// row. A result without the field was made with the timestamps.
+	CommitTSTracked *bool `json:"commit_ts_tracked,omitempty"`
 	// CDCSkippedNodes lists nodes whose pre-diff CDC drain was skipped because
 	// the replication slot was held by another consumer (typically a running
 	// mtree listen, but possibly a concurrent bounded mtree operation sharing
@@ -184,6 +190,12 @@ type DiffSummary struct {
 	StaleBlocksRefreshed map[string]int `json:"stale_blocks_refreshed,omitempty"`
 	// Slicer describes how ACE cut the table into blocks.
 	Slicer *SlicerSummary `json:"slicer,omitempty"`
+}
+
+// HasCommitTS reports whether the run read the commit timestamps and the
+// origins of the rows.
+func (s *DiffSummary) HasCommitTS() bool {
+	return s.CommitTSTracked == nil || *s.CommitTSTracked
 }
 
 // SlicerSummary describes how ACE cut the table into blocks on the anchor

@@ -60,6 +60,10 @@ type Table struct {
 	// of one lookup per key, which would scan such a child once for every
 	// key.
 	ScanChildren bool
+	// NoCommitTS makes the row read return NULL as the commit timestamp and
+	// the origin of every row. A server with track_commit_timestamp off
+	// raises an error when a query asks for them.
+	NoCommitTS bool
 }
 
 // Side is one node of the comparison.
