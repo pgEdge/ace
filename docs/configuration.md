@@ -56,7 +56,6 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 | mtree → cdc --> spool_max_mb | Size limit (MB) of the spool files that one listener uses in `spool_dir`. When they reach it, the listener stops writing to them: a batch that changes a tree whose lock a command holds waits for that command, and the replication slot keeps WAL for this time. While it waits, it applies no file, also not the file of a tree whose lock is already free. Before each batch of changes, the listener first applies the files of the trees whose lock is free, and then checks the limit, so the files can grow past it by the data of one batch. A file that the listener does not use, such as a damaged file that no mark finds, does not count. `0` or a negative value means no limit. **Default: 0** |
 | mtree --> schema | Schema of ACE for the Merkle tree objects. `mtree init` creates it and marks it with a comment. It refuses a schema that already exists: with the comment, init already ran on the node, and `mtree teardown` must run first (see [mtree init](commands/mtree/mtree-init.md)); without it, the schema does not belong to ACE. `mtree teardown` drops it with `CASCADE`. A configuration reload that changes it is refused as a whole, and no other setting of that reload is applied; restart ACE to use a new name. To move ACE to another schema, run `mtree teardown`, set the new name, restart ACE, run `mtree init` and build every tree again. **Default: "pgedge_ace"** |
 | mtree → diff --> min_block_size | Minimum Merkle diff block size. **Default: 1000** |
-| mtree → diff --> block_size | Not used: ACE accepts it, and it has no effect. The number of rows in a leaf block comes from `--block-size` of `mtree build`, or from `block_size` in the request of the HTTP API; both have the default `10000`. |
 | mtree → diff --> max_block_size | Maximum Merkle diff block size. **Default: 1000000** |
 | mtree → diff --> key_map_max_memory_mb | Memory limit, in MB, for the keys of one work item when `mtree table-diff` looks for the differing rows. A work item that needs more stops the run with an error. `0` (or a negative value) means no limit. **Default: 512** |
 | server --> listen_address | Address the ACE server listens on. **Default: "0.0.0.0"** |
@@ -67,7 +66,6 @@ The [`ace.sample.yaml` file](https://github.com/pgEdge/ace/blob/main/ace.sample.
 | cert_auth --> ace_user_cert_file | Path to user/client certificate. **Default: "data/pg16/pki/admin-cert/admin.crt"** |
 | cert_auth --> ace_user_key_file | Path to user/client private key. **Default: "data/pg16/pki/admin-cert/admin.key"** |
 | cert_auth --> ca_cert_file | Path to CA certificate. **Default: "data/pg16/pki/ca.crt"** |
-| (root) --> debug_mode | Enable verbose/diagnostic logging. **Default: false** |
 
 ### Connections per node
 

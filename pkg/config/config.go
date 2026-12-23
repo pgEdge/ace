@@ -39,10 +39,7 @@ type Config struct {
 	ScheduleJobs   []JobDef   `yaml:"schedule_jobs"`
 	ScheduleConfig []SchedDef `yaml:"schedule_config"`
 
-	AutoRepair AutoRepairConfig `yaml:"auto_repair_config"`
-	CertAuth   CertAuthConfig   `yaml:"cert_auth"`
-
-	DebugMode bool `yaml:"debug_mode"`
+	CertAuth CertAuthConfig `yaml:"cert_auth"`
 }
 
 type PostgresConfig struct {
@@ -80,10 +77,7 @@ type DiffConfig struct {
 	// XXX: DiffBlockSize is a legacy name. It has exactly the same meaning
 	// as the block_size parameter of the diff commands. Only the HTTP API and
 	// the scheduled jobs read it.
-	DiffBlockSize int     `yaml:"diff_block_size"`
-	MaxCPURatio   float64 `yaml:"max_cpu_ratio"`
-	BatchSize     int     `yaml:"diff_batch_size"`
-	MaxBatchSize  int     `yaml:"max_diff_batch_size"`
+	DiffBlockSize int `yaml:"diff_block_size"`
 	// CompareUnitSize is no longer used; a run that gets it warns.
 	CompareUnitSize int `yaml:"compare_unit_size"`
 	// KeyMapMaxMemoryMB limits the memory for the keys of one mismatched
@@ -272,7 +266,6 @@ type MTreeConfig struct {
 	MaxConnections int `yaml:"max_connections"`
 	Diff           struct {
 		MinBlockSize int   `yaml:"min_block_size"`
-		BlockSize    int   `yaml:"block_size"`
 		MaxBlockSize int   `yaml:"max_block_size"`
 		MaxDiffRows  int64 `yaml:"max_diff_rows"`
 		MaxHTMLRows  int64 `yaml:"max_html_rows"`
@@ -311,14 +304,6 @@ type SchedDef struct {
 	CrontabSchedule string `yaml:"crontab_schedule,omitempty"`
 	RunFrequency    string `yaml:"run_frequency,omitempty"`
 	Enabled         bool   `yaml:"enabled"`
-}
-
-type AutoRepairConfig struct {
-	Enabled         bool   `yaml:"enabled"`
-	ClusterName     string `yaml:"cluster_name"`
-	DBName          string `yaml:"dbname"`
-	PollFrequency   string `yaml:"poll_frequency"`
-	RepairFrequency string `yaml:"repair_frequency"`
 }
 
 type CertAuthConfig struct {

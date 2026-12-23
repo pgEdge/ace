@@ -430,6 +430,11 @@ All notable changes to ACE will be captured in this document. This project follo
 - **`auto_repair_config` is no longer in the sample configuration.** The
   section had no effect: ACE does not repair tables by itself. A
   configuration file that still has it stays valid.
+- **`debug_mode`, `diff_batch_size`, `max_diff_batch_size` and
+  `mtree.diff.block_size` are no longer in the sample configuration.** They
+  had no effect. Use the option `--debug` of a command to get debug messages,
+  and `--block-size` of `mtree build` to set the size of a leaf block. A
+  configuration file that still has them stays valid.
 - **One default block size, 10000 rows.** `table-diff`, `schema-diff` and
   `repset-diff` use it from the command line (before, `100000`), and from
   the HTTP API and the jobs of `ace start` when `table_diff.diff_block_size`
