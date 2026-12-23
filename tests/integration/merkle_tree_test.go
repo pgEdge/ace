@@ -1834,16 +1834,20 @@ func TestACEConnSuppressesSpockDDLReplication(t *testing.T) {
 		return ddlRepl, ddlRepset
 	}
 
-	// A role default of on shows whether the pool changed the settings.
+	// A role default of on shows whether a pool changed the settings. The
+	// default reaches only the sessions that start after it, which are the
+	// pools of this test.
 	var user string
 	require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx, "SELECT current_user").Scan(&user))
 	role := pgx.Identifier{user}.Sanitize()
-	_, err := pgCluster.Node1Pool.Exec(ctx, "ALTER ROLE "+role+" SET spock.include_ddl_repset = on")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := pgCluster.Node1Pool.Exec(context.Background(), "ALTER ROLE "+role+" RESET spock.include_ddl_repset")
+	for _, name := range []string{"spock.enable_ddl_replication", "spock.include_ddl_repset"} {
+		_, err := pgCluster.Node1Pool.Exec(ctx, "ALTER ROLE "+role+" SET "+name+" = on")
 		require.NoError(t, err)
-	})
+		t.Cleanup(func() {
+			_, err := pgCluster.Node1Pool.Exec(context.Background(), "ALTER ROLE "+role+" RESET "+name)
+			require.NoError(t, err)
+		})
+	}
 
 	ddlPool, err := auth.GetClusterNodeConnection(ctx, node, auth.ConnectionOptions{SpockDDLOff: true})
 	require.NoError(t, err)
@@ -1855,8 +1859,29 @@ func TestACEConnSuppressesSpockDDLReplication(t *testing.T) {
 	plainPool, err := auth.GetClusterNodeConnection(ctx, node, auth.ConnectionOptions{})
 	require.NoError(t, err)
 	defer plainPool.Close()
-	_, ddlRepset = show(plainPool)
+	ddlRepl, ddlRepset = show(plainPool)
+	require.Equal(t, "on", ddlRepl, "a pool without SpockDDLOff must not change spock.enable_ddl_replication")
 	require.Equal(t, "on", ddlRepset, "a pool without SpockDDLOff must not change spock.include_ddl_repset")
+
+	// The transaction-local form, as mtree update uses it before it drops a
+	// leaf index: off in the transaction, the role default after it.
+	conn, err := plainPool.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	require.NoError(t, err)
+	require.NoError(t, auth.TurnOffSpockDDL(ctx, tx, true))
+	for _, name := range []string{"spock.enable_ddl_replication", "spock.include_ddl_repset"} {
+		var v string
+		require.NoError(t, tx.QueryRow(ctx, "SELECT current_setting($1)", name).Scan(&v))
+		require.Equal(t, "off", v, "%s in the transaction", name)
+	}
+	require.NoError(t, tx.Rollback(ctx))
+	for _, name := range []string{"spock.enable_ddl_replication", "spock.include_ddl_repset"} {
+		var v string
+		require.NoError(t, conn.QueryRow(ctx, "SELECT current_setting($1)", name).Scan(&v))
+		require.Equal(t, "on", v, "%s after the transaction", name)
+	}
 }
 
 // TestMtreeInitReapsOrphanedSlot exercises the slot-leak recovery path

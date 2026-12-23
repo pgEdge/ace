@@ -420,8 +420,10 @@ All notable changes to ACE will be captured in this document. This project follo
   `teardown-table`, and `mtree update` and `mtree table-diff` when they
   drop a leaf index, set them, with `SET` after the connection is made.
   On a Spock node they first check that the role may set both, and if
-  not, stop before any DDL with an error that names the missing
-  `GRANT SET ON PARAMETER`. The privileges by group of commands are in
+  not, stop before any DDL on that node with an error that names the
+  missing `GRANT SET ON PARAMETER`. `mtree teardown --force`,
+  `mtree update` and `mtree table-diff` work one node after another, so
+  they can have changed earlier nodes when they stop. The privileges by group of commands are in
   "The database role of ACE" in the configuration guide.
 - **ACE connections no longer set `max_parallel_workers_per_gather = 0`
   by default.** The server setting and the planner decide on parallel
