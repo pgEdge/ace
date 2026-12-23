@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +23,6 @@ type APIServer struct {
 	taskStore  *taskstore.Store
 	listenAddr string
 	jobCtx     context.Context
-	jobCancel  context.CancelFunc
 	wg         sync.WaitGroup
 }
 
@@ -111,7 +109,6 @@ func (s *APIServer) Run(ctx context.Context) error {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	s.jobCtx = runCtx
-	s.jobCancel = cancel
 	defer func() {
 		cancel()
 		s.wg.Wait()
@@ -168,7 +165,6 @@ func (s *APIServer) enqueueTask(taskID string, run func(context.Context) error) 
 }
 
 type clientInfo struct {
-	cert *x509.Certificate
 	role string
 }
 
@@ -200,7 +196,7 @@ func (s *APIServer) authenticated(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, err.Error())
 			return
 		}
-		info := clientInfo{cert: clientCert, role: role}
+		info := clientInfo{role: role}
 		ctx := context.WithValue(r.Context(), clientContextKey{}, info)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

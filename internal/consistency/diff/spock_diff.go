@@ -48,9 +48,8 @@ type SpockDiffTask struct {
 	Nodes  string
 	Output string
 
-	ClientRole   string
-	InvokeMethod string
-	Pools        map[string]*pgxpool.Pool
+	ClientRole string
+	Pools      map[string]*pgxpool.Pool
 
 	DiffResult   *types.SpockDiffOutput
 	DiffFilePath string
@@ -85,11 +84,7 @@ func NewSpockDiffTask() *SpockDiffTask {
 			TaskType:   taskstore.TaskTypeSpockDiff,
 			TaskStatus: taskstore.StatusPending,
 		},
-		DerivedFields: types.DerivedFields{
-			HostMap: make(map[string]string),
-		},
-		InvokeMethod: "cli",
-		Pools:        make(map[string]*pgxpool.Pool),
+		Pools: make(map[string]*pgxpool.Pool),
 		DiffResult: &types.SpockDiffOutput{
 			SpockConfigs: make(map[string]any),
 			Diffs:        make(map[string]types.SpockPairDiff),
@@ -172,17 +167,8 @@ func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 		}
 	}
 
-	hostMap := make(map[string]string)
-
 	for _, nodeInfo := range t.ClusterNodes {
 		hostname, _ := nodeInfo["Name"].(string)
-		hostIP, _ := nodeInfo["PublicIP"].(string)
-
-		port, ok := nodeInfo["Port"].(string)
-		if !ok {
-			port = "5432"
-		}
-
 		if !utils.Contains(t.NodeList, hostname) {
 			continue
 		}
@@ -192,12 +178,9 @@ func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 			return fmt.Errorf("failed to connect to node %s: %w", hostname, err)
 		}
 		defer conn.Close()
-
-		hostMap[hostIP+":"+port] = hostname
 	}
 
 	logger.Info("Connections successful to nodes in cluster")
-	t.HostMap = hostMap
 	return nil
 }
 

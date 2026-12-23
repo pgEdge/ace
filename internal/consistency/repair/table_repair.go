@@ -148,10 +148,7 @@ func NewTableRepairTask() *TableRepairTask {
 		InvokeMethod:   "cli",
 		PreserveOrigin: false,
 		Pools:          make(map[string]*pgxpool.Pool),
-		DerivedFields: types.DerivedFields{
-			HostMap: make(map[string]string),
-		},
-		Ctx: context.Background(),
+		Ctx:            context.Background(),
 	}
 }
 
@@ -406,18 +403,6 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 
 	if err := utils.ReadClusterInfo(t); err != nil {
 		return fmt.Errorf("failed to read cluster info: %w", err)
-	}
-
-	for _, nodeInfo := range t.ClusterNodes {
-		hostname, okHostname := nodeInfo["Name"].(string)
-		publicIP, okPublicIP := nodeInfo["PublicIP"].(string)
-		port, okPort := nodeInfo["Port"].(string)
-
-		if !okHostname || !okPublicIP || !okPort {
-			logger.Warn("Skipping node with incomplete info: %+v", nodeInfo)
-			continue
-		}
-		t.HostMap[fmt.Sprintf("%s:%s", publicIP, port)] = hostname
 	}
 
 	foundSourceOfTruth := false
@@ -973,14 +958,12 @@ func (t *TableRepairTask) Run(skipValidation bool) (err error) {
 }
 
 type rowData struct {
-	data     map[string]any
-	pkValues []any
-	pkMap    map[string]any
-	pkKey    string
+	data  map[string]any
+	pkMap map[string]any
+	pkKey string
 }
 
 type nullUpdate struct {
-	pkValues  []any
 	pkMap     map[string]any
 	columns   map[string]any
 	sourceRow types.OrderedMap // Source row providing the non-null value (for origin tracking)
@@ -1140,17 +1123,15 @@ func (t *TableRepairTask) buildNullUpdates() (map[string]map[string]*nullUpdate,
 // with its key.
 func newRowData(key string, row types.OrderedMap, keyCols []string) (rowData, error) {
 	rowMap := utils.StripSpockMetadata(utils.OrderedMapToMap(row))
-	pkVals := make([]any, len(keyCols))
 	pkMap := make(map[string]any, len(keyCols))
-	for i, col := range keyCols {
+	for _, col := range keyCols {
 		val, ok := rowMap[col]
 		if !ok {
 			return rowData{}, fmt.Errorf("primary key column %s not found in row", col)
 		}
-		pkVals[i] = val
 		pkMap[col] = val
 	}
-	return rowData{data: rowMap, pkValues: pkVals, pkMap: pkMap, pkKey: key}, nil
+	return rowData{data: rowMap, pkMap: pkMap, pkKey: key}, nil
 }
 
 func addNullUpdate(updates map[string]map[string]*nullUpdate, nodeName string, row rowData, col string, value any, sourceRow types.OrderedMap) {
@@ -1166,7 +1147,6 @@ func addNullUpdate(updates map[string]map[string]*nullUpdate, nodeName string, r
 	nu, ok := nodeUpdates[row.pkKey]
 	if !ok {
 		nu = &nullUpdate{
-			pkValues:  row.pkValues,
 			pkMap:     row.pkMap,
 			columns:   make(map[string]any),
 			sourceRow: sourceRow,
@@ -2087,9 +2067,8 @@ func (t *TableRepairTask) autoSelectSourceOfTruth(failedNode string, involved ma
 	lsnDetails := make(map[string]map[string]string)
 
 	type candidate struct {
-		node    string
-		val     uint64
-		valType string
+		node string
+		val  uint64
 	}
 	var best *candidate
 
@@ -2140,7 +2119,7 @@ func (t *TableRepairTask) autoSelectSourceOfTruth(failedNode string, involved ma
 		}
 
 		if best == nil || candidateVal > best.val {
-			best = &candidate{node: nodeName, val: candidateVal, valType: candidateType}
+			best = &candidate{node: nodeName, val: candidateVal}
 		} else if candidateVal == best.val {
 			return "", lsnDetails, fmt.Errorf("nodes %s and %s have identical %s LSNs; specify source_of_truth explicitly", best.node, nodeName, candidateType)
 		}

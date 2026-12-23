@@ -112,7 +112,6 @@ func TestComparer(t *testing.T) {
 // The comparer takes the second node of the pair when only it is connected.
 func TestNewComparerWithoutNode(t *testing.T) {
 	task := NewTableRepairTask()
-	task.HostMap = map[string]string{"h1:5432": "n1", "h2:5432": "n2"}
 	task.castTypes = map[string]map[string]string{"n2": {"id": "bigint"}}
 	p := &diffPair{name: "n1/n2", node1: "n1", node2: "n2"}
 	c := parser.Comparison{Op: "<", Left: "1", LeftColumn: "id", Right: "2"}

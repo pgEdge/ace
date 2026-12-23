@@ -137,10 +137,8 @@ func runHTMLPlanOnPage(t *testing.T, diff types.DiffOutput, limit int64, page *h
 	// A plan of integer keys has pk_in ranges, which the server compares;
 	// here Go does.
 	task.compareValues = func(_ string, cmps []textComparison) ([]bool, error) { return goCompare(cmps) }
-	task.HostMap = map[string]string{}
 	task.castTypes = map[string]map[string]string{}
 	for node := range task.diff.nodes() {
-		task.HostMap[node+":5432"] = node
 		task.castTypes[node] = map[string]string{"id": "bigint", "v": "text"}
 	}
 

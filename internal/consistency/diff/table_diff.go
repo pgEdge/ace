@@ -99,10 +99,7 @@ type TableDiffTask struct {
 	// the run found no differences. A rerun reads its input from it.
 	DiffFilePath string
 
-	InvokeMethod string
-	ClientRole   string
-
-	DiffSummary map[string]string
+	ClientRole string
 
 	SkipDBUpdate bool
 
@@ -501,14 +498,9 @@ func NewTableDiffTask() *TableDiffTask {
 			TaskStatus: taskstore.StatusPending,
 		},
 		Mode:              "diff",
-		InvokeMethod:      "cli",
 		BlockSize:         config.DefaultBlockSize,
-		DiffSummary:       make(map[string]string),
 		blockHashSQLCache: make(map[string]string),
-		DerivedFields: types.DerivedFields{
-			HostMap: make(map[string]string),
-		},
-		Ctx: context.Background(),
+		Ctx:               context.Background(),
 	}
 }
 
@@ -748,7 +740,6 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 	var cols, key []string
 	var refHostname string
 	var refNodeInfo map[string]any
-	hostMap := make(map[string]string)
 	var nodeCollations []namedCollations
 	encodings := make(map[string]string)
 
@@ -759,13 +750,7 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 	}
 	for _, nodeInfo := range t.ClusterNodes {
 		hostname, _ := nodeInfo["Name"].(string)
-		hostIP, _ := nodeInfo["PublicIP"].(string)
 		user, _ := nodeInfo["DBUser"].(string)
-
-		port, ok := nodeInfo["Port"].(string)
-		if !ok {
-			port = "5432"
-		}
 
 		if !utils.Contains(t.NodeList, hostname) {
 			continue
@@ -868,8 +853,6 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 			}
 			t.castTypes[hostname] = castTypes
 
-			hostMap[hostIP+":"+port] = hostname
-
 			if t.TableFilter != "" {
 				logger.Info("Applying table filter for diff: %s", t.TableFilter)
 			}
@@ -885,7 +868,6 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 		return err
 	}
 
-	t.HostMap = hostMap
 	t.Cols = cols
 	t.Key = key
 	t.SimplePrimaryKey = len(key) == 1
@@ -996,7 +978,6 @@ func (t *TableDiffTask) CloneForSchedule(ctx context.Context) *TableDiffTask {
 	cloned.TaskStorePath = t.TaskStorePath
 	cloned.SkipDBUpdate = t.SkipDBUpdate
 	cloned.ClientRole = t.ClientRole
-	cloned.InvokeMethod = t.InvokeMethod
 	cloned.CompareUnitSize = t.CompareUnitSize
 	cloned.MaxDiffRows = t.MaxDiffRows
 	cloned.MaxHTMLRows = t.MaxHTMLRows
@@ -1339,7 +1320,6 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 		return err
 	}
 	t.EffectiveFilter = effectiveFilter
-	t.DiffSummary["effective_filter"] = effectiveFilter
 
 	if _, err = t.getBlockHashSQL("", queries.HashFormBytes); err != nil {
 		return fmt.Errorf("failed to build block-hash SQL: %w", err)
