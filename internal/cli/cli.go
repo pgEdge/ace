@@ -407,12 +407,6 @@ func SetupCLI(version string) *cli.Command {
 			Value:   false,
 		},
 		&cli.BoolFlag{
-			Name:    "recreate-objects",
-			Aliases: []string{"R"},
-			Usage:   "Drop and recreate Merkle tree objects",
-			Value:   false,
-		},
-		&cli.BoolFlag{
 			Name:    "write-ranges",
 			Aliases: []string{"w"},
 			Usage:   "Write block ranges to a JSON file",
@@ -1362,7 +1356,6 @@ func MtreeBuildCLI(cmd *cli.Command) error {
 	task.MaxConnections = cmd.Int("max-connections")
 	task.OverrideBlockSize = cmd.Bool("override-block-size")
 	task.Analyse = cmd.Bool("analyse")
-	task.RecreateObjects = cmd.Bool("recreate-objects")
 	task.WriteRanges = cmd.Bool("write-ranges")
 	task.RangesFile = cmd.String("ranges-file")
 	task.Mode = "build"
