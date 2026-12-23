@@ -60,7 +60,6 @@ const (
 	nameVarchar    = "varchar"
 	nameBpchar     = "bpchar"
 	nameText       = "text"
-	nameDate       = "date"
 	nameTimestamp  = "timestamp"
 	nameTimestampz = "timestamptz"
 )

@@ -267,7 +267,7 @@ func TestDiffResultAbort(t *testing.T) {
 	addTestBlock(t, w, "n1/n2", "n1", "n2", 0, 0, func(b *DiffBlockWriter) {
 		require.NoError(t, b.Add(DiffKindNode1Only, testRow(1, "a"), nil, testHash(1), nil))
 	})
-	require.True(t, w.HasEntries())
+	require.NotEmpty(t, w.tmp)
 	w.Abort()
 	entries, err := os.ReadDir(filepath.Dir(w.base))
 	require.NoError(t, err)
