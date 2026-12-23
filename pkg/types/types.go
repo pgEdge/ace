@@ -81,7 +81,6 @@ type DerivedFields struct {
 	NodeList         []string
 	ColTypes         map[string]map[string]string
 	SimplePrimaryKey bool
-	PKeyTypes        map[string]string
 }
 
 // DiffFormatVersion is the version of the diff report format this build
@@ -481,15 +480,4 @@ type NodeChild struct {
 type LeafRange struct {
 	RangeStart []string `db:"range_start"`
 	RangeEnd   []string `db:"range_end"`
-}
-
-// MtreeMetadata represents a row in the ace_mtree_metadata table.
-type MtreeMetadata struct {
-	SchemaName  string    `db:"schema_name"`
-	TableName   string    `db:"table_name"`
-	TotalRows   int64     `db:"total_rows"`
-	BlockSize   int       `db:"block_size"`
-	NumBlocks   int       `db:"num_blocks"`
-	IsComposite bool      `db:"is_composite"`
-	LastUpdated time.Time `db:"last_updated"`
 }

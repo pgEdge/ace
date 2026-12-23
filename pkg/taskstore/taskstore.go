@@ -44,7 +44,6 @@ const (
 	TaskTypeMtreeInit          = "MTREE_INIT"
 	TaskTypeMtreeTeardown      = "MTREE_TEARDOWN"
 	TaskTypeMtreeTeardownTable = "MTREE_TEARDOWN_TABLE"
-	TaskTypeMtreeListen        = "MTREE_LISTEN"
 )
 
 const createTableSQL = `

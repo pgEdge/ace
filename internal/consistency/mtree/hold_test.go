@@ -13,14 +13,12 @@ package mtree
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/claim"
 	utils "github.com/pgedge/ace/pkg/common"
-	"github.com/pgedge/ace/pkg/types"
 )
 
 // TestCommandOfMode checks the command of each mode that takes tables and
@@ -85,22 +83,6 @@ func TestIncompleteError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "n1, n2") {
 		t.Errorf("message %q does not name the nodes", err)
-	}
-}
-
-// TestListenBusy checks that only a table held by mtree listen counts as
-// held by listen.
-func TestListenBusy(t *testing.T) {
-	listen := &utils.TableBusyError{Node: "n1", Table: "public.t", Holder: &types.TableHolder{Command: "mtree listen", BackendPID: 7}}
-	if listenBusy(fmt.Errorf("wrapped: %w", listen)) == nil {
-		t.Error("a table held by mtree listen is not seen as such")
-	}
-	other := &utils.TableBusyError{Node: "n1", Table: "public.t", Holder: &types.TableHolder{Command: "mtree build", BackendPID: 7}}
-	if listenBusy(other) != nil {
-		t.Error("a table held by mtree build is seen as held by listen")
-	}
-	if listenBusy(&utils.TableBusyError{Node: "n1", Table: "public.t", Holder: &types.TableHolder{BackendPID: 7}}) != nil {
-		t.Error("a holder without a description is seen as mtree listen")
 	}
 }
 

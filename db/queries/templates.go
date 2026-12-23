@@ -45,7 +45,6 @@ type Templates struct {
 	GetIndicesInSchema   *template.Template
 	CheckRepSetExists    *template.Template
 	GetTablesInRepSet    *template.Template
-	GetPkeyColumnTypes   *template.Template
 	GetRelationTree      *template.Template
 
 	// Structure-comparison descriptors. Each reads one aspect of table
@@ -76,7 +75,6 @@ type Templates struct {
 	UpdateMetadata            *template.Template
 	TDBlockHashSQL            *template.Template
 	MtreeLeafHashSQL          *template.Template
-	UpdateLeafHashes          *template.Template
 	UpdateLeafHashesBatch     *template.Template
 
 	ClearDirtyFlags            *template.Template
@@ -88,25 +86,20 @@ type Templates struct {
 	GetLeafRangesExpanded      *template.Template
 	GetRowCountEstimate        *template.Template
 
-	DeleteParentNodes             *template.Template
-	GetMaxNodePosition            *template.Template
-	UpdateNodePositionsTemp       *template.Template
-	DeleteBlock                   *template.Template
-	UpdateNodePositionsSequential *template.Template
-	FindBlocksToMerge             *template.Template
-	FindBlocksToMergeExpanded     *template.Template
-	GetBlockSizeFromMetadata      *template.Template
-	GetMaxNodeLevel               *template.Template
-	CompareBlocksSQL              *template.Template
+	DeleteParentNodes         *template.Template
+	GetMaxNodePosition        *template.Template
+	DeleteBlock               *template.Template
+	FindBlocksToMerge         *template.Template
+	FindBlocksToMergeExpanded *template.Template
+	GetBlockSizeFromMetadata  *template.Template
+	GetMaxNodeLevel           *template.Template
 
 	GetAceSchemaComment              *template.Template
 	ListCDCNames                     *template.Template
 	DropAceSchema                    *template.Template
-	DropMetadataTable                *template.Template
 	DropMtreeTable                   *template.Template
 	GetBlockWithCount                *template.Template
 	GetBlockWithCountExpanded        *template.Template
-	UpdateNodePosition               *template.Template
 	GetDirtyAndNewBlocksExpanded     *template.Template
 	FindBlocksToSplitExpanded        *template.Template
 	ResetPositionsByStartFromTemp    *template.Template
@@ -120,7 +113,6 @@ type Templates struct {
 	CreatePublication                *template.Template
 	DropPublication                  *template.Template
 	DropReplicationSlot              *template.Template
-	DropCDCMetadataTable             *template.Template
 	GetCDCMetadata                   *template.Template
 	UpdateMtreeCounters              *template.Template
 	GetReplicationSlotPID            *template.Template
@@ -314,9 +306,6 @@ var SQLTemplates = Templates{
 	`)),
 	CheckPIDExists: template.Must(template.New("checkPIDExists").Parse(`
 		SELECT pid FROM pg_stat_activity WHERE pid = $1
-	`)),
-	DropCDCMetadataTable: template.Must(template.New("dropCDCMetadataTable").Funcs(aceTemplateFuncs).Parse(`
-		DROP TABLE IF EXISTS {{aceSchema}}.ace_cdc_metadata
 	`)),
 
 	// pub_commit_lsn is extracted via to_jsonb(row) ->> 'pub_commit_lsn' so
@@ -856,20 +845,6 @@ var SQLTemplates = Templates{
 	GetTablesInRepSet: template.Must(template.New("getTablesInRepSet").Parse(
 		`SELECT nspname, relname FROM spock.tables WHERE set_name = $1;`,
 	)),
-	GetPkeyColumnTypes: template.Must(template.New("getPkeyColumnTypes").Parse(`
-		SELECT
-			a.attname,
-			pg_catalog.format_type(a.atttypid, a.atttypmod)
-		FROM
-			pg_catalog.pg_attribute a
-			JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
-			JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-		WHERE
-			n.nspname = $1
-			AND c.relname = $2
-			AND a.attname = ANY($3::text[])
-			AND a.attnum > 0 AND NOT a.attisdropped;
-	`)),
 	// GetColumnDescriptors reads every property of every live, non-dropped
 	// column of the given tables that structure comparison cares about:
 	// type, nullability, identity/generated-ness, any per-column options,
@@ -1517,19 +1492,6 @@ var SQLTemplates = Templates{
         FROM {{.SchemaIdent}}.{{.TableIdent}} AS {{.TableAlias}}
         WHERE {{.WhereClause}}
     `)),
-	UpdateLeafHashes: template.Must(template.New("updateLeafHashes").Parse(`
-		UPDATE
-			{{.MtreeTable}} mt
-		SET
-			leaf_hash = $1,
-			node_hash = $1,
-			last_modified = current_timestamp
-		WHERE
-			node_position = $2
-			AND mt.node_level = 0
-		RETURNING
-			mt.node_position
-	`)),
 	UpdateLeafHashesBatch: template.Must(template.New("updateLeafHashesBatch").Parse(`
 		UPDATE
 			{{.MtreeTable}} mt
@@ -1679,44 +1641,12 @@ var SQLTemplates = Templates{
 		WHERE
 			node_level = 0
 	`)),
-	UpdateNodePositionsTemp: template.Must(template.New("updateNodePositionsTemp").Parse(`
-		UPDATE
-			{{.MtreeTable}}
-		SET
-			node_position = node_position + $1
-		WHERE
-			node_level = 0
-			AND node_position > $2
-	`)),
 	DeleteBlock: template.Must(template.New("deleteBlock").Parse(`
 		DELETE FROM
 			{{.MtreeTable}}
 		WHERE
 			node_level = 0
 			AND node_position = $1
-	`)),
-	UpdateNodePositionsSequential: template.Must(template.New("updateNodePositionsSequential").Parse(`
-		UPDATE
-			{{.MtreeTable}}
-		SET
-			node_position = pos_seq
-		FROM
-			(
-				SELECT
-					node_position,
-					row_number() OVER (
-						ORDER BY
-							node_position
-					) + $1 as pos_seq
-				FROM
-					{{.MtreeTable}}
-				WHERE
-					node_level = 0
-					AND node_position > $2
-			) as seq
-		WHERE
-			{{.MtreeTable}}.node_position = seq.node_position
-			AND node_level = 0
 	`)),
 	// Row counts of leaf blocks. The first leaf (node_position = 0) also owns
 	// the keys under its range_start, see FirstBlockPosition. A separate
@@ -1795,14 +1725,6 @@ var SQLTemplates = Templates{
 		FROM
 			{{.MtreeTable}}
 	`)),
-	CompareBlocksSQL: template.Must(template.New("compareBlocksSQL").Parse(`
-		SELECT
-			*
-		FROM
-			{{.TableName}}
-		WHERE
-			{{.WhereClause}}
-	`)),
 	// The comment of the schema of ACE, or no row if the schema does not
 	// exist. $1 is the schema name.
 	GetAceSchemaComment: template.Must(template.New("getAceSchemaComment").Parse(`
@@ -1819,9 +1741,6 @@ var SQLTemplates = Templates{
 	// dropped, and every object in it belongs to ACE.
 	DropAceSchema: template.Must(template.New("dropAceSchema").Parse(`
 		DROP SCHEMA IF EXISTS {{.Schema}} CASCADE
-	`)),
-	DropMetadataTable: template.Must(template.New("dropMetadataTable").Funcs(aceTemplateFuncs).Parse(`
-		DROP TABLE IF EXISTS {{aceSchema}}.ace_mtree_metadata CASCADE
 	`)),
 	DropMtreeTable: template.Must(template.New("dropMtreeTable").Parse(`
 		DROP TABLE IF EXISTS {{.MtreeTable}} CASCADE
@@ -1877,11 +1796,6 @@ var SQLTemplates = Templates{
 		WHERE mt.node_level = 0 AND mt.node_position = s.node_position
 `)),
 
-	UpdateNodePosition: template.Must(template.New("updateNodePosition").Parse(`
-		UPDATE {{.MtreeTable}}
-		SET node_position = $1
-		WHERE node_position = $2
-	`)),
 	GetDirtyAndNewBlocksExpanded: template.Must(template.New("getDirtyAndNewBlocksExpanded").Parse(`
 			SELECT
 				node_position,

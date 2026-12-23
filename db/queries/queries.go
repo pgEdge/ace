@@ -1133,34 +1133,6 @@ func GetRowCountEstimate(ctx context.Context, db DBQuerier, schema, table string
 	return count, nil
 }
 
-func GetPkeyColumnTypes(ctx context.Context, db DBQuerier, schema, table string, pkeys []string) (map[string]string, error) {
-	sql, err := RenderSQL(SQLTemplates.GetPkeyColumnTypes, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to render GetPkeyColumnTypes SQL: %w", err)
-	}
-
-	rows, err := db.Query(ctx, sql, schema, table, pkeys)
-	if err != nil {
-		return nil, fmt.Errorf("query to get pkey column types for '%s.%s' failed: %w", schema, table, err)
-	}
-	defer rows.Close()
-
-	types := make(map[string]string)
-	for rows.Next() {
-		var colName, colType string
-		if err := rows.Scan(&colName, &colType); err != nil {
-			return nil, fmt.Errorf("failed to scan pkey column type: %w", err)
-		}
-		types[colName] = colType
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating over pkey column types: %w", err)
-	}
-
-	return types, nil
-}
-
 // ColumnDescriptor is one column's structural properties for schema
 // structure comparison. It excludes attnum: column order is not part of
 // structural identity, and callers must not rely on row order for anything
@@ -1731,25 +1703,6 @@ func UpdateMetadata(ctx context.Context, db DBQuerier, schema, table string, tot
 	return nil
 }
 
-func UpdateLeafHashes(ctx context.Context, db DBQuerier, mtreeTable string, leafHash []byte, nodePosition int64) (int64, error) {
-	data := map[string]interface{}{
-		"MtreeTable": mtreeTable,
-	}
-
-	sql, err := RenderSQL(SQLTemplates.UpdateLeafHashes, data)
-	if err != nil {
-		return 0, fmt.Errorf("failed to render UpdateLeafHashes SQL: %w", err)
-	}
-
-	var updatedNodePosition int64
-	err = db.QueryRow(ctx, sql, leafHash, nodePosition).Scan(&updatedNodePosition)
-	if err != nil {
-		return 0, fmt.Errorf("query to update leaf hashes for '%s' failed: %w", mtreeTable, err)
-	}
-
-	return updatedNodePosition, nil
-}
-
 func UpdateLeafHashesBatch(ctx context.Context, db DBQuerier, mtreeTable string, leafHashes map[int64][]byte) error {
 	tx, ok := db.(pgx.Tx)
 	if !ok {
@@ -2225,20 +2178,6 @@ func DropAceSchema(ctx context.Context, db DBQuerier, schema string) error {
 	return nil
 }
 
-func DropMetadataTable(ctx context.Context, db DBQuerier) error {
-	sql, err := RenderSQL(SQLTemplates.DropMetadataTable, nil)
-	if err != nil {
-		return fmt.Errorf("failed to render DropMetadataTable SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("query to drop metadata table failed: %w", err)
-	}
-
-	return nil
-}
-
 func DropMtreeTable(ctx context.Context, db DBQuerier, mtreeTable string) error {
 	data := map[string]interface{}{
 		"MtreeTable": mtreeTable,
@@ -2275,18 +2214,6 @@ func DeleteParentNodes(ctx context.Context, db DBQuerier, mtreeTable string) err
 	return nil
 }
 
-func UpdateNodePosition(ctx context.Context, db DBQuerier, mtreeTable string, oldPosition, newPosition int64) error {
-	data := map[string]interface{}{
-		"MtreeTable": mtreeTable,
-	}
-	query, err := RenderSQL(SQLTemplates.UpdateNodePosition, data)
-	if err != nil {
-		return fmt.Errorf("failed to render UpdateNodePosition SQL: %w", err)
-	}
-	_, err = db.Exec(ctx, query, newPosition, oldPosition)
-	return err
-}
-
 func DeleteBlock(ctx context.Context, db DBQuerier, mtreeTable string, position int64) error {
 	data := map[string]interface{}{
 		"MtreeTable": mtreeTable,
@@ -2296,18 +2223,6 @@ func DeleteBlock(ctx context.Context, db DBQuerier, mtreeTable string, position 
 		return fmt.Errorf("failed to render DeleteBlock SQL: %w", err)
 	}
 	_, err = db.Exec(ctx, query, position)
-	return err
-}
-
-func UpdateNodePositionsSequential(ctx context.Context, db DBQuerier, mtreeTable string, startPosition int64) error {
-	data := map[string]interface{}{
-		"MtreeTable": mtreeTable,
-	}
-	query, err := RenderSQL(SQLTemplates.UpdateNodePositionsSequential, data)
-	if err != nil {
-		return fmt.Errorf("failed to render UpdateNodePositionsSequential SQL: %w", err)
-	}
-	_, err = db.Exec(ctx, query, startPosition, startPosition)
 	return err
 }
 
@@ -2496,20 +2411,6 @@ func DropReplicationSlot(ctx context.Context, db DBQuerier, slotName string) err
 	_, err = db.Exec(ctx, sql, slotName)
 	if err != nil {
 		return fmt.Errorf("query to drop replication slot failed: %w", err)
-	}
-
-	return nil
-}
-
-func DropCDCMetadataTable(ctx context.Context, db DBQuerier) error {
-	sql, err := RenderSQL(SQLTemplates.DropCDCMetadataTable, nil)
-	if err != nil {
-		return fmt.Errorf("failed to render DropCDCMetadataTable SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("query to drop cdc metadata table failed: %w", err)
 	}
 
 	return nil
