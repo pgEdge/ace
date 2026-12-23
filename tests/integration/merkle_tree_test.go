@@ -1810,42 +1810,53 @@ func TestUpdateMtreeReflectsDeletes(t *testing.T) {
 		"expected change to propagate to root AND at least one ancestor node")
 }
 
-// TestACEConnSuppressesSpockDDLReplication verifies that every connection
-// pool opened via the ACE auth layer applies the spock.enable_ddl_replication
-// and spock.include_ddl_repset = off RuntimeParams. These suppress Spock's
-// cross-node DDL apply and repset auto-add, which previously leaked the
-// ace_cdc_metadata table into the default repset and races CREATE OR
-// REPLACE FUNCTION across nodes. Regression guard for 113b0bc.
+// TestACEConnSuppressesSpockDDLReplication checks that a pool opened with
+// SpockDDLOff turns off spock.enable_ddl_replication and
+// spock.include_ddl_repset, and that a pool without it leaves them alone.
+// Only the commands that run DDL need the settings, so a role that may not
+// change them can still run the commands that only read.
 //
-// We require Spock to actually be installed: without it, PostgreSQL accepts
-// the dotted-name GUCs as placeholder customs and SHOW returns 'off'
-// regardless, which would let this test silently pass on a misconfigured
-// (Spock-less) cluster.
+// We require Spock to actually be installed: without it the settings do
+// not exist and TurnOffSpockDDL does nothing.
 func TestACEConnSuppressesSpockDDLReplication(t *testing.T) {
 	if !newSpockEnv().HasSpock {
 		t.Skip("requires Spock-enabled cluster")
 	}
 
 	ctx := context.Background()
+	node := pgCluster.ClusterNodes[0]
 
-	pool, err := auth.GetClusterNodeConnection(ctx, pgCluster.ClusterNodes[0], auth.ConnectionOptions{})
+	show := func(pool *pgxpool.Pool) (string, string) {
+		t.Helper()
+		var ddlRepl, ddlRepset string
+		require.NoError(t, pool.QueryRow(ctx, "SHOW spock.enable_ddl_replication").Scan(&ddlRepl))
+		require.NoError(t, pool.QueryRow(ctx, "SHOW spock.include_ddl_repset").Scan(&ddlRepset))
+		return ddlRepl, ddlRepset
+	}
+
+	// A role default of on shows whether the pool changed the settings.
+	var user string
+	require.NoError(t, pgCluster.Node1Pool.QueryRow(ctx, "SELECT current_user").Scan(&user))
+	role := pgx.Identifier{user}.Sanitize()
+	_, err := pgCluster.Node1Pool.Exec(ctx, "ALTER ROLE "+role+" SET spock.include_ddl_repset = on")
 	require.NoError(t, err)
-	defer pool.Close()
+	t.Cleanup(func() {
+		_, err := pgCluster.Node1Pool.Exec(context.Background(), "ALTER ROLE "+role+" RESET spock.include_ddl_repset")
+		require.NoError(t, err)
+	})
 
-	var spockInstalled bool
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'spock')`).Scan(&spockInstalled))
-	require.True(t, spockInstalled,
-		"Spock extension must be installed; the suppression GUCs are no-ops without it")
+	ddlPool, err := auth.GetClusterNodeConnection(ctx, node, auth.ConnectionOptions{SpockDDLOff: true})
+	require.NoError(t, err)
+	defer ddlPool.Close()
+	ddlRepl, ddlRepset := show(ddlPool)
+	require.Equal(t, "off", ddlRepl, "a SpockDDLOff pool must set spock.enable_ddl_replication=off")
+	require.Equal(t, "off", ddlRepset, "a SpockDDLOff pool must set spock.include_ddl_repset=off")
 
-	var ddlRepl, ddlRepset string
-	require.NoError(t, pool.QueryRow(ctx, "SHOW spock.enable_ddl_replication").Scan(&ddlRepl))
-	require.NoError(t, pool.QueryRow(ctx, "SHOW spock.include_ddl_repset").Scan(&ddlRepset))
-
-	require.Equal(t, "off", ddlRepl,
-		"ACE pool must boot with spock.enable_ddl_replication=off")
-	require.Equal(t, "off", ddlRepset,
-		"ACE pool must boot with spock.include_ddl_repset=off")
+	plainPool, err := auth.GetClusterNodeConnection(ctx, node, auth.ConnectionOptions{})
+	require.NoError(t, err)
+	defer plainPool.Close()
+	_, ddlRepset = show(plainPool)
+	require.Equal(t, "on", ddlRepset, "a pool without SpockDDLOff must not change spock.include_ddl_repset")
 }
 
 // TestMtreeInitReapsOrphanedSlot exercises the slot-leak recovery path

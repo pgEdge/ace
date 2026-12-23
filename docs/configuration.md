@@ -141,6 +141,12 @@ The role needs:
 - For `table-repair`, `INSERT`, `UPDATE` and `DELETE` on the tables and the right to set `session_replication_role` (`GRANT SET ON PARAMETER`, PostgreSQL 15 and later). On a Spock node, also `USAGE` on the schema `spock` and `EXECUTE` on `spock.repair_mode(boolean)`.
 - For the HTTP API, membership in the roles of the API clients (see [certs.md](certs.md)).
 
+The privileges by group of commands:
+
+- Comparing only (`table-diff`, `table-rerun`, `spock-diff`, `schema-diff`, `repset-diff`): `USAGE` on the schemas and `SELECT` on the tables. These commands change no setting of Spock, so a role that may not change Spock's settings can run them.
+- Repair (`table-repair`): the privileges for comparing, and the privileges for `table-repair` listed above.
+- Merkle trees and blockmap: the privileges for comparing, `CREATE` on the database, `REPLICATION` and membership in the owner of the tables. On a Spock node, the commands that run DDL also set `spock.enable_ddl_replication` and `spock.include_ddl_repset` to `off`, so that Spock does not replicate the DDL of ACE or add its tables to a replication set. These are `mtree init`, `build`, `teardown` and `teardown-table`; `mtree update` and `mtree table-diff` when a new bound is too large for the leaf index and the index is dropped; and `blockmap init`, `build`, `teardown` and `teardown-table`. If Spock defines these settings as settable only by a superuser, a role that is not a superuser needs `GRANT SET ON PARAMETER` on both (PostgreSQL 15 and later). Without it the command stops with an error that names the grant, before it runs any DDL.
+
 Privileges do not cover everything:
 
 - A role with `REPLICATION` can drop any replication slot. `mtree.cdc.slot_name` and `mtree.cdc.publication_name` must name objects that only ACE uses: `mtree teardown` drops them. If a process uses such a slot, `mtree teardown` stops it when the role may do so: with `pg_signal_backend`, or as a member of the role of that process, such as the owner of a table. Otherwise the drop fails.
@@ -161,6 +167,8 @@ GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO ace;
 GRANT SET ON PARAMETER session_replication_role TO ace;
 GRANT USAGE ON SCHEMA spock TO ace;
 GRANT EXECUTE ON FUNCTION spock.repair_mode(boolean) TO ace;
+-- Merkle trees and blockmap, only if Spock lets only a superuser set these
+GRANT SET ON PARAMETER spock.enable_ddl_replication, spock.include_ddl_repset TO ace;
 ```
 
 And in `pg_hba.conf`, one entry for the database covers the logical replication connection too:

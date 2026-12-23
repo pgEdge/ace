@@ -411,6 +411,18 @@ All notable changes to ACE will be captured in this document. This project follo
   `mtree table-diff`.
 
 ### Changed
+- **Only the commands that run DDL change Spock's DDL settings.** ACE
+  sent `spock.enable_ddl_replication = off` and
+  `spock.include_ddl_repset = off` as startup parameters of every
+  connection, so a role that may not set them could not connect at all,
+  not even for `table-diff`. Now only `mtree init`, `build`, `teardown`
+  and `teardown-table`, `blockmap init`, `build`, `teardown` and
+  `teardown-table`, and `mtree update` and `mtree table-diff` when they
+  drop a leaf index, set them, with `SET` after the connection is made.
+  On a Spock node they first check that the role may set both, and if
+  not, stop before any DDL with an error that names the missing
+  `GRANT SET ON PARAMETER`. The privileges by group of commands are in
+  "The database role of ACE" in the configuration guide.
 - **ACE connections no longer set `max_parallel_workers_per_gather = 0`
   by default.** The server setting and the planner decide on parallel
   workers, so a hash query can use the cores that the workers of ACE

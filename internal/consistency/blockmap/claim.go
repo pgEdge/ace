@@ -208,6 +208,9 @@ func (t *Task) openPool(nodeInfo map[string]any, c claimSet) (*pgxpool.Pool, err
 		KeepOpen:             true,
 		NoIdleSessionTimeout: true,
 		ApplicationName:      t.sessionName(c),
+		// The commands that change the structure are the ones that run
+		// DDL.
+		SpockDDLOff: t.changesStructure(),
 	})
 }
 

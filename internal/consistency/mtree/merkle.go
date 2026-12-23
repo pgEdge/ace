@@ -100,6 +100,10 @@ type MerkleTreeTask struct {
 
 	untilTime *time.Time
 
+	// runsDDL is set by the commands that run DDL on the nodes: their
+	// pools turn off Spock DDL replication.
+	runsDDL bool
+
 	// held is the set of nodes and tables that the command holds, or nil.
 	held *held
 	// sessionTag is the last word of the application_name of the sessions
@@ -649,6 +653,7 @@ func (m *MerkleTreeTask) leafOutOfOrderError(pos int64) error {
 // slot on every node of the task. It changes no node if init already ran
 // on one of them.
 func (m *MerkleTreeTask) MtreeInit() (err error) {
+	m.runsDDL = true
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeInit, nil)
 	defer func() {
 		m.finishLifecycle(recorder, start, err, nil)
@@ -831,6 +836,7 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 // replication slot from every node of the task. Without Force, it first
 // makes sure that no other mtree command works on the nodes.
 func (m *MerkleTreeTask) MtreeTeardown() (err error) {
+	m.runsDDL = true
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeTeardown, nil)
 	defer func() {
 		m.finishLifecycle(recorder, start, err, nil)
@@ -995,6 +1001,7 @@ func (m *MerkleTreeTask) checkAceSchema(db queries.DBQuerier, nodeName any) (boo
 // a composite key, the key type. Objects that do not exist are skipped, so it
 // also removes what is left of a tree that cannot be used any more.
 func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
+	m.runsDDL = true
 	recorder, start := m.startLifecycle(taskstore.TaskTypeMtreeTeardownTable, nil)
 	defer func() {
 		m.finishLifecycle(recorder, start, err, nil)
@@ -1206,7 +1213,7 @@ func NewMerkleTreeTask() *MerkleTreeTask {
 // connOpts carries the per-node connection cap into every pool the task
 // opens, so --max-connections holds for update and diff as well as build.
 func (m *MerkleTreeTask) connOpts() auth.ConnectionOptions {
-	return auth.ConnectionOptions{PoolSize: m.MaxConnections}
+	return auth.ConnectionOptions{PoolSize: m.MaxConnections, SpockDDLOff: m.runsDDL}
 }
 
 func (m *MerkleTreeTask) userConnOpts() auth.ConnectionOptions {
@@ -1571,6 +1578,7 @@ func joinQualified(rels []queries.RelationInfo) string {
 // the node with the most rows, or read from the ranges file, and hashed on
 // every node with the same bounds.
 func (m *MerkleTreeTask) BuildMtree() (err error) {
+	m.runsDDL = true
 	resultCtx := map[string]any{}
 	initialCtx := map[string]any{
 		"block_size":      m.BlockSize,
@@ -2480,6 +2488,11 @@ func (m *MerkleTreeTask) splitLeaves(tx pgx.Tx, mtreeTable string, castTypes map
 	}
 	if !queries.IsIndexEntryTooLarge(err) {
 		return err
+	}
+	// Update and diff run no other DDL, so only this transaction turns off
+	// Spock DDL replication.
+	if ddlErr := auth.TurnOffSpockDDL(m.Ctx, tx, true); ddlErr != nil {
+		return errors.Join(err, ddlErr)
 	}
 	dropped, dropErr := queries.DropMtreeLeafIndex(m.Ctx, tx, mtreeTable)
 	if dropErr != nil {

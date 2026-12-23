@@ -189,6 +189,11 @@ func (m *MerkleTreeTask) poolOptions(cmd command) (auth.ConnectionOptions, error
 	default:
 		opts = m.connOpts()
 	}
+	// The holder of the tables can run before the command sets runsDDL.
+	switch cmd {
+	case cmdBuild, cmdTeardownTable, cmdTeardown:
+		opts.SpockDDLOff = true
+	}
 	opts.ApplicationName = m.sessionName(cmd, claim.Claim{})
 	return opts, nil
 }

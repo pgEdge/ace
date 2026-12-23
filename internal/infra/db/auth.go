@@ -45,6 +45,11 @@ type ConnectionOptions struct {
 	// of the pool, so that the server does not end a session that is idle
 	// for a long time.
 	NoIdleSessionTimeout bool
+	// SpockDDLOff turns off Spock's DDL replication in every session of the
+	// pool (see TurnOffSpockDDL). Only a pool that runs DDL sets it: a role
+	// that may not change these settings can still run the commands that
+	// only read.
+	SpockDDLOff bool
 }
 
 // keepOpenLifetime is the connection lifetime and idle time of a KeepOpen
@@ -202,6 +207,7 @@ func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts Con
 	applyPostgresPoolConfig(config)
 	applyApplicationName(config, opts)
 	applyIdleSessionTimeout(config, opts)
+	applySpockDDLOff(config, opts)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
@@ -221,6 +227,7 @@ func GetSizedClusterNodeConnection(node map[string]any, opts ConnectionOptions) 
 	applyPostgresPoolConfig(config)
 	applyApplicationName(config, opts)
 	applyIdleSessionTimeout(config, opts)
+	applySpockDDLOff(config, opts)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
@@ -634,22 +641,6 @@ func applyRuntimeParams(params map[string]string, pgCfg config.PostgresConfig) {
 	if !pgCfg.KeepServerSeqscan {
 		params["enable_seqscan"] = "off"
 	}
-
-	// Suppress Spock's DDL replication and auto-repset-add behaviour on
-	// every ACE connection. ACE only issues DDL against its own pgedge_ace
-	// schema and the ace_mtree_pub publication — never against user
-	// objects — and all of that DDL is intentionally per-node. Letting
-	// Spock replicate it produces cross-node races (e.g. CREATE OR REPLACE
-	// FUNCTION racing on pg_proc) and 42704 "publication does not exist"
-	// when one node's DROP PUBLICATION + CREATE PUBLICATION lands in
-	// another node's pgoutput stream mid-replay.
-	//
-	// Both GUCs are PGC_USERSET in Spock, so connection-level options
-	// override any cluster-level default. Both have dotted names, so on
-	// vanilla PG (no Spock loaded) PostgreSQL accepts them as placeholder
-	// custom variables and they have no effect — safe in dual-mode.
-	params["spock.enable_ddl_replication"] = "off"
-	params["spock.include_ddl_repset"] = "off"
 }
 
 func ensureRuntimeParams(params map[string]string) map[string]string {
