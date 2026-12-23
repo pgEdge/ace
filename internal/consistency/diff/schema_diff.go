@@ -81,7 +81,6 @@ type SchemaDiffCmd struct {
 	nodeList          []string
 	clusterNodes      []map[string]any
 	database          types.Database
-	ConnectionPool    *pgxpool.Pool
 	ConcurrencyFactor float64
 	MaxConnections    int
 	// BlockTimeout and RunTimeout are passed to the table-diff of each

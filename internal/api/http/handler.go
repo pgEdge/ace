@@ -251,7 +251,6 @@ func (s *APIServer) handleTableDiff(w http.ResponseWriter, r *http.Request) {
 	task.OverrideBlockSize = req.OverrideBlockSize
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.QuietMode = req.Quiet
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
@@ -401,7 +400,6 @@ func (s *APIServer) handleTableRerun(w http.ResponseWriter, r *http.Request) {
 	task.QuietMode = req.Quiet
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -556,7 +554,6 @@ func (s *APIServer) handleSpockDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -715,7 +712,6 @@ func (s *APIServer) handleRepsetDiff(w http.ResponseWriter, r *http.Request) {
 	task.OverrideBlockSize = req.OverrideBlockSize
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = cfg.Server.TaskStorePath

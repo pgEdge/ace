@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
@@ -50,7 +49,6 @@ type RepsetDiffCmd struct {
 	nodeList          []string
 	clusterNodes      []map[string]any
 	database          types.Database
-	ConnectionPool    *pgxpool.Pool
 	ConcurrencyFactor float64
 	MaxConnections    int
 	// BlockTimeout and RunTimeout are passed to the table-diff of each
@@ -69,8 +67,7 @@ type RepsetDiffCmd struct {
 	// RunSummary, when it is set, gets the outcome of each table of the run.
 	RunSummary *utils.RunSummary
 
-	ClientRole   string
-	InvokeMethod string
+	ClientRole string
 
 	SkipDBUpdate  bool
 	TaskStore     *taskstore.Store

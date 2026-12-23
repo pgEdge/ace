@@ -77,11 +77,8 @@ type DerivedFields struct {
 	Table            string
 	Key              []string
 	Cols             []string
-	ConnParams       []string
 	Database         Database
 	NodeList         []string
-	HostMap          map[string]string
-	TableList        []string
 	ColTypes         map[string]map[string]string
 	SimplePrimaryKey bool
 	PKeyTypes        map[string]string
