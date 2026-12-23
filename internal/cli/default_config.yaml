@@ -41,8 +41,6 @@ table_diff:
   max_html_value_length: 1024  # max characters of a value in the HTML report
   min_diff_block_size: 1
   max_diff_block_size: 1000000
-  diff_batch_size: 1
-  max_diff_batch_size: 1000
   # Memory limit, in MB, for the keys of one mismatched block while ACE
   # looks for the differing rows. 0 = no limit.
   key_map_max_memory_mb: 512
@@ -125,7 +123,6 @@ mtree:
 
   diff:
     min_block_size: 1000
-    block_size: 100000
     max_block_size: 1000000
     # Max differing rows of all node pairs of a run (approximate); 0 or
     # absent means unbounded.
@@ -172,5 +169,3 @@ cert_auth:
   ace_user_cert_file: "data/pg16/pki/admin-cert/admin.crt"
   ace_user_key_file:  "data/pg16/pki/admin-cert/admin.key"
   ca_cert_file:   "data/pg16/pki/ca.crt"
-
-debug_mode: false
