@@ -72,7 +72,6 @@ type MerkleTreeTask struct {
 	DBName             string
 	Nodes              string
 	ClientRole         string
-	InvokeMethod       string
 
 	Analyse           bool
 	Rebalance         bool
@@ -186,12 +185,6 @@ type CompareRangesWorkItem struct {
 	Node2 map[string]any
 	Range queries.KeyRange
 	Seq   int
-}
-
-type CompareRangesResult struct {
-	Diffs     map[string]map[string][]map[string]any
-	TotalDiff int
-	Err       error
 }
 
 func (m *MerkleTreeTask) startLifecycle(taskType string, initialCtx map[string]any) (*taskstore.Recorder, time.Time) {
@@ -1194,10 +1187,8 @@ func NewMerkleTreeTask() *MerkleTreeTask {
 			TaskID:     uuid.NewString(),
 			TaskStatus: taskstore.StatusPending,
 		},
-		InvokeMethod: "cli",
 		DerivedFields: types.DerivedFields{
-			ColTypes:  make(map[string]map[string]string),
-			PKeyTypes: make(map[string]string),
+			ColTypes: make(map[string]map[string]string),
 		},
 		Ctx: context.Background(),
 	}
@@ -1494,11 +1485,6 @@ func (m *MerkleTreeTask) RunChecks(skipValidation bool) error {
 
 		if localCols == nil && localKey == nil {
 			localCols, localKey = currentColsSlice, currentKeySlice
-			pkeyTypes, err := queries.GetPkeyColumnTypes(m.Ctx, tx, m.Schema, m.Table, currentKeySlice)
-			if err != nil {
-				return fmt.Errorf("failed to get pkey column types on node %s: %w", nodeInfo["Name"], err)
-			}
-			m.PKeyTypes = pkeyTypes
 		}
 
 		if strings.Join(currentColsSlice, ",") != strings.Join(localCols, ",") || strings.Join(currentKeySlice, ",") != strings.Join(localKey, ",") {

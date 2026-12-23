@@ -189,8 +189,7 @@ type Task struct {
 func NewTask() *Task {
 	return &Task{
 		DerivedFields: types.DerivedFields{
-			ColTypes:  make(map[string]map[string]string),
-			PKeyTypes: make(map[string]string),
+			ColTypes: make(map[string]map[string]string),
 		},
 		BlockSize:      config.DefaultBlockSize,
 		Workers:        4,

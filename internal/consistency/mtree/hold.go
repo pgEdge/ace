@@ -466,16 +466,6 @@ func (m *MerkleTreeTask) checkTeardown(ctx context.Context, n *heldNode) error {
 	}
 }
 
-// listenBusy returns the error of a busy table if err says that
-// mtree listen holds the table, and nil otherwise.
-func listenBusy(err error) *utils.TableBusyError {
-	var busy *utils.TableBusyError
-	if errors.As(err, &busy) && busy.Holder != nil && busy.Holder.Command == cmdListen.String() {
-		return busy
-	}
-	return nil
-}
-
 // underListen reports whether mtree listen holds the table of the command
 // on the node name.
 func (m *MerkleTreeTask) underListen(name string) bool {

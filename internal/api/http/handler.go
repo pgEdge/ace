@@ -789,7 +789,6 @@ func (s *APIServer) handleMtreeInit(w http.ResponseWriter, r *http.Request) {
 	task.Mode = "init"
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -848,7 +847,6 @@ func (s *APIServer) handleMtreeTeardown(w http.ResponseWriter, r *http.Request) 
 	task.Force = req.Force
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -918,7 +916,6 @@ func (s *APIServer) handleMtreeTeardownTable(w http.ResponseWriter, r *http.Requ
 	task.Mode = "teardown-table"
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -996,7 +993,6 @@ func (s *APIServer) handleMtreeBuild(w http.ResponseWriter, r *http.Request) {
 	task.Mode = "build"
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -1078,7 +1074,6 @@ func (s *APIServer) handleMtreeUpdate(w http.ResponseWriter, r *http.Request) {
 	task.Mode = "update"
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
@@ -1161,7 +1156,6 @@ func (s *APIServer) handleMtreeDiff(w http.ResponseWriter, r *http.Request) {
 	task.Mode = "diff"
 	task.Ctx = r.Context()
 	task.ClientRole = clientInfo.role
-	task.InvokeMethod = "api"
 	task.SkipDBUpdate = false
 	task.TaskStore = s.taskStore
 	task.TaskStorePath = config.Get().Server.TaskStorePath
