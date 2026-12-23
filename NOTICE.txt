@@ -51,10 +51,6 @@ This software includes the following third-party dependencies:
   License: MIT
   URL: https://github.com/go-logfmt/logfmt/blob/v0.6.0/LICENSE
 
-- github.com/golang/mock/gomock
-  License: Apache-2.0
-  URL: https://github.com/golang/mock/blob/v1.6.0/LICENSE
-
 - github.com/google/uuid
   License: BSD-3-Clause
   URL: https://github.com/google/uuid/blob/v1.6.0/LICENSE
