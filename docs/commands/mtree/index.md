@@ -41,7 +41,7 @@ Like logical replication, Merkle tree change tracking does not follow schema cha
 2. Pause writes to the table.
 3. Run `mtree update`. Check that its summary lists no skipped nodes (`cdc_skipped_nodes`); if a node is skipped, run `mtree update` again.
 4. Change the primary key columns.
-5. Build the tree again with `mtree build --recreate-objects`.
+5. Build the tree again with `mtree build`, which replaces the old tree.
 6. Resume writes to the table and start `mtree listen` again.
 
 If a table is dropped or renamed while its changes still wait in the replication slot, change tracking skips the changes made under the old name and logs a warning: no table has this name now, so the tree with this name has no table to compare with. After a rename, build the tree under the new name. A table that is created again with the old name is a new table, and its tree must be built again too.

@@ -149,7 +149,6 @@ type mtreeBuildRequest struct {
 	MaxConnections    int      `json:"max_connections"`
 	OverrideBlockSize bool     `json:"override_block_size"`
 	Analyse           bool     `json:"analyse"`
-	RecreateObjects   bool     `json:"recreate_objects"`
 	WriteRanges       bool     `json:"write_ranges"`
 	RangesFile        string   `json:"ranges_file"`
 	Quiet             bool     `json:"quiet"`
@@ -987,7 +986,6 @@ func (s *APIServer) handleMtreeBuild(w http.ResponseWriter, r *http.Request) {
 	task.MaxConnections = req.MaxConnections
 	task.OverrideBlockSize = req.OverrideBlockSize
 	task.Analyse = req.Analyse
-	task.RecreateObjects = req.RecreateObjects
 	task.WriteRanges = req.WriteRanges
 	task.RangesFile = strings.TrimSpace(req.RangesFile)
 	task.Mode = "build"

@@ -75,7 +75,6 @@ type MerkleTreeTask struct {
 
 	Analyse           bool
 	Rebalance         bool
-	RecreateObjects   bool // TBD
 	BlockSize         int
 	MaxCpuRatio       float64
 	MaxConnections    int // cap on the connection pool per node; 0 = derive from MaxCpuRatio

@@ -252,6 +252,11 @@ All notable changes to ACE will be captured in this document. This project follo
   recent changes. Before, it exited with `0`. Now it exits with `3`
   (incomplete), and its task context in the HTTP API has
   `"incomplete": true`. Check scripts that read the exit code.
+- **`mtree build` has no option `--recreate-objects` (`-R`).** The option
+  had no effect: `mtree build` always replaces the tree of the table. A
+  command that still has it stops with an error, so remove it from your
+  scripts. The HTTP API no longer has the field `recreate_objects` and
+  ignores it in a request.
 
 ### Upgrading
 - **Build every Merkle tree again.** ACE does not upgrade Merkle trees

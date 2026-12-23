@@ -1,6 +1,6 @@
 # mtree build
 
-Builds a Merkle tree for a table on all nodes (after `mtree init`).
+Builds a Merkle tree for a table on all nodes (after `mtree init`). If the table already has a tree, the command replaces it.
 
 The command holds the table while it runs. If another ACE command holds it, the command does nothing and stops with exit code `4` (see [One command at a time on a table](index.md#one-command-at-a-time-on-a-table)).
 
@@ -25,7 +25,6 @@ The command holds the table while it runs. If another ACE command holds it, the 
 | `--max-connections` | `-M` | Maximum database connections per node, at least 3 (`0` = use `mtree.max_connections`, else derive from `--max-cpu-ratio`) | `0` |
 | `--override-block-size` | `-B` | Skip safety checks | `false` |
 | `--analyse` | `-a` | Run `ANALYZE` on the table on every node before build; a failure stops the build | `false` |
-| `--recreate-objects` | `-R` | Drop & recreate Merkle objects | `false` |
 | `--write-ranges` | `-w` | Write computed ranges JSON | `false` |
 | `--ranges-file` | `-k` | Use pre-computed block ranges. Each block must start where the block before it ends and not after its own end, and the last block, and only the last block, must have no end, as `--write-ranges` writes them |  |
 | `--quiet` | `-q` | Suppress output | `false` |
