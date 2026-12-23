@@ -345,12 +345,6 @@ func ParseNodes(nodes any) ([]string, error) {
 	return nodeList, nil
 }
 
-func CheckClusterExists(clusterName string) bool {
-	clusterDir := "cluster/" + clusterName
-	_, err := os.Stat(clusterDir)
-	return err == nil
-}
-
 func Contains(slice []string, value string) bool {
 	return slices.Contains(slice, value)
 }

@@ -304,17 +304,6 @@ func (om OrderedMap) Get(key string) (any, bool) {
 	return nil, false
 }
 
-// NodePairDiff is a more detailed breakdown of differences for a single pair, often used internally during comparison.
-type NodePairDiff struct {
-	Node1OnlyRows []map[string]any
-	Node2OnlyRows []map[string]any
-	ModifiedRows  []struct {
-		Pkey      string
-		Node1Data map[string]any
-		Node2Data map[string]any
-	}
-}
-
 // SpockSubscription holds information about a spock subscription.
 type SpockSubscription struct {
 	SubName string `json:"sub_name"`
@@ -359,12 +348,6 @@ type SubscriptionPair struct {
 	Node2 SpockSubscription `json:"node2"`
 }
 
-// RepSetInfo holds information about a replication set.
-type RepSetInfo struct {
-	SetName string   `json:"set_name"`
-	Tables  []string `json:"tables"`
-}
-
 // ReplicationSetDiff highlights differences in replication sets.
 type ReplicationSetDiff struct {
 	TablePlacementDiffs []TableRepSetDiff `json:"table_placement_differences"`
@@ -375,19 +358,6 @@ type TableRepSetDiff struct {
 	TableName   string `json:"table_name"`
 	Node1RepSet string `json:"node1_repset"`
 	Node2RepSet string `json:"node2_repset"`
-}
-
-// ReplicationSetPair shows a replication set that exists on both nodes but has different tables.
-type ReplicationSetPair struct {
-	Name  string     `json:"name"`
-	Node1 RepSetInfo `json:"node1"`
-	Node2 RepSetInfo `json:"node2"`
-}
-
-// ColumnType holds the name and data type of a column.
-type ColumnType struct {
-	ColumnName string `db:"column_name"`
-	DataType   string `db:"data_type"`
 }
 
 // UserPrivileges describes the privileges a user has.
@@ -429,13 +399,6 @@ type SpockNodeAndSubInfo struct {
 type SpockRepSetInfo struct {
 	SetName string   `db:"set_name"`
 	RelName []string `db:"relname"`
-}
-
-// PkeyColumnType holds the name and data type of a primary key column.
-// Note: The query for this does not have aliases, so scanning relies on column order.
-type PkeyColumnType struct {
-	ColumnName string
-	DataType   string
 }
 
 // KeyText is a key value: the text of every key column, the output of its

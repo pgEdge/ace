@@ -639,17 +639,6 @@ func GetColumns(ctx context.Context, db DBQuerier, schema, table string) ([]stri
 	return SortColumns(columns), types, nil
 }
 
-func GetColumnTypes(ctx context.Context, db DBQuerier, schema, table string) (map[string]string, error) {
-	_, types, err := GetColumns(ctx, db, schema, table)
-	if err != nil {
-		return nil, err
-	}
-	if len(types) == 0 {
-		return nil, fmt.Errorf("could not fetch column types for %s.%s", schema, table)
-	}
-	return types, nil
-}
-
 // GetCastTypes returns, for each column of schema.table, the type that ACE
 // casts a text value of the column to when it sends the value to the server:
 // the type of the column without its type modifier, or, for a domain, the
@@ -848,34 +837,6 @@ func GetNativeSlotLSNForNode(ctx context.Context, db DBQuerier, failedNode strin
 		return nil, fmt.Errorf("failed to fetch native slot lsn: %w", err)
 	}
 	return lsn, nil
-}
-
-func GetReplicationOriginNames(ctx context.Context, db DBQuerier) (map[string]string, error) {
-	sql, err := RenderSQL(SQLTemplates.GetReplicationOriginNames, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := db.Query(ctx, sql)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	names := make(map[string]string)
-	for rows.Next() {
-		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
-			return nil, err
-		}
-		names[id] = name
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return names, nil
 }
 
 // GetNativeNodeOriginNames maps replication origin IDs to subscription names
@@ -2367,23 +2328,6 @@ func CreatePublication(ctx context.Context, db DBQuerier, publicationName string
 	return nil
 }
 
-func CreateReplicationSlot(ctx context.Context, db DBQuerier, slotName string) error {
-	data := map[string]interface{}{
-		"SlotName": slotName,
-	}
-	sql, err := RenderSQL(SQLTemplates.CreateReplicationSlot, data)
-	if err != nil {
-		return fmt.Errorf("failed to render CreateReplicationSlot SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("query to create replication slot failed: %w", err)
-	}
-
-	return nil
-}
-
 func UpdateCDCMetadata(ctx context.Context, db DBQuerier, publicationName, slotName, startLSN string, tables []string) error {
 	sql, err := RenderSQL(SQLTemplates.UpdateCDCMetadata, nil)
 	if err != nil {
@@ -2934,20 +2878,6 @@ func SetupReplicationOriginXact(ctx context.Context, db DBQuerier, originLSN str
 	_, err = db.Exec(ctx, sql, originLSN, *originTimestamp)
 	if err != nil {
 		return fmt.Errorf("query to setup replication origin xact with LSN %s failed: %w", originLSN, err)
-	}
-
-	return nil
-}
-
-func ResetReplicationOriginXact(ctx context.Context, db DBQuerier) error {
-	sql, err := RenderSQL(SQLTemplates.ResetReplicationOriginXact, nil)
-	if err != nil {
-		return fmt.Errorf("failed to render ResetReplicationOriginXact SQL: %w", err)
-	}
-
-	_, err = db.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("query to reset replication origin xact failed: %w", err)
 	}
 
 	return nil

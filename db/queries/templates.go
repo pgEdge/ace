@@ -118,7 +118,6 @@ type Templates struct {
 	AnalyzeTable                     *template.Template
 	CanAnalyzeTable                  *template.Template
 	CreatePublication                *template.Template
-	CreateReplicationSlot            *template.Template
 	DropPublication                  *template.Template
 	DropReplicationSlot              *template.Template
 	DropCDCMetadataTable             *template.Template
@@ -139,7 +138,6 @@ type Templates struct {
 	GetSpockSlotLSNForNode           *template.Template
 	GetNativeOriginLSNForNode        *template.Template
 	GetNativeSlotLSNForNode          *template.Template
-	GetReplicationOriginNames        *template.Template
 	GetNativeNodeOriginNames         *template.Template
 	MetadataTableCurrent             *template.Template
 	GetHashVersion                   *template.Template
@@ -155,7 +153,6 @@ type Templates struct {
 	SetupReplicationOriginSession    *template.Template
 	ResetReplicationOriginSession    *template.Template
 	SetupReplicationOriginXact       *template.Template
-	ResetReplicationOriginXact       *template.Template
 
 	InitCDCMetadata     *template.Template
 	CurrentWalInsertLSN *template.Template
@@ -187,10 +184,6 @@ var SQLTemplates = Templates{
 	CreatePublication: template.Must(template.New("createPublication").Parse(`
 		CREATE PUBLICATION {{.PublicationName}}
 	`)),
-	CreateReplicationSlot: template.Must(template.New("createReplicationSlot").Parse(`
-		SELECT pg_create_logical_replication_slot('{{.SlotName}}', 'pgoutput')
-	`)),
-
 	AlterPublicationAddTable: template.Must(template.New("alterPublicationAddTable").Parse(`
 		ALTER PUBLICATION {{.PublicationName}} ADD TABLE {{.TableName}}
 	`)),
@@ -2082,9 +2075,6 @@ var SQLTemplates = Templates{
 		ORDER BY rs.confirmed_flush_lsn DESC
 		LIMIT 1
 	`)),
-	GetReplicationOriginNames: template.Must(template.New("getReplicationOriginNames").Parse(`
-		SELECT roident::text, roname FROM pg_replication_origin;
-	`)),
 	// GetNativeNodeOriginNames maps pg_replication_origin entries to their
 	// corresponding pg_subscription names. This provides the native PG
 	// equivalent of GetSpockNodeNames — mapping origin IDs (used by
@@ -2109,10 +2099,6 @@ var SQLTemplates = Templates{
 	SetupReplicationOriginXact: template.Must(template.New("setupReplicationOriginXact").Parse(`
 		SELECT pg_replication_origin_xact_setup($1, $2)
 	`)),
-	ResetReplicationOriginXact: template.Must(template.New("resetReplicationOriginXact").Parse(`
-		SELECT pg_replication_origin_xact_reset()
-	`)),
-
 	// CurrentWalInsertLSN returns pg_current_wal_insert_lsn() as text. Used
 	// at MtreeInit time, just after CREATE PUBLICATION, as the lower bound
 	// for any future replication start LSN. The slot's consistent point is

@@ -421,13 +421,6 @@ func (b *DiffBlockWriter) Close() error {
 	return nil
 }
 
-// HasEntries tells whether any block got an entry.
-func (w *DiffResultWriter) HasEntries() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.tmp != ""
-}
-
 // Abort removes everything the writer has created. It does nothing after a
 // successful Finish.
 func (w *DiffResultWriter) Abort() {
