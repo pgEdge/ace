@@ -16,7 +16,6 @@ go 1.26.10
 require (
 	github.com/charmbracelet/log v0.4.2
 	github.com/go-co-op/gocron/v2 v2.17.0
-	github.com/golang/mock v1.6.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pglogrepl v0.0.0-20250509230407-a9884f6bd75a
 	github.com/jackc/pgx/v5 v5.13.0
