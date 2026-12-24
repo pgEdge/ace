@@ -21,7 +21,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/pgedge/ace/db/queries"
@@ -69,9 +68,7 @@ type RepsetDiffCmd struct {
 
 	ClientRole string
 
-	SkipDBUpdate  bool
-	TaskStore     *taskstore.Store
-	TaskStorePath string
+	taskstore.StoreOptions
 }
 
 func (c *RepsetDiffCmd) GetClusterName() string              { return c.ClusterName }
@@ -389,114 +386,34 @@ func (c *RepsetDiffCmd) Validate() error {
 // RepsetDiff runs a table-diff for each table of the replication set and
 // prints a summary. It does not start the next table after the context of
 // the task is done, and then returns the cause of the stop.
-func RepsetDiff(task *RepsetDiffCmd) (err error) {
+func RepsetDiff(task *RepsetDiffCmd) error {
 	if err := task.RunChecks(false); err != nil {
 		return err
 	}
 
-	startTime := time.Now()
-
-	if strings.TrimSpace(task.TaskID) == "" {
-		task.TaskID = uuid.NewString()
-	}
-	if task.Task.TaskType == "" {
-		task.Task.TaskType = taskstore.TaskTypeRepsetDiff
-	}
-	task.Task.StartedAt = startTime
-	task.Task.TaskStatus = taskstore.StatusRunning
+	// The command has its own field with the name of the cluster.
 	task.Task.ClusterName = task.ClusterName
-
-	var recorder *taskstore.Recorder
-	if !task.SkipDBUpdate {
-		rec, recErr := taskstore.NewRecorder(task.TaskStore, task.TaskStorePath)
-		if recErr != nil {
-			logger.Warn("repset-diff: unable to initialise task store (%v)", recErr)
-		} else {
-			recorder = rec
-			if task.TaskStore == nil && rec.Store() != nil {
-				task.TaskStore = rec.Store()
-			}
-
-			ctx := map[string]any{
-				"repset":       task.RepsetName,
-				"tables_total": len(task.tableList),
-				"skip_tables":  task.SkipTables,
-				"skip_file":    task.SkipFile,
-				"table_filter": task.TableFilter,
-			}
-
-			record := taskstore.Record{
-				TaskID:      task.TaskID,
-				TaskType:    taskstore.TaskTypeRepsetDiff,
-				Status:      taskstore.StatusRunning,
-				ClusterName: task.ClusterName,
-				RepsetName:  task.RepsetName,
-				StartedAt:   startTime,
-				TaskContext: ctx,
-			}
-
-			if err := recorder.Create(record); err != nil {
-				logger.Warn("repset-diff: unable to write initial task status (%v)", err)
-			}
-		}
+	start := taskstore.Record{
+		RepsetName: task.RepsetName,
+		TaskContext: map[string]any{
+			"repset":       task.RepsetName,
+			"tables_total": len(task.tableList),
+			"skip_tables":  task.SkipTables,
+			"skip_file":    task.SkipFile,
+			"table_filter": task.TableFilter,
+		},
 	}
+	return taskstore.RunTask("repset-diff", &task.Task, &task.StoreOptions, start, func() (taskstore.Record, error) {
+		summary, err := task.diffTables()
+		return taskstore.Record{TaskContext: summary.taskContext(len(task.tableList))}, err
+	})
+}
 
-	var tablesProcessed, tablesFailed int
-	var failedTables []FailedTableInfo
+// diffTables runs a table-diff for each table of the set and returns the
+// outcome of the tables.
+func (task *RepsetDiffCmd) diffTables() (DiffSummary, error) {
 	var skippedTables []string
 	var summary DiffSummary
-
-	defer func() {
-		finishedAt := time.Now()
-		task.Task.FinishedAt = finishedAt
-		task.Task.TimeTaken = finishedAt.Sub(startTime).Seconds()
-
-		status := taskstore.StatusFailed
-		if err == nil {
-			status = taskstore.StatusCompleted
-		}
-		task.Task.TaskStatus = status
-
-		if recorder != nil && recorder.Created() {
-			ctx := map[string]any{
-				"tables_total":   len(task.tableList),
-				"tables_diffed":  tablesProcessed,
-				"tables_failed":  tablesFailed,
-				"tables_skipped": len(skippedTables) + len(summary.UnreadableTables),
-			}
-			if len(failedTables) > 0 {
-				names := make([]string, len(failedTables))
-				for i, ft := range failedTables {
-					names[i] = ft.Table
-				}
-				ctx["failed_tables"] = names
-			}
-			if err != nil {
-				ctx["error"] = err.Error()
-			}
-
-			updateErr := recorder.Update(taskstore.Record{
-				TaskID:      task.TaskID,
-				Status:      status,
-				FinishedAt:  finishedAt,
-				TimeTaken:   task.Task.TimeTaken,
-				TaskContext: ctx,
-			})
-			if updateErr != nil {
-				logger.Warn("repset-diff: unable to update task status (%v)", updateErr)
-			}
-		}
-
-		if recorder != nil && recorder.OwnsStore() {
-			storePtr := recorder.Store()
-			if closeErr := recorder.Close(); closeErr != nil {
-				logger.Warn("repset-diff: failed to close task store (%v)", closeErr)
-			}
-			if storePtr != nil && task.TaskStore == storePtr {
-				task.TaskStore = nil
-			}
-		}
-	}()
 
 	for _, tableName := range task.tableList {
 		// When the context of the command is done, for example after a
@@ -534,14 +451,11 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 		tdTask.Slicer = task.Slicer
 		tdTask.QuietMode = task.Quiet
 		tdTask.Ctx = task.Ctx
-		tdTask.SkipDBUpdate = task.SkipDBUpdate
-		tdTask.TaskStore = task.TaskStore
-		tdTask.TaskStorePath = task.TaskStorePath
+		tdTask.StoreOptions = task.StoreOptions
 
 		if err := tdTask.Validate(); err != nil {
 			logger.Warn("validation for table %s failed: %v", tableName, err)
-			tablesFailed++
-			failedTables = append(failedTables, FailedTableInfo{Table: tableName, Err: err})
+			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
 			continue
 		}
 
@@ -550,22 +464,18 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 				continue
 			}
 			logger.Warn("checks for table %s failed: %v", tableName, err)
-			tablesFailed++
-			failedTables = append(failedTables, FailedTableInfo{Table: tableName, Err: err})
+			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
 			continue
 		}
 		if err := tdTask.ExecuteTask(); err != nil {
 			logger.Warn("error during comparison for table %s: %v", tableName, err)
-			tablesFailed++
-			failedTables = append(failedTables, FailedTableInfo{Table: tableName, Err: err})
+			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
 			continue
 		}
 
 		summary.AddCompared(tableName, tdTask)
-		tablesProcessed++
 	}
 
-	summary.FailedTables = failedTables
 	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)
 	summary.MissingTables = task.missingTables
 	if task.RunSummary != nil {
@@ -573,9 +483,9 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 	}
 	summaryErr := summary.PrintAndFinalize("Repset diff", "repset "+task.RepsetName)
 	if cause := stopCause(task.Ctx); cause != nil {
-		return fmt.Errorf("repset diff stopped before all tables were compared: %w", cause)
+		return summary, fmt.Errorf("repset diff stopped before all tables were compared: %w", cause)
 	}
-	return summaryErr
+	return summary, summaryErr
 }
 
 func (task *RepsetDiffCmd) CloneForSchedule(ctx context.Context) *RepsetDiffCmd {
@@ -597,9 +507,7 @@ func (task *RepsetDiffCmd) CloneForSchedule(ctx context.Context) *RepsetDiffCmd 
 	clone.TableFilter = task.TableFilter
 	clone.OverrideBlockSize = task.OverrideBlockSize
 	clone.Slicer = task.Slicer
-	clone.SkipDBUpdate = task.SkipDBUpdate
-	clone.TaskStore = task.TaskStore
-	clone.TaskStorePath = task.TaskStorePath
+	clone.StoreOptions = task.StoreOptions
 	clone.Ctx = ctx
 	return clone
 }

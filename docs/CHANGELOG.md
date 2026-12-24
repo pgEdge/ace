@@ -824,6 +824,10 @@ All notable changes to ACE will be captured in this document. This project follo
   (`ACE_TASKS_DB` or `./ace_tasks.db`), also when the server or the job had
   another `taskstore_path`, and also with `skip_db_update`. Now it uses the
   settings of the `schema-diff`, as `repset-diff` does.
+- **A task that stopped with a panic had the status `COMPLETED`.** Now the
+  task record of `table-diff`, `table-rerun`, `table-repair`,
+  `schema-diff`, `repset-diff` and `spock-diff` has the status `FAILED`
+  then.
 
 ## [v3.0.0]
 
