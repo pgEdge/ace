@@ -79,10 +79,7 @@ type TableRepairTask struct {
 	InvokeMethod string // TBD
 	ClientRole   string // TBD
 
-	SkipDBUpdate bool
-
-	TaskStore     *taskstore.Store
-	TaskStorePath string
+	taskstore.StoreOptions
 
 	Pools map[string]*pgxpool.Pool
 
@@ -814,7 +811,7 @@ func writeReportToFile(report *RepairReport) error {
 // Run runs the repair and records the task. It returns an error if the repair
 // could not run or if any row operation failed; the task status is FAILED
 // then. Unless skipValidation is set, it validates the task first.
-func (t *TableRepairTask) Run(skipValidation bool) (err error) {
+func (t *TableRepairTask) Run(skipValidation bool) error {
 	if !skipValidation {
 		if err := t.ValidateAndPrepare(); err != nil {
 			return fmt.Errorf("task validation and preparation failed: %w", err)
@@ -824,113 +821,44 @@ func (t *TableRepairTask) Run(skipValidation bool) (err error) {
 	defer t.closePools()
 	defer t.closeStaleSkipLog()
 
-	startTime := time.Now()
-
-	if strings.TrimSpace(t.TaskID) == "" {
-		t.TaskID = uuid.NewString()
+	start := taskstore.Record{
+		SchemaName:   t.Schema,
+		TableName:    t.Table,
+		DiffFilePath: t.DiffFilePath,
+		TaskContext: map[string]any{
+			"qualified_table":  t.QualifiedTableName,
+			"diff_file":        t.DiffFilePath,
+			"repair_plan_path": t.RepairPlanPath,
+			"source_of_truth":  t.SourceOfTruth,
+			"dry_run":          t.DryRun,
+			"insert_only":      t.InsertOnly,
+			"upsert_only":      t.UpsertOnly,
+			"fire_triggers":    t.FireTriggers,
+			"bidirectional":    t.Bidirectional,
+			"generate_report":  t.GenerateReport,
+		},
 	}
-	if t.Task.TaskType == "" {
-		t.Task.TaskType = taskstore.TaskTypeTableRepair
-	}
-	t.Task.StartedAt = startTime
-	t.Task.TaskStatus = taskstore.StatusRunning
-	t.Task.ClusterName = t.ClusterName
+	return taskstore.RunTask("table-repair", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
+		err := t.repair()
 
-	var recorder *taskstore.Recorder
-	if !t.SkipDBUpdate {
-		rec, recErr := taskstore.NewRecorder(t.TaskStore, t.TaskStorePath)
-		if recErr != nil {
-			logger.Warn("table-repair: unable to initialise task store (%v)", recErr)
-		} else {
-			recorder = rec
-			if t.TaskStore == nil && rec.Store() != nil {
-				t.TaskStore = rec.Store()
-			}
-
-			ctx := map[string]any{
-				"qualified_table":  t.QualifiedTableName,
-				"diff_file":        t.DiffFilePath,
-				"repair_plan_path": t.RepairPlanPath,
-				"source_of_truth":  t.SourceOfTruth,
-				"dry_run":          t.DryRun,
-				"insert_only":      t.InsertOnly,
-				"upsert_only":      t.UpsertOnly,
-				"fire_triggers":    t.FireTriggers,
-				"bidirectional":    t.Bidirectional,
-				"generate_report":  t.GenerateReport,
-			}
-
-			record := taskstore.Record{
-				TaskID:       t.TaskID,
-				TaskType:     taskstore.TaskTypeTableRepair,
-				Status:       taskstore.StatusRunning,
-				ClusterName:  t.ClusterName,
-				SchemaName:   t.Schema,
-				TableName:    t.Table,
-				DiffFilePath: t.DiffFilePath,
-				StartedAt:    startTime,
-				TaskContext:  ctx,
-			}
-
-			if err := recorder.Create(record); err != nil {
-				logger.Warn("table-repair: unable to write initial task status (%v)", err)
-			}
+		result := map[string]any{"dry_run": t.DryRun}
+		if t.report != nil {
+			result["repair_report"] = t.report
 		}
-	}
+		return taskstore.Record{DiffFilePath: t.DiffFilePath, TaskContext: result}, err
+	})
+}
 
-	defer func() {
-		finishedAt := time.Now()
-		t.Task.FinishedAt = finishedAt
-		t.Task.TimeTaken = finishedAt.Sub(startTime).Seconds()
-
-		status := taskstore.StatusFailed
-		if err == nil {
-			status = taskstore.StatusCompleted
-		}
-		t.Task.TaskStatus = status
-
-		if recorder != nil && recorder.Created() {
-			ctx := map[string]any{
-				"dry_run": t.DryRun,
-			}
-			if t.report != nil {
-				ctx["repair_report"] = t.report
-			}
-			if err != nil {
-				ctx["error"] = err.Error()
-			}
-
-			updateErr := recorder.Update(taskstore.Record{
-				TaskID:       t.TaskID,
-				Status:       status,
-				DiffFilePath: t.DiffFilePath,
-				FinishedAt:   finishedAt,
-				TimeTaken:    t.Task.TimeTaken,
-				TaskContext:  ctx,
-			})
-			if updateErr != nil {
-				logger.Warn("table-repair: unable to update task status (%v)", updateErr)
-			}
-		}
-
-		if recorder != nil && recorder.OwnsStore() {
-			storePtr := recorder.Store()
-			if closeErr := recorder.Close(); closeErr != nil {
-				logger.Warn("table-repair: failed to close task store (%v)", closeErr)
-			}
-			if storePtr != nil && t.TaskStore == storePtr {
-				t.TaskStore = nil
-			}
-		}
-	}()
-
+// repair runs the repair in the mode that the options of the task select,
+// and writes the report if the task has one.
+func (t *TableRepairTask) repair() error {
 	if t.GenerateReport {
 		t.report = t.initialiseReport()
 	}
 
 	defer func() {
 		if t.GenerateReport && t.report != nil {
-			t.report.RunTimeSeconds = time.Since(startTime).Seconds()
+			t.report.RunTimeSeconds = time.Since(t.StartedAt).Seconds()
 			if err := writeReportToFile(t.report); err != nil {
 				logger.Warn("Warning: failed to write repair report: %v", err)
 			}
@@ -938,7 +866,7 @@ func (t *TableRepairTask) Run(skipValidation bool) (err error) {
 	}()
 
 	if t.FixNulls {
-		return t.runFixNulls(startTime)
+		return t.runFixNulls(t.StartedAt)
 	}
 
 	if t.DryRun {
@@ -954,7 +882,7 @@ func (t *TableRepairTask) Run(skipValidation bool) (err error) {
 		return t.runBidirectionalRepair()
 	}
 
-	return t.runUnidirectionalRepair(startTime)
+	return t.runUnidirectionalRepair(t.StartedAt)
 }
 
 type rowData struct {

@@ -18,7 +18,6 @@ import (
 	"maps"
 	"reflect"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,10 +52,8 @@ type SpockDiffTask struct {
 
 	DiffResult   *types.SpockDiffOutput
 	DiffFilePath string
-	SkipDBUpdate bool
 
-	TaskStore     *taskstore.Store
-	TaskStorePath string
+	taskstore.StoreOptions
 	// RunSummary, when it is set, gets the outcome of each node pair of the
 	// run.
 	RunSummary *utils.RunSummary
@@ -184,101 +181,30 @@ func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 	return nil
 }
 
-func (t *SpockDiffTask) ExecuteTask() (err error) {
-	startTime := time.Now()
+// ExecuteTask compares the Spock metadata of the nodes and records the task
+// in the task store.
+func (t *SpockDiffTask) ExecuteTask() error {
+	start := taskstore.Record{TaskContext: map[string]any{
+		"nodes":  t.NodeList,
+		"output": t.Output,
+	}}
+	return taskstore.RunTask("spock-diff", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
+		err := t.compareNodes()
 
-	if strings.TrimSpace(t.TaskID) == "" {
-		t.TaskID = uuid.NewString()
-	}
-	if t.Task.TaskType == "" {
-		t.Task.TaskType = taskstore.TaskTypeSpockDiff
-	}
-	t.Task.StartedAt = startTime
-	t.Task.TaskStatus = taskstore.StatusRunning
-	t.Task.ClusterName = t.ClusterName
-
-	var recorder *taskstore.Recorder
-	if !t.SkipDBUpdate {
-		rec, recErr := taskstore.NewRecorder(t.TaskStore, t.TaskStorePath)
-		if recErr != nil {
-			logger.Warn("spock-diff: unable to initialise task store (%v)", recErr)
-		} else {
-			recorder = rec
-			if t.TaskStore == nil && rec.Store() != nil {
-				t.TaskStore = rec.Store()
-			}
-
-			ctx := map[string]any{
-				"nodes":  t.NodeList,
-				"output": t.Output,
-			}
-
-			record := taskstore.Record{
-				TaskID:      t.TaskID,
-				TaskType:    taskstore.TaskTypeSpockDiff,
-				Status:      taskstore.StatusRunning,
-				ClusterName: t.ClusterName,
-				StartedAt:   startTime,
-				TaskContext: ctx,
-			}
-
-			if err := recorder.Create(record); err != nil {
-				logger.Warn("spock-diff: unable to write initial task status (%v)", err)
-			}
+		result := map[string]any{"nodes": t.NodeList, "diff_pairs": 0}
+		if t.DiffResult != nil {
+			result["diff_pairs"] = len(t.DiffResult.Diffs)
 		}
-	}
-
-	defer func() {
-		finishedAt := time.Now()
-		t.Task.FinishedAt = finishedAt
-		t.Task.TimeTaken = finishedAt.Sub(startTime).Seconds()
-
-		status := taskstore.StatusFailed
-		if err == nil {
-			status = taskstore.StatusCompleted
+		if t.DiffFilePath != "" {
+			result["diff_file"] = t.DiffFilePath
 		}
-		t.Task.TaskStatus = status
+		return taskstore.Record{DiffFilePath: t.DiffFilePath, TaskContext: result}, err
+	})
+}
 
-		if recorder != nil && recorder.Created() {
-			diffPairs := 0
-			if t.DiffResult != nil {
-				diffPairs = len(t.DiffResult.Diffs)
-			}
-			ctx := map[string]any{
-				"nodes":      t.NodeList,
-				"diff_pairs": diffPairs,
-			}
-			if t.DiffFilePath != "" {
-				ctx["diff_file"] = t.DiffFilePath
-			}
-			if err != nil {
-				ctx["error"] = err.Error()
-			}
-
-			updateErr := recorder.Update(taskstore.Record{
-				TaskID:       t.TaskID,
-				Status:       status,
-				DiffFilePath: t.DiffFilePath,
-				FinishedAt:   finishedAt,
-				TimeTaken:    t.Task.TimeTaken,
-				TaskContext:  ctx,
-			})
-			if updateErr != nil {
-				logger.Warn("spock-diff: unable to update task status (%v)", updateErr)
-			}
-		}
-
-		if recorder != nil && recorder.OwnsStore() {
-			storePtr := recorder.Store()
-			if closeErr := recorder.Close(); closeErr != nil {
-				logger.Warn("spock-diff: failed to close task store (%v)", closeErr)
-			}
-			if storePtr != nil && t.TaskStore == storePtr {
-				t.TaskStore = nil
-			}
-		}
-	}()
-
+// compareNodes reads the Spock metadata of every node, compares it for each
+// pair of nodes and writes the differences to a file.
+func (t *SpockDiffTask) compareNodes() error {
 	t.DiffFilePath = ""
 
 	pools := make(map[string]*pgxpool.Pool)
@@ -432,7 +358,7 @@ func (t *SpockDiffTask) ExecuteTask() (err error) {
 		t.DiffFilePath = ""
 	}
 
-	logger.Info("Spock diff completed in %.3f seconds", endTime.Sub(startTime).Seconds())
+	logger.Info("Spock diff completed in %.3f seconds", endTime.Sub(t.StartedAt).Seconds())
 
 	return nil
 }

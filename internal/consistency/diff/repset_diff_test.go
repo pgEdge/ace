@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -251,8 +252,7 @@ func TestRepsetDiffCmd_CloneForSchedule(t *testing.T) {
 		TableFilter:       "id > 10",
 		OverrideBlockSize: true,
 		Slicer:            "sample",
-		SkipDBUpdate:      true,
-		TaskStorePath:     "/tmp/store.db",
+		StoreOptions:      taskstore.StoreOptions{SkipDBUpdate: true, TaskStorePath: "/tmp/store.db"},
 	}
 
 	clone := original.CloneForSchedule(original.Ctx)
