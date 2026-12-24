@@ -815,6 +815,10 @@ All notable changes to ACE will be captured in this document. This project follo
   connections from the same pool as the hash workers. On the anchor node,
   a cutting worker that has finished now becomes one more hash worker on
   its connection.
+- **The task record of `table-rerun` had the type `TABLE_DIFF`, and the
+  record of `repset-diff` had no replication set.** Now the task store and
+  `GET /api/v1/tasks/{id}` show `TABLE_RERUN`, as the API reference says,
+  and the name of the set in `repset`.
 
 ## [v3.0.0]
 

@@ -430,6 +430,7 @@ func RepsetDiff(task *RepsetDiffCmd) (err error) {
 				TaskType:    taskstore.TaskTypeRepsetDiff,
 				Status:      taskstore.StatusRunning,
 				ClusterName: task.ClusterName,
+				RepsetName:  task.RepsetName,
 				StartedAt:   startTime,
 				TaskContext: ctx,
 			}
