@@ -23,7 +23,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -100,9 +99,7 @@ type SchemaDiffCmd struct {
 	Slicer string
 	Ctx    context.Context
 
-	SkipDBUpdate  bool
-	TaskStore     *taskstore.Store
-	TaskStorePath string
+	taskstore.StoreOptions
 }
 
 type SchemaObjects struct {
@@ -826,7 +823,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 // SchemaTableDiff runs a table-diff for each table of the schema and prints
 // a summary. It does not start the next table after the context of the task
 // is done, and then returns the cause of the stop.
-func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
+func (task *SchemaDiffCmd) SchemaTableDiff() error {
 	// The caller may already have run the checks - internal/cli does, to
 	// validate before committing to a run - so they are not repeated here.
 	// Whoever ran them, the resolved scope belongs to this run only, and is
@@ -838,132 +835,60 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 	}
 	defer func() { task.checksRun = false }()
 
-	startTime := time.Now()
-
-	if strings.TrimSpace(task.TaskID) == "" {
-		task.TaskID = uuid.NewString()
-	}
-	if task.Task.TaskType == "" {
-		task.Task.TaskType = taskstore.TaskTypeSchemaDiff
-	}
-	task.Task.StartedAt = startTime
-	task.Task.TaskStatus = taskstore.StatusRunning
+	// The command has its own field with the name of the cluster.
 	task.Task.ClusterName = task.ClusterName
-
-	var recorder *taskstore.Recorder
-	if !task.SkipDBUpdate {
-		rec, recErr := taskstore.NewRecorder(task.TaskStore, task.TaskStorePath)
-		if recErr != nil {
-			logger.Warn("schema-diff: unable to initialise task store (%v)", recErr)
-		} else {
-			recorder = rec
-			if task.TaskStore == nil && rec.Store() != nil {
-				task.TaskStore = rec.Store()
-			}
-
-			ctx := map[string]any{
-				"schema":       task.SchemaName,
-				"compare":      task.Compare,
-				"ddl_only":     task.DDLOnly,
-				"table_filter": task.TableFilter,
-				"tables_total": len(task.tableList),
-				"skip_tables":  task.SkipTables,
-				"skip_file":    task.SkipFile,
-			}
-
-			record := taskstore.Record{
-				TaskID:      task.TaskID,
-				TaskType:    taskstore.TaskTypeSchemaDiff,
-				Status:      taskstore.StatusRunning,
-				ClusterName: task.ClusterName,
-				SchemaName:  task.SchemaName,
-				StartedAt:   startTime,
-				TaskContext: ctx,
-			}
-
-			if err := recorder.Create(record); err != nil {
-				logger.Warn("schema-diff: unable to write initial task status (%v)", err)
-			}
-		}
+	start := taskstore.Record{
+		SchemaName: task.SchemaName,
+		TaskContext: map[string]any{
+			"schema":       task.SchemaName,
+			"compare":      task.Compare,
+			"ddl_only":     task.DDLOnly,
+			"table_filter": task.TableFilter,
+			"tables_total": len(task.tableList),
+			"skip_tables":  task.SkipTables,
+			"skip_file":    task.SkipFile,
+		},
 	}
+	return taskstore.RunTask("schema-diff", &task.Task, &task.StoreOptions, start, func() (taskstore.Record, error) {
+		summary, err := task.compareSchema()
 
-	var tablesProcessed, tablesFailed int
-	var failedTables []FailedTableInfo
+		result := summary.taskContext(len(task.tableList))
+		result["compare"] = task.Compare
+		result["ddl_only"] = task.DDLOnly
+		end := taskstore.Record{TaskContext: result}
+
+		// A found difference is a result, not a failure:
+		// --compare=structure reports it as an ExitCodeError. Its text has
+		// its own key, so that a reader can tell "the schemas differ" from
+		// "the run broke".
+		var divergence *utils.ExitCodeError
+		if errors.As(err, &divergence) {
+			end.Status = taskstore.StatusCompleted
+			result["divergence"] = divergence.Error()
+			result["exit_code"] = divergence.Code
+		}
+		return end, err
+	})
+}
+
+// compareSchema runs the comparison that the options of the task select. The
+// summary has the outcome of the tables when it compares their rows.
+func (task *SchemaDiffCmd) compareSchema() (DiffSummary, error) {
+	switch {
+	case task.Compare == CompareStructure:
+		return DiffSummary{}, task.schemaStructureDiff()
+	case task.DDLOnly:
+		return DiffSummary{}, task.schemaObjectDiff()
+	default:
+		return task.diffTables()
+	}
+}
+
+// diffTables runs a table-diff for each table of the schema and returns the
+// outcome of the tables.
+func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
 	var skippedTables []string
 	var summary DiffSummary
-
-	defer func() {
-		finishedAt := time.Now()
-		task.Task.FinishedAt = finishedAt
-		task.Task.TimeTaken = finishedAt.Sub(startTime).Seconds()
-
-		// A found difference is a result, not a failure: --compare=structure
-		// reports it via ExitCodeError so the task store can distinguish
-		// "the schemas differ" from "the run broke".
-		var divergence *utils.ExitCodeError
-		status := taskstore.StatusFailed
-		switch {
-		case err == nil, errors.As(err, &divergence):
-			status = taskstore.StatusCompleted
-		}
-		task.Task.TaskStatus = status
-
-		if recorder != nil && recorder.Created() {
-			ctx := map[string]any{
-				"tables_total":   len(task.tableList),
-				"tables_diffed":  tablesProcessed,
-				"tables_failed":  tablesFailed,
-				"tables_skipped": len(skippedTables) + len(summary.UnreadableTables),
-				"compare":        task.Compare,
-				"ddl_only":       task.DDLOnly,
-			}
-			if len(failedTables) > 0 {
-				names := make([]string, len(failedTables))
-				for i, ft := range failedTables {
-					names[i] = ft.Table
-				}
-				ctx["failed_tables"] = names
-			}
-			switch {
-			case divergence != nil:
-				// Keyed apart from "error" so a reader can tell "the
-				// schemas differ" from "the run broke".
-				ctx["divergence"] = divergence.Error()
-				ctx["exit_code"] = divergence.Code
-			case err != nil:
-				ctx["error"] = err.Error()
-			}
-
-			updateErr := recorder.Update(taskstore.Record{
-				TaskID:      task.TaskID,
-				Status:      status,
-				FinishedAt:  finishedAt,
-				TimeTaken:   task.Task.TimeTaken,
-				TaskContext: ctx,
-			})
-			if updateErr != nil {
-				logger.Warn("schema-diff: unable to update task status (%v)", updateErr)
-			}
-		}
-
-		if recorder != nil && recorder.OwnsStore() {
-			storePtr := recorder.Store()
-			if closeErr := recorder.Close(); closeErr != nil {
-				logger.Warn("schema-diff: failed to close task store (%v)", closeErr)
-			}
-			if storePtr != nil && task.TaskStore == storePtr {
-				task.TaskStore = nil
-			}
-		}
-	}()
-
-	if task.Compare == CompareStructure {
-		return task.schemaStructureDiff()
-	}
-
-	if task.DDLOnly {
-		return task.schemaObjectDiff()
-	}
 
 	for _, tableName := range task.tableList {
 		// When the context of the command is done, for example after a
@@ -1002,11 +927,11 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 		tdTask.Slicer = task.Slicer
 		tdTask.QuietMode = task.Quiet
 		tdTask.Ctx = task.Ctx
+		tdTask.StoreOptions = task.StoreOptions
 
 		if err := tdTask.Validate(); err != nil {
 			logger.Warn("validation for table %s failed: %v", qualifiedTableName, err)
-			tablesFailed++
-			failedTables = append(failedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
+			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
 			continue
 		}
 
@@ -1015,22 +940,18 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 				continue
 			}
 			logger.Warn("checks for table %s failed: %v", qualifiedTableName, err)
-			tablesFailed++
-			failedTables = append(failedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
+			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
 			continue
 		}
 		if err := tdTask.ExecuteTask(); err != nil {
 			logger.Warn("error during comparison for table %s: %v", qualifiedTableName, err)
-			tablesFailed++
-			failedTables = append(failedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
+			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
 			continue
 		}
 
 		summary.AddCompared(qualifiedTableName, tdTask)
-		tablesProcessed++
 	}
 
-	summary.FailedTables = failedTables
 	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)
 	summary.MissingTables = task.missingTables
 	if task.RunSummary != nil {
@@ -1038,9 +959,9 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 	}
 	summaryErr := summary.PrintAndFinalize("Schema diff", "schema "+task.SchemaName)
 	if cause := stopCause(task.Ctx); cause != nil {
-		return fmt.Errorf("schema diff stopped before all tables were compared: %w", cause)
+		return summary, fmt.Errorf("schema diff stopped before all tables were compared: %w", cause)
 	}
-	return summaryErr
+	return summary, summaryErr
 }
 
 func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd {
@@ -1064,9 +985,7 @@ func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd 
 	clone.TableFilter = task.TableFilter
 	clone.OverrideBlockSize = task.OverrideBlockSize
 	clone.Slicer = task.Slicer
-	clone.SkipDBUpdate = task.SkipDBUpdate
-	clone.TaskStore = task.TaskStore
-	clone.TaskStorePath = task.TaskStorePath
+	clone.StoreOptions = task.StoreOptions
 	clone.Ctx = ctx
 	return clone
 }

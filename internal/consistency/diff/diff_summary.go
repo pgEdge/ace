@@ -100,6 +100,25 @@ func (s *DiffSummary) FillRunSummary(r *utils.RunSummary) {
 	r.AddRows(s.RowsDifferent)
 }
 
+// taskContext returns the outcome of the tables for the record of the task.
+// total is the number of tables that the run had to compare.
+func (s *DiffSummary) taskContext(total int) map[string]any {
+	ctx := map[string]any{
+		"tables_total":   total,
+		"tables_diffed":  len(s.MatchedTables) + len(s.DifferedTables),
+		"tables_failed":  len(s.FailedTables),
+		"tables_skipped": len(s.SkippedTables),
+	}
+	if len(s.FailedTables) > 0 {
+		names := make([]string, len(s.FailedTables))
+		for i, ft := range s.FailedTables {
+			names[i] = ft.Table
+		}
+		ctx["failed_tables"] = names
+	}
+	return ctx
+}
+
 // PrintAndFinalize logs the summary. It returns a utils.IncompleteError if
 // some tables failed, or if it compared no table and skipped some tables
 // that the user cannot read. The error reports the result to the task

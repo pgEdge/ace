@@ -101,10 +101,7 @@ type TableDiffTask struct {
 
 	ClientRole string
 
-	SkipDBUpdate bool
-
-	TaskStore     *taskstore.Store
-	TaskStorePath string
+	taskstore.StoreOptions
 
 	Pools map[string]*pgxpool.Pool
 
@@ -974,9 +971,7 @@ func (t *TableDiffTask) CloneForSchedule(ctx context.Context) *TableDiffTask {
 	cloned.QuietMode = t.QuietMode
 	cloned.Mode = t.Mode
 	cloned.OverrideBlockSize = t.OverrideBlockSize
-	cloned.TaskStore = t.TaskStore
-	cloned.TaskStorePath = t.TaskStorePath
-	cloned.SkipDBUpdate = t.SkipDBUpdate
+	cloned.StoreOptions = t.StoreOptions
 	cloned.ClientRole = t.ClientRole
 	cloned.CompareUnitSize = t.CompareUnitSize
 	cloned.MaxDiffRows = t.MaxDiffRows
@@ -1115,14 +1110,53 @@ func (t *TableDiffTask) compareTasks(limits map[string]*nodeLimit) int {
 // own context: the first error, the run timeout or the end of t.Ctx stops
 // all its workers, and the error then names the cause of the stop. The task
 // status is recorded in the task store.
-func (t *TableDiffTask) ExecuteTask() (err error) {
-	startTime := time.Now()
+func (t *TableDiffTask) ExecuteTask() error {
+	if t.Mode == "rerun" {
+		t.TaskType = taskstore.TaskTypeTableRerun
+	}
 
-	// A wrong limit fails the run below, after the task status is
-	// recorded.
-	blockTimeout, runTimeout, limitsErr := t.timeLimits()
-	t.blockTimeout = blockTimeout
+	start := taskstore.Record{
+		SchemaName: t.Schema,
+		TableName:  t.Table,
+		TaskContext: map[string]any{
+			"qualified_table": t.QualifiedTableName,
+			"mode":            t.Mode,
+			"nodes":           t.Nodes,
+		},
+	}
+	if t.TableFilter != "" {
+		start.TaskContext["table_filter"] = t.TableFilter
+	}
+	return taskstore.RunTask("table-diff", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
+		err := t.runWithLimits()
+
+		result := map[string]any{"diff_summary": t.DiffResult.Summary}
+		if n := t.DiffResult.Summary.DiffPairs(); n > 0 {
+			result["diff_pairs"] = n
+		}
+		if t.DiffResultDir != "" {
+			result["diff_result_dir"] = t.DiffResultDir
+		}
+		return taskstore.Record{DiffFilePath: t.DiffFilePath, TaskContext: result}, err
+	})
+}
+
+// runWithLimits runs the diff or the rerun within its time limits.
+func (t *TableDiffTask) runWithLimits() (err error) {
+	t.diffRows.Store(0)
+	t.diffLimitHit.Store(false)
+	t.DiffResultDir = ""
 	t.slicerChoice = nil
+	t.errorRecorded.Store(false)
+	t.firstErrorMu.Lock()
+	t.firstError = nil
+	t.firstErrorMu.Unlock()
+
+	blockTimeout, runTimeout, err := t.timeLimits()
+	if err != nil {
+		return err
+	}
+	t.blockTimeout = blockTimeout
 
 	parentCtx := t.Ctx
 	runCtx, stopRun := newRunContext(parentCtx, runTimeout)
@@ -1132,114 +1166,6 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 		stopRun(nil)
 		t.stopRun = nil
 		t.Ctx = parentCtx
-	}()
-
-	if t.Mode == "rerun" {
-		t.Task.TaskType = taskstore.TaskTypeTableRerun
-	} else if t.Task.TaskType == "" {
-		t.Task.TaskType = taskstore.TaskTypeTableDiff
-	}
-
-	if strings.TrimSpace(t.TaskID) == "" {
-		t.TaskID = uuid.NewString()
-	}
-	t.Task.StartedAt = startTime
-	t.Task.TaskStatus = taskstore.StatusRunning
-	t.Task.ClusterName = t.ClusterName
-
-	t.diffRows.Store(0)
-	t.diffLimitHit.Store(false)
-	t.DiffResultDir = ""
-	t.errorRecorded.Store(false)
-	t.firstErrorMu.Lock()
-	t.firstError = nil
-	t.firstErrorMu.Unlock()
-
-	var recorder *taskstore.Recorder
-
-	if !t.SkipDBUpdate {
-		rec, recErr := taskstore.NewRecorder(t.TaskStore, t.TaskStorePath)
-		if recErr != nil {
-			logger.Warn("table-diff: unable to initialise task store (%v)", recErr)
-		} else {
-			recorder = rec
-			if t.TaskStore == nil && rec.Store() != nil {
-				t.TaskStore = rec.Store()
-			}
-
-			ctx := map[string]any{
-				"qualified_table": t.QualifiedTableName,
-				"mode":            t.Mode,
-				"nodes":           t.Nodes,
-			}
-			if t.TableFilter != "" {
-				ctx["table_filter"] = t.TableFilter
-			}
-
-			record := taskstore.Record{
-				TaskID:      t.TaskID,
-				TaskType:    taskstore.TaskTypeTableDiff,
-				Status:      taskstore.StatusRunning,
-				ClusterName: t.ClusterName,
-				SchemaName:  t.Schema,
-				TableName:   t.Table,
-				StartedAt:   startTime,
-				TaskContext: ctx,
-			}
-
-			if err := recorder.Create(record); err != nil {
-				logger.Warn("table-diff: unable to write initial task status (%v)", err)
-			}
-		}
-	}
-
-	defer func() {
-		finishedAt := time.Now()
-		t.Task.FinishedAt = finishedAt
-		t.Task.TimeTaken = finishedAt.Sub(startTime).Seconds()
-
-		status := taskstore.StatusFailed
-		if err == nil {
-			status = taskstore.StatusCompleted
-		}
-		t.Task.TaskStatus = status
-
-		if recorder != nil && recorder.Created() {
-			ctx := map[string]any{
-				"diff_summary": t.DiffResult.Summary,
-			}
-			if n := t.DiffResult.Summary.DiffPairs(); n > 0 {
-				ctx["diff_pairs"] = n
-			}
-			if t.DiffResultDir != "" {
-				ctx["diff_result_dir"] = t.DiffResultDir
-			}
-			if err != nil {
-				ctx["error"] = err.Error()
-			}
-
-			updateErr := recorder.Update(taskstore.Record{
-				TaskID:       t.TaskID,
-				Status:       status,
-				DiffFilePath: t.DiffFilePath,
-				FinishedAt:   finishedAt,
-				TimeTaken:    t.Task.TimeTaken,
-				TaskContext:  ctx,
-			})
-			if updateErr != nil {
-				logger.Warn("table-diff: unable to update task status (%v)", updateErr)
-			}
-		}
-
-		if recorder != nil && recorder.OwnsStore() {
-			storePtr := recorder.Store()
-			if closeErr := recorder.Close(); closeErr != nil {
-				logger.Warn("table-diff: failed to close task store (%v)", closeErr)
-			}
-			if storePtr != nil && t.TaskStore == storePtr {
-				t.TaskStore = nil
-			}
-		}
 	}()
 
 	// When the run stops early, the errors of the workers only say that a
@@ -1256,9 +1182,6 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 		err = t.withSlicerAdvice(err)
 	}()
 
-	if limitsErr != nil {
-		return limitsErr
-	}
 	logger.Debug("table-diff: block timeout %s, run timeout %s (0s means no limit)", blockTimeout, runTimeout)
 
 	if t.Mode == "rerun" {
@@ -1359,7 +1282,7 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 			CompareUnitSize:   t.CompareUnitSize,
 			ConcurrencyFactor: t.ConcurrencyFactor,
 			MaxDiffRows:       t.MaxDiffRows,
-			StartTime:         startTime.Format(time.RFC3339),
+			StartTime:         t.StartedAt.Format(time.RFC3339),
 			DiffRowsCount:     make(map[string]int),
 			AgainstOrigin:     t.AgainstOrigin,
 			AgainstOriginResolved: func() string {
@@ -1680,7 +1603,7 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 
 	endTime := time.Now()
 	t.DiffResult.Summary.EndTime = endTime.Format(time.RFC3339)
-	t.DiffResult.Summary.TimeTaken = endTime.Sub(startTime).String()
+	t.DiffResult.Summary.TimeTaken = endTime.Sub(t.StartedAt).String()
 
 	t.AddPrimaryKeyToDiffSummary()
 
