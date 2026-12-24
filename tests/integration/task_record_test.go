@@ -12,10 +12,13 @@
 package integration
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/stretchr/testify/require"
@@ -46,6 +49,46 @@ func readTaskRecords(t *testing.T, path string) []taskRecord {
 	}
 	require.NoError(t, rows.Err())
 	return records
+}
+
+// TestSchemaDiff_TaskRecordsOfTables checks that the table-diff of each table
+// uses the task store settings of the schema-diff: the same database, or no
+// record at all.
+func TestSchemaDiff_TaskRecordsOfTables(t *testing.T) {
+	ctx := context.Background()
+	const schemaName, tableName = "task_record_schema", "t"
+	for _, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		t.Cleanup(func() {
+			execOK(t, ctx, pool, fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schemaName))
+		})
+		_, err := pool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName))
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s.%s (id int PRIMARY KEY)`, schemaName, tableName))
+		require.NoError(t, err)
+	}
+
+	for _, skip := range []bool{false, true} {
+		t.Run(fmt.Sprintf("skip_db_update=%v", skip), func(t *testing.T) {
+			dir := t.TempDir()
+			defaultPath := filepath.Join(dir, "default.db")
+			t.Setenv("ACE_TASKS_DB", defaultPath)
+
+			task := newTestSchemaDiffTask(schemaName, fmt.Sprintf("%s,%s", serviceN1, serviceN2))
+			task.SkipDBUpdate = skip
+			task.TaskStorePath = filepath.Join(dir, "tasks.db")
+			require.NoError(t, task.SchemaTableDiff())
+
+			require.NoFileExists(t, defaultPath, "a table was recorded in the default task store")
+			if skip {
+				require.NoFileExists(t, task.TaskStorePath)
+				return
+			}
+			require.ElementsMatch(t, []taskRecord{
+				{Type: taskstore.TaskTypeSchemaDiff, Status: taskstore.StatusCompleted, Schema: schemaName},
+				{Type: taskstore.TaskTypeTableDiff, Status: taskstore.StatusCompleted, Schema: schemaName, Table: tableName},
+			}, readTaskRecords(t, task.TaskStorePath))
+		})
+	}
 }
 
 // TestRepsetDiff_TaskRecord checks that the record of a repset-diff names the

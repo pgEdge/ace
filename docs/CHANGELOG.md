@@ -819,6 +819,11 @@ All notable changes to ACE will be captured in this document. This project follo
   record of `repset-diff` had no replication set.** Now the task store and
   `GET /api/v1/tasks/{id}` show `TABLE_RERUN`, as the API reference says,
   and the name of the set in `repset`.
+- **`schema-diff` recorded its tables in the wrong task store.** The
+  `table-diff` of each table wrote its record to the default database
+  (`ACE_TASKS_DB` or `./ace_tasks.db`), also when the server or the job had
+  another `taskstore_path`, and also with `skip_db_update`. Now it uses the
+  settings of the `schema-diff`, as `repset-diff` does.
 
 ## [v3.0.0]
 
