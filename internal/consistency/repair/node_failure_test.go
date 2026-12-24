@@ -47,14 +47,13 @@ func nodeFailureTask() *TableRepairTask {
 }
 
 // An error in the setup of a node does not come from a row: repair stops with
-// this error, the task fails, and no row is recorded as failed.
+// this error, and no row is recorded as failed.
 func TestRepairStopsOnSetupError(t *testing.T) {
 	t.Run("source_of_truth", func(t *testing.T) {
 		task := nodeFailureTask()
 		task.SourceOfTruth = "n1"
 		err := task.runUnidirectionalRepair(time.Now())
 		require.ErrorContains(t, err, "no connection to node n2")
-		require.Equal(t, "FAILED", task.TaskStatus)
 		require.Empty(t, task.FailedOps)
 	})
 	t.Run("bidirectional", func(t *testing.T) {
@@ -62,7 +61,6 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 		task.Bidirectional = true
 		err := task.runBidirectionalRepair()
 		require.ErrorContains(t, err, "no connection to node n1")
-		require.Equal(t, "FAILED", task.TaskStatus)
 		require.Empty(t, task.FailedOps)
 	})
 	t.Run("fix_nulls", func(t *testing.T) {
@@ -72,7 +70,6 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 		task.diff.pairs[0].entries[1].row1 = types.OrderedMap{{Key: "id", Value: 2}, {Key: "v", Value: nil}}
 		err := task.runFixNulls(time.Now())
 		require.ErrorContains(t, err, "no connection to node n1")
-		require.Equal(t, "FAILED", task.TaskStatus)
 		require.Empty(t, task.FailedOps)
 	})
 }

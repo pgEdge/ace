@@ -1339,14 +1339,11 @@ func (t *TableRepairTask) reportNodeChanges(nodeName string, inserted, updated, 
 	}
 }
 
-// finishRepair logs the result of a repair and sets the task status. It
-// returns an error if a node could not be repaired or a row operation failed.
-// The caller sets the final task status from this error, so a failed repair
-// must return one even though TaskStatus is already FAILED.
+// finishRepair logs the result of a repair. It returns an error if a node
+// could not be repaired or a row operation failed: the status of the task
+// comes from this error.
 func (t *TableRepairTask) finishRepair(startTime time.Time, totalOps map[string]map[string]int, repairErrors []string) error {
-	t.FinishedAt = time.Now()
-	t.TimeTaken = float64(t.FinishedAt.Sub(startTime).Milliseconds())
-	runTimeStr := fmt.Sprintf("%.3fs", t.TimeTaken/1000)
+	runTimeStr := fmt.Sprintf("%.3fs", time.Since(startTime).Seconds())
 
 	nodes := make([]string, 0, len(totalOps))
 	for node := range totalOps {
@@ -1380,7 +1377,6 @@ func (t *TableRepairTask) finishRepair(startTime time.Time, totalOps map[string]
 	if len(repairErrors) > 0 {
 		msg := strings.Join(repairErrors, "; ")
 		logger.Error("Repair of %s finished in %s with errors: %s. %s", t.QualifiedTableName, runTimeStr, msg, t.TaskContext)
-		t.TaskStatus = "FAILED"
 		t.TaskContext = strings.TrimSpace(msg + ". " + t.TaskContext)
 		return fmt.Errorf("repair of %s failed: %s", t.QualifiedTableName, msg)
 	}
@@ -1391,7 +1387,6 @@ func (t *TableRepairTask) finishRepair(startTime time.Time, totalOps map[string]
 	} else {
 		logger.Info("Repair of %s complete in %s. No differences found.", t.QualifiedTableName, runTimeStr)
 	}
-	t.TaskStatus = "COMPLETED"
 	return nil
 }
 
