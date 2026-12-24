@@ -1002,6 +1002,9 @@ func (task *SchemaDiffCmd) SchemaTableDiff() (err error) {
 		tdTask.Slicer = task.Slicer
 		tdTask.QuietMode = task.Quiet
 		tdTask.Ctx = task.Ctx
+		tdTask.SkipDBUpdate = task.SkipDBUpdate
+		tdTask.TaskStore = task.TaskStore
+		tdTask.TaskStorePath = task.TaskStorePath
 
 		if err := tdTask.Validate(); err != nil {
 			logger.Warn("validation for table %s failed: %v", qualifiedTableName, err)
