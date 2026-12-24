@@ -1178,7 +1178,7 @@ func (t *TableDiffTask) ExecuteTask() (err error) {
 
 			record := taskstore.Record{
 				TaskID:      t.TaskID,
-				TaskType:    taskstore.TaskTypeTableDiff,
+				TaskType:    t.Task.TaskType,
 				Status:      taskstore.StatusRunning,
 				ClusterName: t.ClusterName,
 				SchemaName:  t.Schema,
