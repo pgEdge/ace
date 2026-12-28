@@ -12,16 +12,12 @@
 package diff
 
 import (
-	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/infra/db"
@@ -31,56 +27,19 @@ import (
 )
 
 type RepsetDiffCmd struct {
-	DiffCommand
+	TableSetCommand
 
 	RepsetName string
-	SkipTables string
-	SkipFile   string
-	// RunSummary, when it is set, gets the outcome of each table of the run.
-	RunSummary *utils.RunSummary
-
-	skipTablesList []string
-	tableList      []string
-	missingTables  []MissingTableInfo
 }
 
+// NewRepsetDiffTask returns a task that compares the tables of one replication
+// set, with a new task ID and the default options.
 func NewRepsetDiffTask() *RepsetDiffCmd {
-	return &RepsetDiffCmd{DiffCommand: newDiffCommand(taskstore.TaskTypeRepsetDiff)}
+	return &RepsetDiffCmd{TableSetCommand: newTableSetCommand(taskstore.TaskTypeRepsetDiff)}
 }
 
 func (c *RepsetDiffCmd) connOpts() auth.ConnectionOptions {
 	return auth.ConnectionOptions{PoolSize: c.MaxConnections}
-}
-
-func (c *RepsetDiffCmd) parseSkipList() error {
-	var tables []string
-	if c.SkipTables != "" {
-		tables = append(tables, strings.Split(c.SkipTables, ",")...)
-	}
-	if c.SkipFile != "" {
-		file, err := os.Open(c.SkipFile)
-		if err != nil {
-			return fmt.Errorf("could not open skip file: %w", err)
-		}
-		defer file.Close()
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			tables = append(tables, scanner.Text())
-		}
-		if err := scanner.Err(); err != nil {
-			return fmt.Errorf("error reading skip file: %w", err)
-		}
-	}
-	c.skipTablesList = tables
-	return nil
-}
-
-// skipsTable reports whether --skip-tables or --skip-file names the table
-// name. The name has its schema.
-func (c *RepsetDiffCmd) skipsTable(name string) bool {
-	return slices.ContainsFunc(c.skipTablesList, func(s string) bool {
-		return strings.TrimSpace(s) == name
-	})
 }
 
 // RunChecks finds the tables of the replication set to compare and the tables
@@ -316,8 +275,10 @@ func splitRepsetTables(presence, absentOn map[string]map[string]bool,
 	return tables, missing
 }
 
+// Validate checks the common options and the name of the replication set. It
+// does not connect to a node.
 func (c *RepsetDiffCmd) Validate() error {
-	if err := c.DiffCommand.Validate(); err != nil {
+	if err := c.TableSetCommand.Validate(); err != nil {
 		return err
 	}
 	if c.RepsetName == "" {
@@ -342,73 +303,16 @@ func (task *RepsetDiffCmd) ExecuteTask() error {
 		},
 	}
 	return taskstore.RunTask("repset-diff", &task.Task, &task.StoreOptions, start, func() (taskstore.Record, error) {
-		summary, err := task.diffTables()
+		summary, err := task.diffTables("Repset diff", "repset "+task.RepsetName, "")
 		return taskstore.Record{TaskContext: summary.taskContext(len(task.tableList))}, err
 	})
-}
-
-// diffTables runs a table-diff for each table of the set and returns the
-// outcome of the tables.
-func (task *RepsetDiffCmd) diffTables() (DiffSummary, error) {
-	var skippedTables []string
-	var summary DiffSummary
-
-	for _, tableName := range task.tableList {
-		// When the context of the command is done, for example after a
-		// signal, stop the whole command, not only the current table.
-		if stopCause(task.Ctx) != nil {
-			break
-		}
-
-		if task.skipsTable(tableName) {
-			if !task.QuietMode {
-				logger.Info("Skipping table: %s", tableName)
-			}
-			skippedTables = append(skippedTables, tableName)
-			continue
-		}
-
-		if !task.QuietMode {
-			logger.Info("Diffing table: %s", tableName)
-		}
-
-		tdTask := NewTableDiffTask()
-		tdTask.inherit(task.Ctx, &task.DiffCommand)
-		tdTask.QualifiedTableName = tableName
-
-		if err := Run(tdTask); err != nil {
-			// The report of a table has only the reason, not the step.
-			err = errors.Unwrap(err)
-			if summary.SkipIfUnreadable(tableName, err, task.QuietMode) {
-				continue
-			}
-			logger.Warn("table-diff of %s failed: %v", tableName, err)
-			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
-			continue
-		}
-
-		summary.AddCompared(tableName, tdTask)
-	}
-
-	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)
-	summary.MissingTables = task.missingTables
-	if task.RunSummary != nil {
-		summary.FillRunSummary(task.RunSummary)
-	}
-	summaryErr := summary.PrintAndFinalize("Repset diff", "repset "+task.RepsetName)
-	if cause := stopCause(task.Ctx); cause != nil {
-		return summary, fmt.Errorf("repset diff stopped before all tables were compared: %w", cause)
-	}
-	return summary, summaryErr
 }
 
 // CloneForSchedule returns a new task with the options of task, for one run
 // of a schedule.
 func (task *RepsetDiffCmd) CloneForSchedule(ctx context.Context) *RepsetDiffCmd {
 	clone := NewRepsetDiffTask()
-	clone.inherit(ctx, &task.DiffCommand)
+	clone.inherit(ctx, &task.TableSetCommand)
 	clone.RepsetName = task.RepsetName
-	clone.SkipTables = task.SkipTables
-	clone.SkipFile = task.SkipFile
 	return clone
 }
