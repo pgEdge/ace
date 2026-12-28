@@ -14,6 +14,7 @@ package keydiff
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -354,5 +355,52 @@ func TestCompareSinkError(t *testing.T) {
 	}
 	if calls != 1 || reads != 2 {
 		t.Fatalf("sink calls %d, row reads %d; want 1 and 2: the comparison must stop after the first batch", calls, reads)
+	}
+}
+
+// rowNode is a Querier that answers every query with the same rows.
+type rowNode struct{ raw [][][]byte }
+
+func (n rowNode) Query(ctx context.Context, _ string, _ ...any) (pgx.Rows, error) {
+	return &fakeRows{ctx: ctx, raw: n.raw}, nil
+}
+
+// TestReadRowsKeepsMetadataApart checks that columns of the table named
+// commit_ts and node_origin keep their values, next to the commit timestamp
+// and the origin of the row, and that each node gives the name of its own
+// origin.
+func TestReadRowsKeepsMetadataApart(t *testing.T) {
+	tbl := Table{Schema: "public", Name: "t", Key: []string{"id"}, Cols: []string{"commit_ts", "id", "node_origin"}}
+	types := map[string]string{"commit_ts": "date", "id": "text", "node_origin": "text"}
+	pos := binary.BigEndian.AppendUint64(nil, 1)
+	epoch := make([]byte, 8)
+	id, err := encodeKeyID([][]byte{[]byte("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := rowNode{raw: [][][]byte{{pos, hash8(1), epoch, []byte("1"), []byte("1999-05-05"), []byte("a"), nil}}}
+
+	for _, tc := range []struct {
+		names map[string]string
+		want  string
+	}{
+		{map[string]string{"1": "sub_n3_to_n1"}, "sub_n3_to_n1"},
+		{map[string]string{"1": "sub_n3_to_n2"}, "sub_n3_to_n2"},
+		{nil, "1"},
+	} {
+		rows, err := readRows(context.Background(), tbl, "", Side{Name: "n", Conn: node, CastTypes: types, OriginNames: tc.names},
+			[]string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(rows[0][0].row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"commit_ts":"1999-05-05","id":"a","node_origin":null,` +
+			`"_spock_metadata_":{"commit_ts":"2000-01-01T00:00:00Z","node_origin":"` + tc.want + `"}}`
+		if string(got) != want {
+			t.Errorf("row %s, want %s", got, want)
+		}
 	}
 }

@@ -136,9 +136,8 @@ func buildPlanDiffRows(task *TableRepairTask, p *diffPair) ([]planDiffRow, error
 			if side.raw == nil {
 				continue
 			}
-			raw := utils.OrderedMapToMap(side.raw)
-			*side.meta = extractSpockMeta(raw)
-			*side.row = utils.StripSpockMetadata(raw)
+			*side.meta = rowMetadata(side.raw)
+			*side.row = utils.StripSpockMetadata(utils.OrderedMapToMap(side.raw))
 			if d.pkMap == nil {
 				pkMap, err := extractPkMap(task.Key, *side.row)
 				if err != nil {
@@ -555,19 +554,11 @@ func copyMap(src map[string]any) map[string]any {
 	return dst
 }
 
-func extractSpockMeta(row map[string]any) map[string]any {
-	meta := make(map[string]any)
-	if rawMeta, ok := row["_spock_metadata_"].(map[string]any); ok {
-		for k, v := range rawMeta {
-			meta[k] = v
-		}
-	}
-	if val, ok := row["commit_ts"]; ok {
-		meta["commit_ts"] = val
-	}
-	if val, ok := row["node_origin"]; ok {
-		meta["node_origin"] = val
-	}
+// rowMetadata returns the metadata of a row of the diff result: its commit
+// timestamp and its replication origin. It is nil if the row has none.
+func rowMetadata(row types.OrderedMap) map[string]any {
+	v, _ := row.Get(utils.RowMetadataKey)
+	meta, _ := v.(map[string]any)
 	return meta
 }
 

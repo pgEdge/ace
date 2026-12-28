@@ -189,7 +189,8 @@ func (t *TableDiffTask) rerunPair(ctx context.Context, tbl keydiff.Table, stored
 		if err != nil {
 			return keydiff.Side{}, err
 		}
-		return keydiff.Side{Name: node, Conn: pool, CastTypes: castTypes, HashForm: t.hashForms[node]}, nil
+		return keydiff.Side{Name: node, Conn: pool, CastTypes: castTypes, HashForm: t.hashForms[node],
+			OriginNames: t.NodeOriginNames[node]}, nil
 	}
 	s1, err := side(mp.Node1)
 	if err != nil {
@@ -247,7 +248,7 @@ func (t *TableDiffTask) rerunPair(ctx context.Context, tbl keydiff.Table, stored
 
 		out := t.result.OpenBlock(mp.Pair, mp.Node1, mp.Node2, 0, seq)
 		res, err := keydiff.CompareKeys(ctx, tbl, stored.Manifest.Summary.EffectiveFilter, s1, s2, keys, keydiff.Options{},
-			keydiff.BlockSink(out, t.entryRow(mp.Node1), t.entryRow(mp.Node2)))
+			keydiff.BlockSink(out))
 		if cerr := out.Close(); err == nil {
 			err = cerr
 		}

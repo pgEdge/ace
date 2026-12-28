@@ -379,11 +379,6 @@ func (t *TableDiffTask) buildEffectiveFilter() (string, error) {
 	return strings.Join(parts, " AND "), nil
 }
 
-func (t *TableDiffTask) withSpockMetadata(row map[string]any, nodeName string) map[string]any {
-	row["node_origin"] = utils.TranslateNodeOrigin(row["node_origin"], t.NodeOriginNames[nodeName])
-	return utils.AddSpockMetadata(row)
-}
-
 type HashResult struct {
 	hash string
 	rows int64
@@ -1874,7 +1869,8 @@ func (t *TableDiffTask) compareMismatch(ctx context.Context, task mismatchTask) 
 		// Every query of the comparison is one operation on the block, so
 		// the block timeout limits each of them.
 		conn := &blockQuerier{t: t, pool: pool}
-		return keydiff.Side{Name: node, Conn: conn, CastTypes: castTypes, HashForm: t.hashForms[node], Rows: rows, RowsKnown: true}, nil
+		return keydiff.Side{Name: node, Conn: conn, CastTypes: castTypes, HashForm: t.hashForms[node],
+			Rows: rows, RowsKnown: true, OriginNames: t.NodeOriginNames[node]}, nil
 	}
 	s1, err := side(task.node1, task.rows1)
 	if err != nil {
@@ -1905,7 +1901,7 @@ func (t *TableDiffTask) compareMismatch(ctx context.Context, task mismatchTask) 
 	out := t.result.OpenBlock(pairKey, task.node1, task.node2, task.part, task.seq)
 	res, err := keydiff.Compare(ctx, tbl, block, s1, s2, keydiff.Options{
 		MaxMemory: t.keyMapMaxMemory(),
-	}, keydiff.BlockSink(out, t.entryRow(task.node1), t.entryRow(task.node2)))
+	}, keydiff.BlockSink(out))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -1921,14 +1917,6 @@ func (t *TableDiffTask) compareMismatch(ctx context.Context, task mismatchTask) 
 		t.DiffResult.Summary.DiffRowsCount[pairKey] += n
 		t.diffMutex.Unlock()
 		t.countDiffRows(n)
-	}
-}
-
-// entryRow returns the function that adds the spock metadata of node to a
-// differing row of that node before the row is written to the block file.
-func (t *TableDiffTask) entryRow(node string) keydiff.RowFunc {
-	return func(row types.OrderedMap) types.OrderedMap {
-		return utils.MapToOrderedMap(t.withSpockMetadata(utils.OrderedMapToMap(row), node), t.Cols)
 	}
 }
 

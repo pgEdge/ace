@@ -1572,23 +1572,7 @@ func extractOriginInfoFromRow(row types.OrderedMap) *rowOriginInfo {
 	if row == nil {
 		return nil
 	}
-	rowMap := utils.OrderedMapToMap(row)
-
-	// Check for metadata in _spock_metadata_ field
-	var meta map[string]any
-	if rawMeta, ok := rowMap["_spock_metadata_"].(map[string]any); ok {
-		meta = rawMeta
-	} else {
-		meta = make(map[string]any)
-	}
-
-	// Also check for direct fields (for backward compatibility)
-	if val, ok := rowMap["node_origin"]; ok {
-		meta["node_origin"] = val
-	}
-	if val, ok := rowMap["commit_ts"]; ok {
-		meta["commit_ts"] = val
-	}
+	meta := rowMetadata(row)
 
 	var nodeOrigin string
 	var commitTS *time.Time

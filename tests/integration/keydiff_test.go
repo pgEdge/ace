@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/keydiff"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -201,10 +202,9 @@ func TestKeyDiffKeyTypes(t *testing.T) {
 			require.Equal(t, "b", v1)
 			require.Equal(t, "b2", v2)
 			for _, r := range append(append(res.Only1, res.Only2...), res.Changed[0].Row1, res.Changed[0].Row2) {
-				_, ok := r.Get("commit_ts")
-				require.True(t, ok, "row has no commit_ts")
-				_, ok = r.Get("node_origin")
-				require.True(t, ok, "row has no node_origin")
+				meta, _ := r.Get(utils.RowMetadataKey)
+				require.Contains(t, meta, "commit_ts")
+				require.Contains(t, meta, "node_origin")
 			}
 		})
 	}

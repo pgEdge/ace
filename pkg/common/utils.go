@@ -539,22 +539,9 @@ func StringifyKey(row map[string]any, pkeyCols []string) (string, error) {
 	return RowKeyFromStrings(pkeyParts), nil
 }
 
-func AddSpockMetadata(row map[string]any) map[string]any {
-	if row == nil {
-		return nil
-	}
-	metadata := make(map[string]any)
-	if nodeOrigin, ok := row["node_origin"]; ok {
-		metadata["node_origin"] = nodeOrigin
-		delete(row, "node_origin")
-	}
-	if commitTs, ok := row["commit_ts"]; ok {
-		metadata["commit_ts"] = commitTs
-		delete(row, "commit_ts")
-	}
-	row["_spock_metadata_"] = metadata
-	return row
-}
+// RowMetadataKey is the key of the metadata in a row of a diff result: the
+// commit timestamp and the replication origin of the row.
+const RowMetadataKey = "_spock_metadata_"
 
 func TranslateNodeOrigin(raw any, nodeNames map[string]string) any {
 	if raw == nil {
@@ -575,10 +562,12 @@ func TranslateNodeOrigin(raw any, nodeNames map[string]string) any {
 	return raw
 }
 
+// StripSpockMetadata returns a copy of a row of a diff result without its
+// metadata: the columns of the table.
 func StripSpockMetadata(row map[string]any) map[string]any {
 	newRow := make(map[string]any)
 	for k, v := range row {
-		if k != "_spock_metadata_" && k != "node_origin" && k != "commit_ts" {
+		if k != RowMetadataKey {
 			newRow[k] = v
 		}
 	}
@@ -635,28 +624,4 @@ func StringifyOrderedMapKey(row types.OrderedMap, pkeyCols []string) (string, er
 		pkeyParts[i] = fmt.Sprintf("%v", val)
 	}
 	return RowKeyFromStrings(pkeyParts), nil
-}
-
-func MapToOrderedMap(m map[string]any, cols []string) types.OrderedMap {
-	om := make(types.OrderedMap, 0, len(cols))
-	colFound := make(map[string]bool, len(cols))
-	for _, col := range cols {
-		if val, ok := m[col]; ok {
-			om = append(om, types.KVPair{Key: col, Value: val})
-			colFound[col] = true
-		}
-	}
-
-	var extraKeys []string
-	for k := range m {
-		if !colFound[k] {
-			extraKeys = append(extraKeys, k)
-		}
-	}
-	sort.Strings(extraKeys)
-	for _, k := range extraKeys {
-		om = append(om, types.KVPair{Key: k, Value: m[k]})
-	}
-
-	return om
 }

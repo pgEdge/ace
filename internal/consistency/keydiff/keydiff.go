@@ -84,6 +84,9 @@ type Side struct {
 	// KeyWidth is the average size of the key of one row, in bytes, from
 	// the statistics of this node. 0 means it is not known.
 	KeyWidth int64
+	// OriginNames gives the name of a replication origin of this node by
+	// its id. An origin without a name keeps its id.
+	OriginNames map[string]string
 }
 
 // rowsOrUnknown returns Rows, or -1 if it is not known.
@@ -132,10 +135,12 @@ const (
 
 // Entry is one differing row. Row1 and Hash1 are set for KindOnly1 and
 // KindChanged, Row2 and Hash2 for KindOnly2 and KindChanged. Each row has
-// the columns commit_ts (a time.Time or nil) and node_origin (a string or
-// nil), then the columns of the table. The value of a column of the table is
-// the text that the output function of its type gives, as a string, or nil
-// for NULL.
+// the columns of the table and then its metadata under
+// utils.RowMetadataKey: a map with commit_ts (a time.Time or nil) and
+// node_origin (a string or nil). A column of the table can have one of these
+// two names, so they must not be on the level of the columns. The value of a
+// column of the table is the text that the output function of its type
+// gives, as a string, or nil for NULL.
 type Entry struct {
 	Kind  Kind
 	Row1  types.OrderedMap
@@ -150,22 +155,18 @@ type Entry struct {
 // and is returned by Compare.
 type Sink func(entries []Entry) error
 
-// RowFunc changes a differing row of one node before it is written.
-type RowFunc func(row types.OrderedMap) types.OrderedMap
-
-// BlockSink returns a sink that writes the entries to out. row1 and row2
-// change each row of the first and of the second node before it is written.
-func BlockSink(out *utils.DiffBlockWriter, row1, row2 RowFunc) Sink {
+// BlockSink returns a sink that writes the entries to out.
+func BlockSink(out *utils.DiffBlockWriter) Sink {
 	return func(entries []Entry) error {
 		for _, e := range entries {
 			var err error
 			switch e.Kind {
 			case KindOnly1:
-				err = out.Add(utils.DiffKindNode1Only, row1(e.Row1), nil, e.Hash1[:], nil)
+				err = out.Add(utils.DiffKindNode1Only, e.Row1, nil, e.Hash1[:], nil)
 			case KindOnly2:
-				err = out.Add(utils.DiffKindNode2Only, nil, row2(e.Row2), nil, e.Hash2[:])
+				err = out.Add(utils.DiffKindNode2Only, nil, e.Row2, nil, e.Hash2[:])
 			default:
-				err = out.Add(utils.DiffKindChanged, row1(e.Row1), row2(e.Row2), e.Hash1[:], e.Hash2[:])
+				err = out.Add(utils.DiffKindChanged, e.Row1, e.Row2, e.Hash1[:], e.Hash2[:])
 			}
 			if err != nil {
 				return err
@@ -582,8 +583,7 @@ func readRows(ctx context.Context, t Table, filter string, s Side, ids []string)
 
 		var r readRow
 		copy(r.hash[:], raw[1])
-		r.row = make(types.OrderedMap, 0, 2+len(t.Cols))
-		r.row = append(r.row, types.KVPair{Key: "commit_ts", Value: commitTS}, types.KVPair{Key: "node_origin", Value: origin})
+		r.row = make(types.OrderedMap, 0, len(t.Cols)+1)
 		for i, c := range t.Cols {
 			var v any
 			if b := raw[readServiceCols+i]; b != nil {
@@ -591,6 +591,10 @@ func readRows(ctx context.Context, t Table, filter string, s Side, ids []string)
 			}
 			r.row = append(r.row, types.KVPair{Key: c, Value: v})
 		}
+		r.row = append(r.row, types.KVPair{Key: utils.RowMetadataKey, Value: map[string]any{
+			"commit_ts":   commitTS,
+			"node_origin": utils.TranslateNodeOrigin(origin, s.OriginNames),
+		}})
 		out[pos-1] = append(out[pos-1], r)
 	}
 	if err := rows.Err(); err != nil {

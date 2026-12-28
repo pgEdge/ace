@@ -575,6 +575,17 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`table-repair` wrote NULL into columns named `commit_ts` or
+  `node_origin`.** The diff commands kept the commit timestamp and the
+  origin of a row under these names next to the columns of the table, so
+  a column with the same name was lost from the result, and its value took
+  the place of the metadata. A repair then wrote NULL into the column and
+  reported success, `--preserve-origin` used the value as the origin of the
+  row, and `allow_stale_repairs: false` used it as the commit timestamp.
+  Now the metadata is apart from the columns, and `table-repair` refuses,
+  before the first write, a diff result with a row that has no value for a
+  column of the table. Run the diff again if an earlier build wrote the
+  result.
 - **`mtree table-diff` next to `mtree listen` could lose a change or stop
   on a deadlock.** The diff writes the tree before the comparison and
   refreshes stale leaves after it, while `mtree listen` marks leaves

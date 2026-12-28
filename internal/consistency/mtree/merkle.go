@@ -501,15 +501,17 @@ func (m *MerkleTreeTask) processWorkItem(work CompareRangesWorkItem, pool1, pool
 	// node. The leaves have no row counts, so the first node is the build
 	// side, and the memory limit is checked only while the keys are read.
 	// mtree refuses inheritance parents, so there are no children to scan.
-	s1 := keydiff.Side{Name: node1Name, Conn: pool1, CastTypes: m.nodeCastTypes(node1Name), HashForm: m.hashForms[node1Name]}
-	s2 := keydiff.Side{Name: node2Name, Conn: pool2, CastTypes: m.nodeCastTypes(node2Name), HashForm: m.hashForms[node2Name]}
+	s1 := keydiff.Side{Name: node1Name, Conn: pool1, CastTypes: m.nodeCastTypes(node1Name), HashForm: m.hashForms[node1Name],
+		OriginNames: m.NodeOriginNames[node1Name]}
+	s2 := keydiff.Side{Name: node2Name, Conn: pool2, CastTypes: m.nodeCastTypes(node2Name), HashForm: m.hashForms[node2Name],
+		OriginNames: m.NodeOriginNames[node2Name]}
 	tbl := keydiff.Table{Schema: m.Schema, Name: m.Table, Key: m.Key, Cols: m.Cols, NoCommitTS: !m.DiffResult.Summary.HasCommitTS()}
 	until := queries.CommitTimestampFilter(m.untilTime)
 	block := keydiff.Block{Range: work.Range, Filter: until, ReadFilter: until}
 	out := m.result.OpenBlock(nodePairKey, node1Name, node2Name, 0, work.Seq)
 	res, err := keydiff.Compare(m.Ctx, tbl, block, s1, s2, keydiff.Options{
 		MaxMemory: m.keyMapMaxMemory(),
-	}, keydiff.BlockSink(out, m.entryRow(node1Name), m.entryRow(node2Name)))
+	}, keydiff.BlockSink(out))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -539,16 +541,6 @@ func (m *MerkleTreeTask) nodeCastTypes(node string) map[string]string {
 		return t
 	}
 	return m.refCastTypes
-}
-
-// entryRow returns the function that adds the spock metadata of node to a
-// differing row of that node before the row is written to the block file.
-func (m *MerkleTreeTask) entryRow(node string) keydiff.RowFunc {
-	return func(row types.OrderedMap) types.OrderedMap {
-		rowMap := utils.OrderedMapToMap(row)
-		rowMap["node_origin"] = utils.TranslateNodeOrigin(rowMap["node_origin"], m.NodeOriginNames[node])
-		return utils.MapToOrderedMap(utils.AddSpockMetadata(rowMap), m.Cols)
-	}
 }
 
 // DefaultKeyMapMaxMemoryMB is the default limit, in megabytes, of the memory
