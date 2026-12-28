@@ -299,7 +299,7 @@ func (s *APIServer) resolveConcurrency(cfg *config.Config, requested float64) fl
 	if cfg != nil && cfg.TableDiff.ConcurrencyFactor > 0 {
 		return cfg.TableDiff.ConcurrencyFactor
 	}
-	return 0.5
+	return config.DefaultConcurrencyFactor
 }
 
 // resolveCompareUnitSize returns the compare unit size of a request: the

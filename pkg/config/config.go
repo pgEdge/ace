@@ -24,6 +24,10 @@ import (
 // block size.
 const DefaultBlockSize = 10000
 
+// DefaultConcurrencyFactor is the part of the CPUs of the client that the
+// comparison of the blocks uses when the user gives no factor.
+const DefaultConcurrencyFactor = 0.5
+
 type Config struct {
 	DefaultCluster string         `yaml:"default_cluster"`
 	Postgres       PostgresConfig `yaml:"postgres"`

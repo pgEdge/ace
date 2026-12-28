@@ -13,8 +13,10 @@ package diff
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/pgedge/ace/pkg/types"
@@ -72,8 +74,11 @@ func newDiffCommand(taskType string) DiffCommand {
 			TaskType:   taskType,
 			TaskStatus: taskstore.StatusPending,
 		},
-		DiffOptions: DiffOptions{BlockSize: config.DefaultBlockSize},
-		Ctx:         context.Background(),
+		DiffOptions: DiffOptions{
+			BlockSize:         config.DefaultBlockSize,
+			ConcurrencyFactor: config.DefaultConcurrencyFactor,
+		},
+		Ctx: context.Background(),
 	}
 }
 
@@ -85,6 +90,72 @@ func (c *DiffCommand) inherit(ctx context.Context, parent *DiffCommand) {
 	c.StoreOptions = parent.StoreOptions
 	c.ClientRole = parent.ClientRole
 	c.Ctx = ctx
+}
+
+// Validate checks the cluster name and the options. It writes the slicer and
+// the output that the run uses to the options, also when they come from the
+// configuration file or from the default. A command that has more options
+// checks them after these.
+func (c *DiffCommand) Validate() error {
+	if c.ClusterName == "" {
+		return fmt.Errorf("cluster name is required")
+	}
+
+	cfg := config.Get()
+	if c.MaxConnections < 0 || c.MaxConnections > config.MaxConnectionsPerNode {
+		return fmt.Errorf("max_connections must be between 1 and %d (or 0 to take the value from the configuration file), got %d",
+			config.MaxConnectionsPerNode, c.MaxConnections)
+	}
+	if err := cfg.CheckConnectionLimits(); err != nil {
+		return err
+	}
+	if _, _, err := c.timeLimits(); err != nil {
+		return err
+	}
+
+	method, err := configuredSlicer(c.Slicer, cfg)
+	if err != nil {
+		return err
+	}
+	c.Slicer = method
+
+	if cfg != nil && !c.OverrideBlockSize {
+		if limit := cfg.TableDiff.MaxBlockSize; limit > 0 && c.BlockSize > limit {
+			return fmt.Errorf("block row size should be <= %d", limit)
+		}
+		if c.BlockSize < cfg.TableDiff.MinBlockSize {
+			return fmt.Errorf("block row size should be >= %d", cfg.TableDiff.MinBlockSize)
+		}
+	}
+	if c.ConcurrencyFactor > 4.0 || c.ConcurrencyFactor <= 0 {
+		return fmt.Errorf("invalid value range for concurrency_factor, must be > 0 and <= 4.0")
+	}
+
+	return c.normalizeOutput()
+}
+
+// normalizeOutput checks the output and writes its full form to the options.
+func (c *DiffCommand) normalizeOutput() error {
+	output, err := utils.NormalizeDiffOutput(c.Output)
+	if err != nil {
+		return err
+	}
+	c.Output = output
+	return nil
+}
+
+// parseNodes reads the node names of the options into NodeList. command is
+// the name of the command for the error about too few nodes.
+func (c *DiffCommand) parseNodes(command string) error {
+	nodeList, err := utils.ParseNodes(c.Nodes)
+	if err != nil {
+		return fmt.Errorf("nodes should be a comma-separated list of nodenames. E.g., nodes=\"n1,n2\". Error: %w", err)
+	}
+	c.NodeList = nodeList
+	if c.Nodes != "all" && len(nodeList) == 1 {
+		return fmt.Errorf("%s needs at least two nodes to compare", command)
+	}
+	return nil
 }
 
 // The methods below let the common code read the cluster information into

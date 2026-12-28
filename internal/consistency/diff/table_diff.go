@@ -481,16 +481,9 @@ func (t *TableDiffTask) refColTypes() map[string]string {
 	return t.ColTypes[keys[0]]
 }
 
-// checkReportOptions checks the report options of the task and fills in the
-// values that are not set: the output from its default, and the limits of
-// the HTML report from the table_diff section of cfg.
-func (t *TableDiffTask) checkReportOptions(cfg *config.Config) error {
-	output, err := utils.NormalizeDiffOutput(t.Output)
-	if err != nil {
-		return err
-	}
-	t.Output = output
-
+// checkHTMLLimits checks the limits of the HTML report and takes the values
+// that are not set from the table_diff section of cfg.
+func (t *TableDiffTask) checkHTMLLimits(cfg *config.Config) error {
 	var limits config.DiffConfig
 	if cfg != nil {
 		limits = cfg.TableDiff
@@ -520,46 +513,23 @@ func (t *TableDiffTask) checkReportOptions(cfg *config.Config) error {
 // Validate checks the arguments of the task, fills the values that the
 // task does not set from ace.yaml, and loads the cluster information.
 func (t *TableDiffTask) Validate() error {
-	if t.ClusterName == "" || t.QualifiedTableName == "" {
-		return fmt.Errorf("cluster_name and table_name are required arguments")
+	if err := t.DiffCommand.Validate(); err != nil {
+		return err
+	}
+	if t.QualifiedTableName == "" {
+		return fmt.Errorf("table name is required")
 	}
 
 	cfg := config.Get()
-	if t.MaxConnections < 0 || t.MaxConnections > config.MaxConnectionsPerNode {
-		return fmt.Errorf("max_connections must be between 1 and %d (or 0 to take the value from the configuration file), got %d",
-			config.MaxConnectionsPerNode, t.MaxConnections)
-	}
-	if err := cfg.CheckConnectionLimits(); err != nil {
-		return err
-	}
-	if _, _, err := t.timeLimits(); err != nil {
-		return err
-	}
-	method, err := configuredSlicer(t.Slicer, cfg)
-	if err != nil {
-		return err
-	}
-	t.Slicer = method
-	if t.BlockSize > cfg.TableDiff.MaxBlockSize && !t.OverrideBlockSize {
-		return fmt.Errorf("block row size should be <= %d", cfg.TableDiff.MaxBlockSize)
-	}
-	if t.BlockSize < cfg.TableDiff.MinBlockSize && !t.OverrideBlockSize {
-		return fmt.Errorf("block row size should be >= %d", cfg.TableDiff.MinBlockSize)
-	}
-
 	if t.MaxDiffRows < 0 {
 		return fmt.Errorf("max_diff_rows must be >= 0")
 	}
-	if t.MaxDiffRows == 0 && cfg.TableDiff.MaxDiffRows > 0 {
+	if t.MaxDiffRows == 0 && cfg != nil && cfg.TableDiff.MaxDiffRows > 0 {
 		t.MaxDiffRows = cfg.TableDiff.MaxDiffRows
 	}
 
-	if err := t.checkReportOptions(cfg); err != nil {
+	if err := t.checkHTMLLimits(cfg); err != nil {
 		return err
-	}
-
-	if t.ConcurrencyFactor > 4.0 || t.ConcurrencyFactor <= 0 {
-		return fmt.Errorf("invalid value range for concurrency_factor, must be > 0 and <= 4.0")
 	}
 
 	if trimmed := strings.TrimSpace(t.Until); trimmed != "" {
@@ -572,19 +542,12 @@ func (t *TableDiffTask) Validate() error {
 		t.untilTime = nil
 	}
 
-	nodeList, err := utils.ParseNodes(t.Nodes)
-	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. E.g., nodes=\"n1,n2\". Error: %w", err)
+	if err := t.parseNodes("table-diff"); err != nil {
+		return err
 	}
+	nodeList := t.NodeList
 
-	t.NodeList = nodeList
-
-	if t.Nodes != "all" && len(nodeList) == 1 {
-		return fmt.Errorf("table-diff needs at least two nodes to compare")
-	}
-
-	err = utils.ReadClusterInfo(t)
-	if err != nil {
+	if err := utils.ReadClusterInfo(t); err != nil {
 		return fmt.Errorf("error loading cluster information: %w", err)
 	}
 
