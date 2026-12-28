@@ -107,7 +107,7 @@ func TestRunContextErrorBeforeTimeout(t *testing.T) {
 
 func intPtr(v int) *int { return &v }
 
-// TestTimeLimits checks that a limit set on the task wins over ace.yaml,
+// TestTimeLimits checks that a limit set in the options wins over ace.yaml,
 // that 0 means no limit, and that a negative value is an error.
 func TestTimeLimits(t *testing.T) {
 	prev := config.Get()
@@ -116,27 +116,27 @@ func TestTimeLimits(t *testing.T) {
 	cases := []struct {
 		name       string
 		cfg        config.DiffConfig
-		task       *TableDiffTask
+		opts       DiffOptions
 		block, run time.Duration
 		wantErr    bool
 	}{
-		{name: "defaults", cfg: config.DiffConfig{}, task: &TableDiffTask{},
+		{name: "defaults", cfg: config.DiffConfig{},
 			block: 60 * time.Second, run: 0},
-		{name: "from config", cfg: config.DiffConfig{BlockTimeout: intPtr(5), RunTimeout: 30}, task: &TableDiffTask{},
+		{name: "from config", cfg: config.DiffConfig{BlockTimeout: intPtr(5), RunTimeout: 30},
 			block: 5 * time.Second, run: 30 * time.Second},
-		{name: "zero in config means no limit", cfg: config.DiffConfig{BlockTimeout: intPtr(0)}, task: &TableDiffTask{},
+		{name: "zero in config means no limit", cfg: config.DiffConfig{BlockTimeout: intPtr(0)},
 			block: 0, run: 0},
-		{name: "task wins", cfg: config.DiffConfig{BlockTimeout: intPtr(5), RunTimeout: 30},
-			task:  &TableDiffTask{BlockTimeout: intPtr(0), RunTimeout: intPtr(7)},
+		{name: "options win", cfg: config.DiffConfig{BlockTimeout: intPtr(5), RunTimeout: 30},
+			opts:  DiffOptions{BlockTimeout: intPtr(0), RunTimeout: intPtr(7)},
 			block: 0, run: 7 * time.Second},
-		{name: "negative block", cfg: config.DiffConfig{}, task: &TableDiffTask{BlockTimeout: intPtr(-1)}, wantErr: true},
-		{name: "negative run in config", cfg: config.DiffConfig{RunTimeout: -2}, task: &TableDiffTask{}, wantErr: true},
-		{name: "negative block in config", cfg: config.DiffConfig{BlockTimeout: intPtr(-1)}, task: &TableDiffTask{}, wantErr: true},
+		{name: "negative block", cfg: config.DiffConfig{}, opts: DiffOptions{BlockTimeout: intPtr(-1)}, wantErr: true},
+		{name: "negative run in config", cfg: config.DiffConfig{RunTimeout: -2}, wantErr: true},
+		{name: "negative block in config", cfg: config.DiffConfig{BlockTimeout: intPtr(-1)}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			config.Set(&config.Config{TableDiff: tc.cfg})
-			block, run, err := tc.task.timeLimits()
+			block, run, err := tc.opts.timeLimits()
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected an error")
@@ -197,7 +197,9 @@ func TestSchemaObjectDiffStopped(t *testing.T) {
 	want := errors.New("interrupted by signal")
 	cancel(want)
 
-	task := &SchemaDiffCmd{Ctx: ctx, SchemaName: "public"}
+	task := NewSchemaDiffTask()
+	task.Ctx = ctx
+	task.SchemaName = "public"
 	if err := task.schemaObjectDiff(); !errors.Is(err, want) {
 		t.Fatalf("schemaObjectDiff = %v, want an error that wraps %v", err, want)
 	}

@@ -233,7 +233,7 @@ func TestRepsetDiff_MaxConnectionsCap(t *testing.T) {
 	task.ConcurrencyFactor = concurrencyFactor
 	task.MaxConnections = maxConnections
 	task.BlockSize = 1000
-	task.Quiet = true
+	task.QuietMode = true
 
 	err := diff.RepsetDiff(task)
 	require.NoError(t, err, "repset-diff should succeed")

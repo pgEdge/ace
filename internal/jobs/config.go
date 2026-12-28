@@ -169,7 +169,7 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 	base.Nodes = stringArg(def.Args, "nodes")
 	base.SkipTables = stringArg(def.Args, "skip_tables")
 	base.SkipFile = stringArg(def.Args, "skip_file")
-	base.Quiet = boolArg(def.Args, "quiet", base.Quiet)
+	base.QuietMode = boolArg(def.Args, "quiet", base.QuietMode)
 	base.DDLOnly = boolArg(def.Args, "ddl_only", false)
 	if base.DDLOnly {
 		return Job{}, fmt.Errorf("schema-diff jobs with ddl_only=true cannot be scheduled")
@@ -238,7 +238,7 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 	base.Nodes = stringArg(def.Args, "nodes")
 	base.SkipTables = stringArg(def.Args, "skip_tables")
 	base.SkipFile = stringArg(def.Args, "skip_file")
-	base.Quiet = boolArg(def.Args, "quiet", base.Quiet)
+	base.QuietMode = boolArg(def.Args, "quiet", base.QuietMode)
 	base.BlockSize = jobBlockSize(cfg, def)
 	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
 		base.ConcurrencyFactor = v

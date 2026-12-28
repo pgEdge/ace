@@ -619,7 +619,7 @@ func (s *APIServer) handleSchemaDiff(w http.ResponseWriter, r *http.Request) {
 	task.Nodes = s.resolveNodes(req.Nodes)
 	task.SkipTables = req.SkipTables
 	task.SkipFile = req.SkipFile
-	task.Quiet = req.Quiet
+	task.QuietMode = req.Quiet
 	task.DDLOnly = req.DDLOnly
 	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
 	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
@@ -701,7 +701,7 @@ func (s *APIServer) handleRepsetDiff(w http.ResponseWriter, r *http.Request) {
 	task.Nodes = s.resolveNodes(req.Nodes)
 	task.SkipTables = req.SkipTables
 	task.SkipFile = req.SkipFile
-	task.Quiet = req.Quiet
+	task.QuietMode = req.Quiet
 	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
 	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
 	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)

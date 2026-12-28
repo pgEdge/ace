@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/schema"
@@ -34,7 +33,6 @@ import (
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
-	"github.com/pgedge/ace/pkg/types"
 )
 
 // CompareData and CompareStructure are the two values SchemaDiffCmd.Compare
@@ -46,16 +44,14 @@ const (
 )
 
 type SchemaDiffCmd struct {
-	types.Task
+	// With Compare set to CompareStructure, Output json prints the findings
+	// as JSON instead of text, and html is refused.
+	DiffCommand
 
-	ClusterName string
-	DBName      string
-	SchemaName  string
-	Nodes       string
-	Quiet       bool
-	SkipTables  string
-	SkipFile    string
-	DDLOnly     bool
+	SchemaName string
+	SkipTables string
+	SkipFile   string
+	DDLOnly    bool
 	// Compare selects what schema-diff compares: CompareData (the default,
 	// per-table data diff) or CompareStructure (structural comparison via
 	// internal/consistency/schema).
@@ -74,32 +70,9 @@ type SchemaDiffCmd struct {
 	// point that starts a run clears it first. Leaving it set across runs
 	// would silently compare a stale table list — the schema-diff scheduler
 	// hands the same command back for each fire.
-	checksRun         bool
-	tableList         []string
-	missingTables     []MissingTableInfo
-	nodeList          []string
-	clusterNodes      []map[string]any
-	database          types.Database
-	ConcurrencyFactor float64
-	MaxConnections    int
-	// BlockTimeout and RunTimeout are passed to the table-diff of each
-	// table. nil means the value from ace.yaml.
-	BlockTimeout    *int
-	RunTimeout      *int
-	BlockSize       int
-	CompareUnitSize int
-	// Output is the report to write next to the result of each table:
-	// none, json or html. With --compare=structure, json prints the
-	// findings as JSON instead of text, and html is refused.
-	Output            string
-	TableFilter       string
-	OverrideBlockSize bool
-	// Slicer is the way to cut each table into blocks: auto, cutter or
-	// sample. Empty means table_diff.slicer from the config, or auto.
-	Slicer string
-	Ctx    context.Context
-
-	taskstore.StoreOptions
+	checksRun     bool
+	tableList     []string
+	missingTables []MissingTableInfo
 }
 
 type SchemaObjects struct {
@@ -128,26 +101,8 @@ type NodeDiff struct {
 	ExtraObjects   SchemaObjects `json:"extra_objects"`
 }
 
-func (c *SchemaDiffCmd) GetClusterName() string              { return c.ClusterName }
-func (c *SchemaDiffCmd) GetDBName() string                   { return c.DBName }
-func (c *SchemaDiffCmd) SetDBName(name string)               { c.DBName = name }
-func (c *SchemaDiffCmd) GetNodes() string                    { return c.Nodes }
-func (c *SchemaDiffCmd) GetNodeList() []string               { return c.nodeList }
-func (c *SchemaDiffCmd) SetNodeList(nodes []string)          { c.nodeList = nodes }
-func (c *SchemaDiffCmd) SetDatabase(db types.Database)       { c.database = db }
-func (c *SchemaDiffCmd) GetClusterNodes() []map[string]any   { return c.clusterNodes }
-func (c *SchemaDiffCmd) SetClusterNodes(cn []map[string]any) { c.clusterNodes = cn }
-
 func NewSchemaDiffTask() *SchemaDiffCmd {
-	return &SchemaDiffCmd{
-		Task: types.Task{
-			TaskID:     uuid.NewString(),
-			TaskType:   taskstore.TaskTypeSchemaDiff,
-			TaskStatus: taskstore.StatusPending,
-		},
-		BlockSize: config.DefaultBlockSize,
-		Ctx:       context.Background(),
-	}
+	return &SchemaDiffCmd{DiffCommand: newDiffCommand(taskstore.TaskTypeSchemaDiff)}
 }
 
 func (c *SchemaDiffCmd) parseSkipList() error {
@@ -261,6 +216,9 @@ func (c *SchemaDiffCmd) Validate() error {
 	return nil
 }
 
+// RunChecks finds the tables of the schema that all nodes have and the tables
+// that only some of them have. Every selected node must be available and must
+// have the schema.
 func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 	if !skipValidation {
 		if err := c.Validate(); err != nil {
@@ -279,22 +237,22 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 	// for example --nodes=all on a cluster with one active node, and such a
 	// run has nothing to compare. Keep this check before the first
 	// connection: otherwise an error from reading a node hides it.
-	if len(c.clusterNodes) < 2 {
-		return fmt.Errorf("schema-diff needs at least two nodes to compare, but %d node(s) were selected", len(c.clusterNodes))
+	if len(c.ClusterNodes) < 2 {
+		return fmt.Errorf("schema-diff needs at least two nodes to compare, but %d node(s) were selected", len(c.ClusterNodes))
 	}
 
 	// Query tables from every node and build a union.
-	nodeNames := make([]string, 0, len(c.clusterNodes))
+	nodeNames := make([]string, 0, len(c.ClusterNodes))
 	tablePresence := make(map[string]map[string]bool) // table -> {nodeName: true}
 	quotedOf := make(map[string]string)               // raw identifier -> quote_ident() form
 
-	for _, nodeInfo := range c.clusterNodes {
+	for _, nodeInfo := range c.ClusterNodes {
 		nodeName := nodeInfo["Name"].(string)
 		nodeNames = append(nodeNames, nodeName)
 
 		nodeWithDBInfo := make(map[string]any)
 		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, c.database)
+		utils.ApplyDatabaseCredentials(nodeWithDBInfo, c.Database)
 		if portVal, ok := nodeWithDBInfo["Port"]; ok {
 			if portFloat, isFloat := portVal.(float64); isFloat {
 				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
@@ -336,7 +294,7 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 			for raw, q := range quoted {
 				quotedOf[raw] = q
 			}
-		} else if !c.Quiet {
+		} else if !c.QuietMode {
 			logger.Info("could not quote identifiers for display on node %s (names will be printed unquoted): %v", nodeName, qerr)
 		}
 
@@ -472,14 +430,18 @@ func countStructureObjects(s *utils.RunSummary, tables []string, divs []schema.D
 	s.Counts.Identical = s.Counts.Compared - s.Counts.Different
 }
 
+// schemaObjectDiff compares the names of the tables, views, functions and
+// indexes of the schema between every two nodes and prints the result as
+// JSON. A difference is not an error. A node that cannot be read is left out,
+// and the comparison needs at least two nodes that can.
 func (task *SchemaDiffCmd) schemaObjectDiff() error {
 	var allNodeObjects []NodeSchemaReport
 
-	for _, nodeInfo := range task.clusterNodes {
+	for _, nodeInfo := range task.ClusterNodes {
 		nodeName := nodeInfo["Name"].(string)
 		nodeWithDBInfo := make(map[string]any)
 		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, task.database)
+		utils.ApplyDatabaseCredentials(nodeWithDBInfo, task.Database)
 		if portVal, ok := nodeWithDBInfo["Port"]; ok {
 			if portFloat, isFloat := portVal.(float64); isFloat {
 				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
@@ -522,7 +484,7 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 	// compares nothing and has no verdict, so it is an error.
 	if len(allNodeObjects) < 2 {
 		return fmt.Errorf("schema-diff could read %d of %d selected node(s), and it needs at least two nodes to compare",
-			len(allNodeObjects), len(task.clusterNodes))
+			len(allNodeObjects), len(task.ClusterNodes))
 	}
 
 	finalReport := make(map[string]NodeComparisonReport)
@@ -664,12 +626,12 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 		}
 	}()
 
-	for _, nodeInfo := range task.clusterNodes {
+	for _, nodeInfo := range task.ClusterNodes {
 		nodeName, _ := nodeInfo["Name"].(string)
 
 		nodeWithDBInfo := make(map[string]any)
 		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, task.database)
+		utils.ApplyDatabaseCredentials(nodeWithDBInfo, task.Database)
 		if portVal, ok := nodeWithDBInfo["Port"]; ok {
 			if portFloat, isFloat := portVal.(float64); isFloat {
 				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
@@ -694,7 +656,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 			}
 			compareTables = append(compareTables, t)
 		}
-		if len(skipped) > 0 && !task.Quiet {
+		if len(skipped) > 0 && !task.QuietMode {
 			logger.Info("Skipping %d table(s) excluded by --skip-tables/--skip-file in schema %s: %s",
 				len(skipped), task.SchemaName, strings.Join(skipped, ", "))
 		}
@@ -797,7 +759,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 	}
 
 	if worst == schema.ExitIdentical {
-		if !task.Quiet {
+		if !task.QuietMode {
 			logger.Info("schema structure diff: schema %s is identical across %d node(s)", task.SchemaName, len(conns))
 		}
 		return nil
@@ -835,8 +797,6 @@ func (task *SchemaDiffCmd) SchemaTableDiff() error {
 	}
 	defer func() { task.checksRun = false }()
 
-	// The command has its own field with the name of the cluster.
-	task.Task.ClusterName = task.ClusterName
 	start := taskstore.Record{
 		SchemaName: task.SchemaName,
 		TaskContext: map[string]any{
@@ -898,7 +858,7 @@ func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
 		}
 
 		if task.skipsTable(tableName) {
-			if !task.Quiet {
+			if !task.QuietMode {
 				logger.Info("Skipping table: %s", tableName)
 			}
 			skippedTables = append(skippedTables, fmt.Sprintf("%s.%s", task.SchemaName, tableName))
@@ -906,28 +866,13 @@ func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
 		}
 
 		qualifiedTableName := fmt.Sprintf("%s.%s", task.SchemaName, tableName)
-		if !task.Quiet {
+		if !task.QuietMode {
 			logger.Info("Diffing table: %s", qualifiedTableName)
 		}
 
 		tdTask := NewTableDiffTask()
-		tdTask.ClusterName = task.ClusterName
-		tdTask.DBName = task.DBName
-		tdTask.Nodes = task.Nodes
+		tdTask.inherit(task.Ctx, &task.DiffCommand)
 		tdTask.QualifiedTableName = qualifiedTableName
-		tdTask.ConcurrencyFactor = task.ConcurrencyFactor
-		tdTask.MaxConnections = task.MaxConnections
-		tdTask.BlockTimeout = task.BlockTimeout
-		tdTask.RunTimeout = task.RunTimeout
-		tdTask.BlockSize = task.BlockSize
-		tdTask.CompareUnitSize = task.CompareUnitSize
-		tdTask.Output = task.Output
-		tdTask.TableFilter = task.TableFilter
-		tdTask.OverrideBlockSize = task.OverrideBlockSize
-		tdTask.Slicer = task.Slicer
-		tdTask.QuietMode = task.Quiet
-		tdTask.Ctx = task.Ctx
-		tdTask.StoreOptions = task.StoreOptions
 
 		if err := tdTask.Validate(); err != nil {
 			logger.Warn("validation for table %s failed: %v", qualifiedTableName, err)
@@ -936,7 +881,7 @@ func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
 		}
 
 		if err := tdTask.RunChecks(true); err != nil {
-			if summary.SkipIfUnreadable(qualifiedTableName, err, task.Quiet) {
+			if summary.SkipIfUnreadable(qualifiedTableName, err, task.QuietMode) {
 				continue
 			}
 			logger.Warn("checks for table %s failed: %v", qualifiedTableName, err)
@@ -964,29 +909,16 @@ func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
 	return summary, summaryErr
 }
 
+// CloneForSchedule returns a new task with the options of task, for one run
+// of a schedule.
 func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd {
 	clone := NewSchemaDiffTask()
-	clone.ClusterName = task.ClusterName
-	clone.DBName = task.DBName
+	clone.inherit(ctx, &task.DiffCommand)
 	clone.SchemaName = task.SchemaName
-	clone.Nodes = task.Nodes
 	clone.SkipTables = task.SkipTables
 	clone.SkipFile = task.SkipFile
-	clone.Quiet = task.Quiet
 	clone.DDLOnly = task.DDLOnly
 	clone.Compare = task.Compare
-	clone.BlockSize = task.BlockSize
-	clone.ConcurrencyFactor = task.ConcurrencyFactor
-	clone.MaxConnections = task.MaxConnections
-	clone.BlockTimeout = task.BlockTimeout
-	clone.RunTimeout = task.RunTimeout
-	clone.CompareUnitSize = task.CompareUnitSize
-	clone.Output = task.Output
-	clone.TableFilter = task.TableFilter
-	clone.OverrideBlockSize = task.OverrideBlockSize
-	clone.Slicer = task.Slicer
-	clone.StoreOptions = task.StoreOptions
-	clone.Ctx = ctx
 	return clone
 }
 

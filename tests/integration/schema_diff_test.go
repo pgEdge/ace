@@ -32,7 +32,7 @@ func newTestSchemaDiffTask(schemaName, nodes string) *diff.SchemaDiffCmd {
 	task.SchemaName = schemaName
 	task.Nodes = nodes
 	task.Output = "json"
-	task.Quiet = true
+	task.QuietMode = true
 	task.SkipDBUpdate = true
 	task.BlockSize = 10000
 	task.ConcurrencyFactor = 1

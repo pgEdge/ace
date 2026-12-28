@@ -30,7 +30,8 @@ func useConfig(t *testing.T, c *config.Config) {
 // task waits for a connection.
 func TestMaxPoolSizeHasRoomForComparison(t *testing.T) {
 	// One comparison task per CPU.
-	task := &TableDiffTask{ConcurrencyFactor: 1}
+	task := NewTableDiffTask()
+	task.ConcurrencyFactor = 1
 	tasks := task.compareWorkers()
 	if tasks != runtime.NumCPU() {
 		t.Fatalf("compareWorkers = %d, want %d", tasks, runtime.NumCPU())
@@ -41,7 +42,8 @@ func TestMaxPoolSizeHasRoomForComparison(t *testing.T) {
 
 	// A very small concurrency factor still gives one comparison task and a
 	// pool of at least 4 connections.
-	task = &TableDiffTask{ConcurrencyFactor: 0.0001}
+	task = NewTableDiffTask()
+	task.ConcurrencyFactor = 0.0001
 	if got := task.compareWorkers(); got != 1 {
 		t.Errorf("compareWorkers with a tiny factor = %d, want 1", got)
 	}
@@ -61,7 +63,8 @@ func TestNodeLimits(t *testing.T) {
 		Nodes:   map[string]int{"demo.n1": 64},
 	}})
 
-	task := &TableDiffTask{ConcurrencyFactor: 16}
+	task := NewTableDiffTask()
+	task.ConcurrencyFactor = 16
 	task.ClusterName = "demo"
 	limits := task.nodeLimits(nodes)
 	if l := limits["n1"]; l.want != 64 || !l.set {
@@ -110,7 +113,8 @@ func TestNodeLimits(t *testing.T) {
 // user sets the limit, or when the server gave fewer connections than the
 // limit.
 func TestCompareTasks(t *testing.T) {
-	task := &TableDiffTask{ConcurrencyFactor: 64}
+	task := NewTableDiffTask()
+	task.ConcurrencyFactor = 64
 	all := task.compareWorkers()
 	if all < 8 {
 		t.Fatalf("compareWorkers = %d, want at least 8 for this test", all)
