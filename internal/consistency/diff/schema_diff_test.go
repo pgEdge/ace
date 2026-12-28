@@ -59,10 +59,9 @@ func TestParseSkipList_Empty(t *testing.T) {
 // TestParseSkipList_FromFlag verifies comma-separated tables in SkipTables are
 // split into individual entries. Schema-qualified entries are stripped.
 func TestParseSkipList_FromFlag(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipTables: "public.orders,public.audit_log,public.sessions",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "public.orders,public.audit_log,public.sessions"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -81,7 +80,9 @@ func TestParseSkipList_FromFlag(t *testing.T) {
 // skip file are read and stored correctly, with schema prefix stripped.
 func TestParseSkipList_FromFile(t *testing.T) {
 	path := writeSkipFile(t, "public.orders", "public.audit_log")
-	cmd := &SchemaDiffCmd{SchemaName: "public", SkipFile: path}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipFile = path
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -100,11 +101,10 @@ func TestParseSkipList_FromFile(t *testing.T) {
 // SkipFile are merged, with the flag entries first.
 func TestParseSkipList_FromBoth(t *testing.T) {
 	path := writeSkipFile(t, "public.from_file")
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipTables: "public.from_flag",
-		SkipFile:   path,
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "public.from_flag"
+	cmd.SkipFile = path
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -122,10 +122,9 @@ func TestParseSkipList_FromBoth(t *testing.T) {
 // TestParseSkipList_MissingFile verifies that a non-existent SkipFile path
 // returns an error rather than silently succeeding.
 func TestParseSkipList_MissingFile(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipFile:   filepath.Join(t.TempDir(), "does-not-exist.txt"),
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipFile = filepath.Join(t.TempDir(), "does-not-exist.txt")
 	if err := cmd.parseSkipList(); err == nil {
 		t.Fatal("expected error for missing skip file, got nil")
 	}
@@ -134,7 +133,9 @@ func TestParseSkipList_MissingFile(t *testing.T) {
 // TestParseSkipList_SingleEntry verifies a single table name with no comma
 // is stored as one entry (regression guard: Split("x", ",") -> ["x"]).
 func TestParseSkipList_SingleEntry(t *testing.T) {
-	cmd := &SchemaDiffCmd{SchemaName: "public", SkipTables: "public.orders"}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "public.orders"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -149,10 +150,9 @@ func TestParseSkipList_SingleEntry(t *testing.T) {
 // TestParseSkipList_UnqualifiedNames verifies that bare table names (without
 // schema prefix) pass through unchanged.
 func TestParseSkipList_UnqualifiedNames(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipTables: "orders,audit_log",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "orders,audit_log"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -170,10 +170,9 @@ func TestParseSkipList_UnqualifiedNames(t *testing.T) {
 // TestParseSkipList_WrongSchema verifies that a schema-qualified entry with a
 // mismatched schema returns an error.
 func TestParseSkipList_WrongSchema(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipTables: "other_schema.orders",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "other_schema.orders"
 	err := cmd.parseSkipList()
 	if err == nil {
 		t.Fatal("expected error for mismatched schema, got nil")
@@ -186,10 +185,9 @@ func TestParseSkipList_WrongSchema(t *testing.T) {
 // TestParseSkipList_MixedQualifiedAndBare verifies that a mix of
 // schema-qualified and bare table names is handled correctly.
 func TestParseSkipList_MixedQualifiedAndBare(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "myschema",
-		SkipTables: "myschema.orders,audit_log,myschema.sessions",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "myschema"
+	cmd.SkipTables = "myschema.orders,audit_log,myschema.sessions"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -207,10 +205,9 @@ func TestParseSkipList_MixedQualifiedAndBare(t *testing.T) {
 // TestParseSkipList_WhitespaceHandling verifies that leading/trailing
 // whitespace is trimmed and empty entries are dropped.
 func TestParseSkipList_WhitespaceHandling(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipTables: " orders , public.audit_log ",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = " orders , public.audit_log "
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -229,7 +226,9 @@ func TestParseSkipList_WhitespaceHandling(t *testing.T) {
 // are silently ignored.
 func TestParseSkipList_EmptyLinesInFile(t *testing.T) {
 	path := writeSkipFile(t, "orders", "", "audit_log", "")
-	cmd := &SchemaDiffCmd{SchemaName: "public", SkipFile: path}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipFile = path
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -242,7 +241,9 @@ func TestParseSkipList_EmptyLinesInFile(t *testing.T) {
 // TestParseSkipList_TrailingComma verifies that a trailing comma doesn't create
 // a phantom empty entry.
 func TestParseSkipList_TrailingComma(t *testing.T) {
-	cmd := &SchemaDiffCmd{SchemaName: "public", SkipTables: "orders,"}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "orders,"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -257,10 +258,9 @@ func TestParseSkipList_TrailingComma(t *testing.T) {
 // TestParseSkipList_EmptyTableAfterSchema verifies that a schema-qualified
 // entry with an empty table name (e.g. "public.") returns an error.
 func TestParseSkipList_EmptyTableAfterSchema(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		SchemaName: "public",
-		SkipTables: "public.",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "public."
 	err := cmd.parseSkipList()
 	if err == nil {
 		t.Fatal("expected error for empty table name after schema qualifier, got nil")
@@ -581,7 +581,9 @@ func TestSchemaObjectCountsSkipTables(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := &SchemaDiffCmd{SchemaName: "public", SkipTables: tt.skip}
+			cmd := NewSchemaDiffTask()
+			cmd.SchemaName = "public"
+			cmd.SkipTables = tt.skip
 			if err := cmd.parseSkipList(); err != nil {
 				t.Fatalf("parseSkipList: %v", err)
 			}
@@ -609,7 +611,9 @@ func TestSchemaObjectCountsSkipTables(t *testing.T) {
 // could not be read then makes the run partial, as it does when there are
 // objects. A single report compares nothing and gives no verdict.
 func TestSchemaObjectCountsNoObjects(t *testing.T) {
-	cmd := &SchemaDiffCmd{SchemaName: "public", SkipTables: "public.excluded"}
+	cmd := NewSchemaDiffTask()
+	cmd.SchemaName = "public"
+	cmd.SkipTables = "public.excluded"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("parseSkipList: %v", err)
 	}

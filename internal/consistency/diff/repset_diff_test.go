@@ -26,7 +26,7 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestRepsetDiffCmd_Validate(t *testing.T) {
-	cluster := newDiffCommand(taskstore.TaskTypeRepsetDiff)
+	cluster := newTableSetCommand(taskstore.TaskTypeRepsetDiff)
 	cluster.ClusterName = "test_cluster"
 	tests := []struct {
 		name        string
@@ -42,13 +42,13 @@ func TestRepsetDiffCmd_Validate(t *testing.T) {
 		},
 		{
 			name:        "missing repset name",
-			cmd:         RepsetDiffCmd{DiffCommand: cluster},
+			cmd:         RepsetDiffCmd{TableSetCommand: cluster},
 			wantErr:     true,
 			errContains: "repset name is required",
 		},
 		{
 			name: "valid",
-			cmd:  RepsetDiffCmd{DiffCommand: cluster, RepsetName: "default"},
+			cmd:  RepsetDiffCmd{TableSetCommand: cluster, RepsetName: "default"},
 		},
 	}
 
@@ -84,7 +84,8 @@ func TestRepsetDiffCmd_ParseSkipList_Empty(t *testing.T) {
 }
 
 func TestRepsetDiffCmd_ParseSkipList_FromFlag(t *testing.T) {
-	cmd := &RepsetDiffCmd{SkipTables: "orders,audit_log,sessions"}
+	cmd := NewRepsetDiffTask()
+	cmd.SkipTables = "orders,audit_log,sessions"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -93,7 +94,8 @@ func TestRepsetDiffCmd_ParseSkipList_FromFlag(t *testing.T) {
 
 func TestRepsetDiffCmd_ParseSkipList_FromFile(t *testing.T) {
 	path := writeRepsetSkipFile(t, "orders", "audit_log")
-	cmd := &RepsetDiffCmd{SkipFile: path}
+	cmd := NewRepsetDiffTask()
+	cmd.SkipFile = path
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -102,7 +104,9 @@ func TestRepsetDiffCmd_ParseSkipList_FromFile(t *testing.T) {
 
 func TestRepsetDiffCmd_ParseSkipList_FromBoth(t *testing.T) {
 	path := writeRepsetSkipFile(t, "from_file")
-	cmd := &RepsetDiffCmd{SkipTables: "from_flag", SkipFile: path}
+	cmd := NewRepsetDiffTask()
+	cmd.SkipTables = "from_flag"
+	cmd.SkipFile = path
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -110,9 +114,8 @@ func TestRepsetDiffCmd_ParseSkipList_FromBoth(t *testing.T) {
 }
 
 func TestRepsetDiffCmd_ParseSkipList_MissingFile(t *testing.T) {
-	cmd := &RepsetDiffCmd{
-		SkipFile: filepath.Join(t.TempDir(), "does-not-exist.txt"),
-	}
+	cmd := NewRepsetDiffTask()
+	cmd.SkipFile = filepath.Join(t.TempDir(), "does-not-exist.txt")
 	if err := cmd.parseSkipList(); err == nil {
 		t.Fatal("expected error for missing skip file, got nil")
 	}
@@ -122,7 +125,8 @@ func TestRepsetDiffCmd_ParseSkipList_MissingFile(t *testing.T) {
 // names pass through unchanged. Unlike SchemaDiffCmd, repset's parseSkipList
 // does NOT strip the schema prefix.
 func TestRepsetDiffCmd_ParseSkipList_SchemaQualified(t *testing.T) {
-	cmd := &RepsetDiffCmd{SkipTables: "public.orders,myschema.audit_log"}
+	cmd := NewRepsetDiffTask()
+	cmd.SkipTables = "public.orders,myschema.audit_log"
 	if err := cmd.parseSkipList(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

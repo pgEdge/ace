@@ -165,8 +165,17 @@ func TestCloneForScheduleKeepsOptions(t *testing.T) {
 		c.DiffOptions = opts
 		c.StoreOptions = store
 	}
+	sd.SkipTables, sd.SkipFile = "a,b", "skip.txt"
+	rd.SkipTables, rd.SkipFile = "s.a,s.b", "skip.txt"
 	type ctxKey struct{}
 	ctx := context.WithValue(context.Background(), ctxKey{}, 1)
+	for _, pair := range [][2]*TableSetCommand{
+		{&sd.TableSetCommand, &sd.CloneForSchedule(ctx).TableSetCommand},
+		{&rd.TableSetCommand, &rd.CloneForSchedule(ctx).TableSetCommand},
+	} {
+		require.Equal(t, pair[0].SkipTables, pair[1].SkipTables)
+		require.Equal(t, pair[0].SkipFile, pair[1].SkipFile)
+	}
 	for name, pair := range map[string][2]*DiffCommand{
 		"table-diff":  {&td.DiffCommand, &td.CloneForSchedule(ctx).DiffCommand},
 		"schema-diff": {&sd.DiffCommand, &sd.CloneForSchedule(ctx).DiffCommand},

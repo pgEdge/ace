@@ -12,14 +12,11 @@
 package diff
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,24 +42,14 @@ const (
 type SchemaDiffCmd struct {
 	// With Compare set to CompareStructure, Output json prints the findings
 	// as JSON instead of text, and html is refused.
-	DiffCommand
+	TableSetCommand
 
 	SchemaName string
-	SkipTables string
-	SkipFile   string
 	DDLOnly    bool
 	// Compare selects what schema-diff compares: CompareData (the default,
 	// per-table data diff) or CompareStructure (structural comparison via
 	// internal/consistency/schema).
 	Compare string
-	// RunSummary, when it is set, gets the outcome of each object of the
-	// run.
-	RunSummary *utils.RunSummary
-
-	skipTablesList []string
-	// tableList and missingTables are what RunChecks found.
-	tableList     []string
-	missingTables []MissingTableInfo
 }
 
 type SchemaObjects struct {
@@ -91,58 +78,35 @@ type NodeDiff struct {
 	ExtraObjects   SchemaObjects `json:"extra_objects"`
 }
 
+// NewSchemaDiffTask returns a task that compares one schema, with a new task
+// ID and the default options.
 func NewSchemaDiffTask() *SchemaDiffCmd {
-	return &SchemaDiffCmd{DiffCommand: newDiffCommand(taskstore.TaskTypeSchemaDiff)}
+	return &SchemaDiffCmd{TableSetCommand: newTableSetCommand(taskstore.TaskTypeSchemaDiff)}
 }
 
+// parseSkipList reads the tables to skip. An entry can be a table or
+// schema.table, where the schema must be the one that the run compares. The
+// list has the names without the schema.
 func (c *SchemaDiffCmd) parseSkipList() error {
-	var raw []string
-	if c.SkipTables != "" {
-		raw = append(raw, strings.Split(c.SkipTables, ",")...)
+	if err := c.TableSetCommand.parseSkipList(); err != nil {
+		return err
 	}
-	if c.SkipFile != "" {
-		file, err := os.Open(c.SkipFile)
-		if err != nil {
-			return fmt.Errorf("could not open skip file: %w", err)
-		}
-		defer file.Close()
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			raw = append(raw, scanner.Text())
-		}
-		if err := scanner.Err(); err != nil {
-			return fmt.Errorf("error reading skip file: %w", err)
-		}
-	}
-
-	// Normalize entries: accept both "table" and "schema.table" forms.
-	// If schema-qualified, the schema must match c.SchemaName.
-	tables := make([]string, 0, len(raw))
-	for _, entry := range raw {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
+	for i, entry := range c.skipTablesList {
+		schemaName, table, qualified := strings.Cut(entry, ".")
+		if !qualified {
 			continue
 		}
-		if parts := strings.SplitN(entry, ".", 2); len(parts) == 2 {
-			if parts[0] != c.SchemaName {
-				return fmt.Errorf("skip table %q: schema %q does not match target schema %q",
-					entry, parts[0], c.SchemaName)
-			}
-			entry = strings.TrimSpace(parts[1])
-			if entry == "" {
-				return fmt.Errorf("skip table %q: missing table name after schema qualifier", parts[0]+".")
-			}
+		if schemaName != c.SchemaName {
+			return fmt.Errorf("skip table %q: schema %q does not match target schema %q",
+				entry, schemaName, c.SchemaName)
 		}
-		tables = append(tables, entry)
+		table = strings.TrimSpace(table)
+		if table == "" {
+			return fmt.Errorf("skip table %q: missing table name after schema qualifier", schemaName+".")
+		}
+		c.skipTablesList[i] = table
 	}
-	c.skipTablesList = tables
 	return nil
-}
-
-// skipsTable reports whether --skip-tables or --skip-file names the table
-// name. The name has no schema.
-func (c *SchemaDiffCmd) skipsTable(name string) bool {
-	return slices.Contains(c.skipTablesList, name)
 }
 
 // resolveCompareMode settles c.Compare before anything else runs.
@@ -162,8 +126,10 @@ func (c *SchemaDiffCmd) resolveCompareMode() error {
 	return nil
 }
 
+// Validate checks the common options, the schema name, the mode of the
+// comparison and the node names. It does not connect to a node.
 func (c *SchemaDiffCmd) Validate() error {
-	if err := c.DiffCommand.Validate(); err != nil {
+	if err := c.TableSetCommand.Validate(); err != nil {
 		return err
 	}
 	if c.SchemaName == "" {
@@ -790,74 +756,16 @@ func (task *SchemaDiffCmd) compareSchema() (DiffSummary, error) {
 	case task.DDLOnly:
 		return DiffSummary{}, task.schemaObjectDiff()
 	default:
-		return task.diffTables()
+		return task.diffTables("Schema diff", "schema "+task.SchemaName, task.SchemaName+".")
 	}
-}
-
-// diffTables runs a table-diff for each table of the schema and returns the
-// outcome of the tables.
-func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
-	var skippedTables []string
-	var summary DiffSummary
-
-	for _, tableName := range task.tableList {
-		// When the context of the command is done, for example after a
-		// signal, stop the whole command, not only the current table.
-		if stopCause(task.Ctx) != nil {
-			break
-		}
-
-		if task.skipsTable(tableName) {
-			if !task.QuietMode {
-				logger.Info("Skipping table: %s", tableName)
-			}
-			skippedTables = append(skippedTables, fmt.Sprintf("%s.%s", task.SchemaName, tableName))
-			continue
-		}
-
-		qualifiedTableName := fmt.Sprintf("%s.%s", task.SchemaName, tableName)
-		if !task.QuietMode {
-			logger.Info("Diffing table: %s", qualifiedTableName)
-		}
-
-		tdTask := NewTableDiffTask()
-		tdTask.inherit(task.Ctx, &task.DiffCommand)
-		tdTask.QualifiedTableName = qualifiedTableName
-
-		if err := Run(tdTask); err != nil {
-			// The report of a table has only the reason, not the step.
-			err = errors.Unwrap(err)
-			if summary.SkipIfUnreadable(qualifiedTableName, err, task.QuietMode) {
-				continue
-			}
-			logger.Warn("table-diff of %s failed: %v", qualifiedTableName, err)
-			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
-			continue
-		}
-
-		summary.AddCompared(qualifiedTableName, tdTask)
-	}
-
-	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)
-	summary.MissingTables = task.missingTables
-	if task.RunSummary != nil {
-		summary.FillRunSummary(task.RunSummary)
-	}
-	summaryErr := summary.PrintAndFinalize("Schema diff", "schema "+task.SchemaName)
-	if cause := stopCause(task.Ctx); cause != nil {
-		return summary, fmt.Errorf("schema diff stopped before all tables were compared: %w", cause)
-	}
-	return summary, summaryErr
 }
 
 // CloneForSchedule returns a new task with the options of task, for one run
 // of a schedule.
 func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd {
 	clone := NewSchemaDiffTask()
-	clone.inherit(ctx, &task.DiffCommand)
+	clone.inherit(ctx, &task.TableSetCommand)
 	clone.SchemaName = task.SchemaName
-	clone.SkipTables = task.SkipTables
-	clone.SkipFile = task.SkipFile
 	clone.DDLOnly = task.DDLOnly
 	clone.Compare = task.Compare
 	return clone
