@@ -94,6 +94,7 @@ func TestCommandsRefuseWrongCommonOptions(t *testing.T) {
 		{"block timeout", func(c *DiffCommand) { c.BlockTimeout = intPtr(-5) }, "block_timeout"},
 		{"run timeout", func(c *DiffCommand) { c.RunTimeout = intPtr(-5) }, "run_timeout"},
 		{"slicer", func(c *DiffCommand) { c.Slicer = "bogus" }, "bogus"},
+		{"negative block", func(c *DiffCommand) { c.BlockSize, c.OverrideBlockSize = -5, true }, "should be > 0"},
 		{"small block", func(c *DiffCommand) { c.BlockSize = 10 }, "should be >= 1000"},
 		{"large block", func(c *DiffCommand) { c.BlockSize = 1000000 }, "should be <= 100000"},
 		{"concurrency", func(c *DiffCommand) { c.ConcurrencyFactor = 10 }, "concurrency_factor"},
@@ -125,16 +126,43 @@ func TestCommandsRefuseWrongCommonOptions(t *testing.T) {
 func TestBlockSizeLimits(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.TableDiff.MinBlockSize = 1000
-	useConfig(t, cfg)
 
 	c := newDiffCommand(taskstore.TaskTypeTableDiff)
 	c.ClusterName = "c"
 	c.BlockSize = 5000000
-	require.NoError(t, c.Validate())
+	require.NoError(t, c.checkOptions(cfg))
 	c.BlockSize = 10
-	require.Error(t, c.Validate())
+	require.Error(t, c.checkOptions(cfg))
 	c.OverrideBlockSize = true
-	require.NoError(t, c.Validate())
+	require.NoError(t, c.checkOptions(cfg))
+}
+
+// An option that a job or a request does not give comes from the
+// configuration, and if it is not there either, from the default.
+func TestCompleteOptions(t *testing.T) {
+	var opts DiffOptions
+	opts.Complete(nil)
+	want := DiffOptions{
+		BlockSize:         config.DefaultBlockSize,
+		ConcurrencyFactor: config.DefaultConcurrencyFactor,
+	}
+	require.Equal(t, want, opts)
+
+	opts = DiffOptions{}
+	opts.Complete(&config.Config{})
+	require.Equal(t, want, opts)
+
+	cfg := &config.Config{TableDiff: config.DiffConfig{
+		DiffBlockSize: 5000, ConcurrencyFactor: 0.25,
+	}}
+	opts = DiffOptions{}
+	opts.Complete(cfg)
+	require.Equal(t, DiffOptions{BlockSize: 5000, ConcurrencyFactor: 0.25}, opts)
+
+	given := DiffOptions{BlockSize: 700, ConcurrencyFactor: 2}
+	opts = given
+	opts.Complete(cfg)
+	require.Equal(t, given, opts)
 }
 
 // A run of a schedule has every option of the command, and its own task ID.
@@ -163,6 +191,7 @@ func TestCloneForScheduleKeepsOptions(t *testing.T) {
 	for _, c := range []*DiffCommand{&td.DiffCommand, &sd.DiffCommand, &rd.DiffCommand} {
 		c.ClusterName = "c"
 		c.DiffOptions = opts
+		c.Nodes = "n1,n2"
 		c.StoreOptions = store
 	}
 	sd.SkipTables, sd.SkipFile = "a,b", "skip.txt"
@@ -185,6 +214,7 @@ func TestCloneForScheduleKeepsOptions(t *testing.T) {
 			original, clone := pair[0], pair[1]
 			require.Equal(t, "c", clone.ClusterName)
 			require.Equal(t, opts, clone.DiffOptions)
+			require.Equal(t, "n1,n2", clone.Nodes)
 			require.Equal(t, store, clone.StoreOptions)
 			require.Equal(t, ctx, clone.Ctx)
 			require.Equal(t, original.TaskType, clone.TaskType)

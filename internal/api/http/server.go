@@ -97,12 +97,12 @@ func New(cfg *config.Config) (*APIServer, error) {
 // path.
 func (s *APIServer) taskHandlers() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"/api/v1/table-diff":           taskHandler(s, "table-diff", s.prepareTableDiff),
+		"/api/v1/table-diff":           taskHandler(s, "table-diff", prepareTableDiff),
 		"/api/v1/table-rerun":          taskHandler(s, "table-rerun", prepareTableRerun),
 		"/api/v1/table-repair":         taskHandler(s, "table-repair", prepareTableRepair),
 		"/api/v1/spock-diff":           taskHandler(s, "spock-diff", prepareSpockDiff),
-		"/api/v1/schema-diff":          taskHandler(s, "schema-diff", s.prepareSchemaDiff),
-		"/api/v1/repset-diff":          taskHandler(s, "repset-diff", s.prepareRepsetDiff),
+		"/api/v1/schema-diff":          taskHandler(s, "schema-diff", prepareSchemaDiff),
+		"/api/v1/repset-diff":          taskHandler(s, "repset-diff", prepareRepsetDiff),
 		"/api/v1/mtree/init":           taskHandler(s, "mtree init", prepareMtreeInit),
 		"/api/v1/mtree/teardown":       taskHandler(s, "mtree teardown", prepareMtreeTeardown),
 		"/api/v1/mtree/teardown-table": taskHandler(s, "mtree teardown-table", prepareMtreeTeardownTable),

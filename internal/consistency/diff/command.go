@@ -14,6 +14,7 @@ package diff
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	utils "github.com/pgedge/ace/pkg/common"
@@ -60,32 +61,53 @@ func Run(cmd Command) error {
 
 // DiffOptions are the options that every command that compares rows has.
 // schema-diff and repset-diff give them to the table-diff of each table.
+//
+// The names in the tags are the names of the options in a job and in the HTTP
+// API. The flag of the command line is the same name with dashes.
 type DiffOptions struct {
-	DBName string
-	// Nodes is a list of node names with commas between them, or all.
-	Nodes string
+	DBName string `json:"dbname"`
 
-	BlockSize         int
-	OverrideBlockSize bool
+	BlockSize         int  `json:"block_size"`
+	OverrideBlockSize bool `json:"override_block_size"`
 	// Slicer is the way to cut a table into blocks: auto, cutter or sample.
 	// Empty means table_diff.slicer from the config, or auto.
-	Slicer            string
-	ConcurrencyFactor float64
-	MaxConnections    int
+	Slicer            string  `json:"slicer"`
+	ConcurrencyFactor float64 `json:"concurrency_factor"`
+	MaxConnections    int     `json:"max_connections"`
 	// BlockTimeout and RunTimeout limit, in seconds, one query on one block
 	// and the whole run of one table. nil means the value from ace.yaml; 0
 	// means no limit.
-	BlockTimeout *int
-	RunTimeout   *int
+	BlockTimeout *int `json:"block_timeout"`
+	RunTimeout   *int `json:"run_timeout"`
 	// CompareUnitSize is no longer used. It is kept so that old settings,
 	// jobs and API requests still work, and a run warns about it.
-	CompareUnitSize int
+	CompareUnitSize int `json:"compare_unit_size"`
 
-	TableFilter string
+	TableFilter string `json:"table_filter"`
 	// Output is the report to write next to the result of each table: none,
 	// json or html.
-	Output    string
-	QuietMode bool
+	Output    string `json:"output"`
+	QuietMode bool   `json:"quiet"`
+}
+
+// Complete sets the options that a job or a request does not give: to the
+// value from cfg, or to the default if cfg has none.
+func (o *DiffOptions) Complete(cfg *config.Config) {
+	var defaults config.DiffConfig
+	if cfg != nil {
+		defaults = cfg.TableDiff
+	}
+	o.DBName = strings.TrimSpace(o.DBName)
+	o.TableFilter = strings.TrimSpace(o.TableFilter)
+	if o.BlockSize == 0 {
+		o.BlockSize = defaults.BlockSize()
+	}
+	if o.ConcurrencyFactor == 0 {
+		o.ConcurrencyFactor = defaults.ConcurrencyFactor
+	}
+	if o.ConcurrencyFactor == 0 {
+		o.ConcurrencyFactor = config.DefaultConcurrencyFactor
+	}
 }
 
 // DiffCommand is the common part of the commands that compare rows: the
@@ -95,6 +117,11 @@ type DiffCommand struct {
 	types.DerivedFields
 	taskstore.StoreOptions
 	DiffOptions
+
+	// Nodes is a list of node names with commas between them, or all. It is
+	// not in the options because a job and a request give the list in
+	// different forms.
+	Nodes string
 
 	ClientRole string
 
@@ -121,26 +148,28 @@ func newDiffCommand(taskType string) DiffCommand {
 // Common returns the common part of the command that embeds c.
 func (c *DiffCommand) Common() *DiffCommand { return c }
 
-// inherit takes the cluster, the options and the task store of parent. The
-// task ID and everything that a run of parent found stay with parent.
+// inherit takes the cluster, the nodes, the options and the task store of
+// parent. The task ID and everything that a run of parent found stay with
+// parent.
 func (c *DiffCommand) inherit(ctx context.Context, parent *DiffCommand) {
 	c.ClusterName = parent.ClusterName
 	c.DiffOptions = parent.DiffOptions
+	c.Nodes = parent.Nodes
 	c.StoreOptions = parent.StoreOptions
 	c.ClientRole = parent.ClientRole
 	c.Ctx = ctx
 }
 
-// Validate checks the cluster name and the options. It writes the slicer and
-// the output that the run uses to the options, also when they come from the
-// configuration file or from the default. A command that has more options
-// checks them after these.
-func (c *DiffCommand) Validate() error {
+// checkOptions checks the cluster name and the options with the configuration
+// cfg, which can be nil. It writes the slicer and the output that the run uses
+// to the options, also when they come from cfg or from the default. It does not
+// read a file or connect to a node. A command that has more options checks them
+// after these.
+func (c *DiffCommand) checkOptions(cfg *config.Config) error {
 	if c.ClusterName == "" {
 		return fmt.Errorf("cluster name is required")
 	}
 
-	cfg := config.Get()
 	if c.MaxConnections < 0 || c.MaxConnections > config.MaxConnectionsPerNode {
 		return fmt.Errorf("max_connections must be between 1 and %d (or 0 to take the value from the configuration file), got %d",
 			config.MaxConnectionsPerNode, c.MaxConnections)
@@ -148,7 +177,7 @@ func (c *DiffCommand) Validate() error {
 	if err := cfg.CheckConnectionLimits(); err != nil {
 		return err
 	}
-	if _, _, err := c.timeLimits(); err != nil {
+	if _, _, err := c.timeLimits(cfg); err != nil {
 		return err
 	}
 
@@ -158,6 +187,9 @@ func (c *DiffCommand) Validate() error {
 	}
 	c.Slicer = method
 
+	if c.BlockSize <= 0 {
+		return fmt.Errorf("block row size should be > 0")
+	}
 	if cfg != nil && !c.OverrideBlockSize {
 		if limit := cfg.TableDiff.MaxBlockSize; limit > 0 && c.BlockSize > limit {
 			return fmt.Errorf("block row size should be <= %d", limit)

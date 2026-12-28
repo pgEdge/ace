@@ -83,7 +83,9 @@ schedule_config:
 Key points:
 
 - `type` is optional when the target is unambiguous (for example, providing `table_name` implies `table-diff`).
-- The `args` map mirrors CLI flags using snake_case keys (`block_size`, `concurrency_factor`, `override_block_size`, `table_filter`, etc.).
+- The `args` map takes the options of the command: the names of its CLI flags with `_` in place of `-` (`block_size`, `concurrency_factor`, `block_timeout`, `table_filter`, etc.). It also takes `skip_db_update` and `taskstore_path`, which control the record of the task. A schedule cannot use `ddl_only` or `compare: structure`.
+- ACE refuses a configuration if `args` of an enabled job has an unknown key, a value of a wrong type, for example `block_size: "5000"`, or a value that the command cannot use, for example `block_size: -1`. The name of the table or of the schema and the values that the job takes from `table_diff` in `ace.yaml` are checked too. A process that runs the scheduler then exits with an error at the start, together with its API server; on a reload it keeps the configuration that is in use. To run the API server independently of the jobs, use two processes: `ace server`, which does not check the jobs, and `ace start --component=scheduler`. A key without a value (`block_size:`) is the same as a missing key.
+- Put the value of a text option in quotes if it looks like a number, a boolean or a date, for example `against_origin: "3"` or `dbname: "2026"`. Without quotes, YAML does not read such a value as text.
 - Each entry in `schedule_config` must reference a job from `schedule_jobs`. Exactly one of `run_frequency` or `crontab_schedule` must be set, and `enabled` controls whether the scheduler registers the job.
 - Jobs run once immediately and then follow the defined cadence. Failures are logged; ACE keeps the schedule alive unless you stop it.
 

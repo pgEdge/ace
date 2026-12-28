@@ -20,7 +20,7 @@ import (
 // limit is reached when the count gets to it, and a block that was in work
 // at that moment still adds its rows to the count.
 func TestCountDiffRowsSharedLimit(t *testing.T) {
-	task := &TableDiffTask{MaxDiffRows: 3}
+	task := &TableDiffTask{TableDiffOptions: TableDiffOptions{MaxDiffRows: 3}}
 
 	task.countDiffRows(2)
 	if task.diffLimitReached() {

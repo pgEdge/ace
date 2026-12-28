@@ -677,3 +677,28 @@ func TestSchemaObjectDiffTooFewReadableNodes(t *testing.T) {
 		t.Fatalf("compared = %d, want 0", s.Counts.Compared)
 	}
 }
+
+// A run that starts no table-diff does not check the settings that only a
+// table-diff uses.
+func TestSchemaDiffChecksTableDiffOnlyForRows(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.TableDiff.MaxHTMLRows = -1
+	for _, tc := range []struct {
+		name    string
+		opts    SchemaDiffOptions
+		refused bool
+	}{
+		{"rows", SchemaDiffOptions{}, true},
+		{"ddl only", SchemaDiffOptions{DDLOnly: true}, false},
+		{"structure", SchemaDiffOptions{Compare: CompareStructure}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := NewSchemaDiffTask()
+			cmd.ClusterName, cmd.SchemaName, cmd.Nodes = "c", "s", "n1,n2"
+			cmd.SchemaDiffOptions = tc.opts
+			if err := cmd.CheckOptions(cfg); (err != nil) != tc.refused {
+				t.Fatalf("got error %v, want an error: %v", err, tc.refused)
+			}
+		})
+	}
+}

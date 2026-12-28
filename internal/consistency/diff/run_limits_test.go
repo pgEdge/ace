@@ -110,9 +110,6 @@ func intPtr(v int) *int { return &v }
 // TestTimeLimits checks that a limit set in the options wins over ace.yaml,
 // that 0 means no limit, and that a negative value is an error.
 func TestTimeLimits(t *testing.T) {
-	prev := config.Get()
-	defer config.Set(prev)
-
 	cases := []struct {
 		name       string
 		cfg        config.DiffConfig
@@ -135,8 +132,7 @@ func TestTimeLimits(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			config.Set(&config.Config{TableDiff: tc.cfg})
-			block, run, err := tc.opts.timeLimits()
+			block, run, err := tc.opts.timeLimits(&config.Config{TableDiff: tc.cfg})
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected an error")

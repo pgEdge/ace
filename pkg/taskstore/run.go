@@ -25,12 +25,12 @@ import (
 // StoreOptions say where a task writes its record.
 type StoreOptions struct {
 	// SkipDBUpdate turns the record of the task off.
-	SkipDBUpdate bool
+	SkipDBUpdate bool `json:"skip_db_update"`
 	// TaskStore is the open store to use. The task does not close it.
-	TaskStore *Store
+	TaskStore *Store `json:"-"`
 	// TaskStorePath is the database to open when TaskStore is nil. Empty
 	// means the default database.
-	TaskStorePath string
+	TaskStorePath string `json:"taskstore_path"`
 }
 
 // errNoResult is the error of a run that ended with a panic.

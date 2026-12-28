@@ -21,20 +21,26 @@ import (
 	"strings"
 
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 )
+
+// TableSetOptions are the options of the commands that compare many tables.
+type TableSetOptions struct {
+	// SkipTables is a list of tables with commas between them, and SkipFile
+	// is a file with one table on each line. The run skips the tables of
+	// both.
+	SkipTables string `json:"skip_tables"`
+	SkipFile   string `json:"skip_file"`
+}
 
 // TableSetCommand is the common part of the commands that compare many
 // tables: the tables to skip, the tables that the checks found, and the loop
 // that compares them one after another.
 type TableSetCommand struct {
 	DiffCommand
+	TableSetOptions
 
-	// SkipTables is a list of tables with commas between them, and SkipFile
-	// is a file with one table on each line. The run skips the tables of
-	// both.
-	SkipTables string
-	SkipFile   string
 	// RunSummary, when it is set, gets the outcome of each object of the
 	// run.
 	RunSummary *utils.RunSummary
@@ -55,8 +61,7 @@ func newTableSetCommand(taskType string) TableSetCommand {
 // inherit takes the options of parent, for one run of a schedule.
 func (c *TableSetCommand) inherit(ctx context.Context, parent *TableSetCommand) {
 	c.DiffCommand.inherit(ctx, &parent.DiffCommand)
-	c.SkipTables = parent.SkipTables
-	c.SkipFile = parent.SkipFile
+	c.TableSetOptions = parent.TableSetOptions
 }
 
 // parseSkipList reads the tables of SkipTables and SkipFile, as the user
@@ -93,6 +98,23 @@ func (c *TableSetCommand) skipsTable(name string) bool {
 	return slices.Contains(c.skipTablesList, name)
 }
 
+// newTableDiff returns the table-diff of one table with the options of c.
+// table is the full name of the table.
+func (c *TableSetCommand) newTableDiff(table string) *TableDiffTask {
+	task := NewTableDiffTask()
+	task.inherit(c.Ctx, &c.DiffCommand)
+	task.QualifiedTableName = table
+	return task
+}
+
+// checkTableDiff checks with the configuration cfg that the table-diff of a
+// table in schema accepts the options of c. The names of the tables are not
+// known before the run connects to the nodes, so the check uses a name that
+// stands for any table.
+func (c *TableSetCommand) checkTableDiff(cfg *config.Config, schema string) error {
+	return c.newTableDiff(schema + ".table").CheckOptions(cfg)
+}
+
 // diffTables runs a table-diff for each table of tableList, prints a summary
 // and returns the outcome of the tables. prefix makes a full table name from
 // a name of the list. title names the command and target the set of tables in
@@ -120,9 +142,7 @@ func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary,
 			logger.Info("Diffing table: %s", table)
 		}
 
-		task := NewTableDiffTask()
-		task.inherit(c.Ctx, &c.DiffCommand)
-		task.QualifiedTableName = table
+		task := c.newTableDiff(table)
 		if err := Run(task); err != nil {
 			// The report of a table has only the reason, not the step.
 			err = errors.Unwrap(err)
