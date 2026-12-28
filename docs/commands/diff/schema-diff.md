@@ -30,6 +30,7 @@ table instead of its data or its mere presence.
 | `--compare-unit-size <int>` | `-u` | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `--output <none\|json\|html>` | `-o` | The report to write next to the result directory of each table: `none`, `json` or `html`. Default `none`. With `--compare=structure`, `json` prints the findings as JSON and `html` is refused (see below). |
 | `--slicer <auto\|cutter\|sample>` |  | How to cut each table into blocks; see `table-diff`. | `table_diff.slicer`, or `auto` |
+| `--table-filter <WHERE>` | `-F` | Optional SQL `WHERE` clause applied to every table on every node before hashing. A table that does not have a column of the clause cannot be compared. |  |
 | `--override-block-size` | `-B` | Allow block sizes outside `ace.yaml` guardrails. |
 | `--block-timeout <int>` |  | Time limit in seconds for one query on one block of a table. `0` means no limit. | `table_diff.block_timeout`, or `60` |
 | `--run-timeout <int>` |  | Time limit in seconds for the diff of each table, counted for each table on its own. `0` means no limit. | `table_diff.run_timeout`, or `0` |

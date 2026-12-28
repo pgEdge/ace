@@ -11,7 +11,6 @@ import (
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/mtree"
 	"github.com/pgedge/ace/internal/consistency/repair"
-	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
@@ -217,21 +216,20 @@ func prepareTableRerun(env taskEnv, req *tableRerunRequest) (*apiTask, error) {
 	if err != nil {
 		return nil, err
 	}
-	output, err := utils.NormalizeDiffOutput(req.Output)
-	if err != nil {
-		return nil, err
-	}
 
 	task := diff.NewTableDiffTask()
 	task.Mode = "rerun"
 	task.ClusterName = env.cluster
 	task.DiffFilePath = diffFile
-	task.Output = output
+	task.Output = req.Output
 	task.DBName = strings.TrimSpace(req.DBName)
 	task.Nodes = env.nodes
 	task.QuietMode = req.Quiet
 	task.ClientRole = env.role
 	task.StoreOptions = env.store
+	if err := task.CheckRerunOptions(config.Get()); err != nil {
+		return nil, err
+	}
 	return &apiTask{id: task.TaskID, run: func(ctx context.Context) error {
 		task.Ctx = ctx
 		return task.ExecuteTask()
