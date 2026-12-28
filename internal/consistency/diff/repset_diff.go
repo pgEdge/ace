@@ -65,9 +65,9 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 		return fmt.Errorf("no nodes found in cluster config")
 	}
 
-	// Query repset tables from every node that has the repset and build a union.
-	// In a uni-directional setup the repset may only exist on the publisher,
-	// so every node is checked for the tables of the union.
+	// Query repset tables from every selected node that has the repset and build
+	// a union. In a uni-directional setup the repset may only exist on the
+	// publisher, so every selected node is checked for the tables of the union.
 	tablePresence := make(map[string]map[string]bool)
 	relNames := make(map[string]queries.QualifiedName)
 	// unsupported records relations refused by the pre-check on any node,
@@ -147,7 +147,7 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 	}
 
 	if len(repsetNodeNames) == 0 {
-		return fmt.Errorf("repset %s not found on any node", c.RepsetName)
+		return fmt.Errorf("repset %s not found on any selected node", c.RepsetName)
 	}
 
 	// A relation refused on one node is dropped from the run entirely, even
@@ -279,15 +279,18 @@ func splitRepsetTables(presence, absentOn map[string]map[string]bool,
 // Validate checks the options with the active configuration.
 func (c *RepsetDiffCmd) Validate() error { return c.CheckOptions(config.Get()) }
 
-// CheckOptions checks the common options, the name of the replication set and
-// the options of the table-diff of each table with the configuration cfg. It
-// does not read a file or connect to a node.
+// CheckOptions checks the common options, the name of the replication set, the
+// node names and the options of the table-diff of each table with the
+// configuration cfg. It does not read a file or connect to a node.
 func (c *RepsetDiffCmd) CheckOptions(cfg *config.Config) error {
 	if err := c.checkOptions(cfg); err != nil {
 		return err
 	}
 	if c.RepsetName == "" {
 		return fmt.Errorf("repset name is required")
+	}
+	if err := c.parseNodes("repset-diff"); err != nil {
+		return err
 	}
 	// The tables of a set can be in different schemas, which only the nodes know.
 	return c.checkTableDiff(cfg, "any")
