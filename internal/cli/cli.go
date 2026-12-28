@@ -1652,7 +1652,7 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	scheduleEnabled := cmd.Bool("schedule")
 	scheduleEvery := cmd.String("every")
 	task.SkipFile = cmd.String("skip-file")
-	task.Quiet = cmd.Bool("quiet")
+	task.QuietMode = cmd.Bool("quiet")
 	task.DDLOnly = cmd.Bool("ddl-only")
 	task.Compare = cmd.String("compare")
 	if !scheduleEnabled {
@@ -1754,7 +1754,7 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	task.Nodes = cmd.String("nodes")
 	task.SkipTables = cmd.String("skip-tables")
 	task.SkipFile = cmd.String("skip-file")
-	task.Quiet = cmd.Bool("quiet")
+	task.QuietMode = cmd.Bool("quiet")
 	if !scheduleEnabled {
 		run := startRun(commandName(cmd), task.RepsetName, nil, nil)
 		task.RunSummary = run.RunSummary

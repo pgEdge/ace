@@ -81,9 +81,9 @@ func timeLimit(name string, set *int, fromConfig int) (time.Duration, error) {
 	return time.Duration(sec) * time.Second, nil
 }
 
-// timeLimits returns the block timeout and the run timeout of the task. A
-// value set on the task wins over ace.yaml. Zero means no limit.
-func (t *TableDiffTask) timeLimits() (block, run time.Duration, err error) {
+// timeLimits returns the block timeout and the run timeout. A value of the
+// options wins over ace.yaml. Zero means no limit.
+func (o *DiffOptions) timeLimits() (block, run time.Duration, err error) {
 	cfgBlock, cfgRun := defaultBlockTimeout, 0
 	if cfg := config.Get(); cfg != nil {
 		if cfg.TableDiff.BlockTimeout != nil {
@@ -91,10 +91,10 @@ func (t *TableDiffTask) timeLimits() (block, run time.Duration, err error) {
 		}
 		cfgRun = cfg.TableDiff.RunTimeout
 	}
-	if block, err = timeLimit("block_timeout", t.BlockTimeout, cfgBlock); err != nil {
+	if block, err = timeLimit("block_timeout", o.BlockTimeout, cfgBlock); err != nil {
 		return 0, 0, err
 	}
-	if run, err = timeLimit("run_timeout", t.RunTimeout, cfgRun); err != nil {
+	if run, err = timeLimit("run_timeout", o.RunTimeout, cfgRun); err != nil {
 		return 0, 0, err
 	}
 	return block, run, nil

@@ -12,7 +12,6 @@
 package diff
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,13 +274,12 @@ func TestParseSkipList_EmptyTableAfterSchema(t *testing.T) {
 // --output=html is rejected for --compare=structure: structure mode has no
 // per-table diff files to render as html, only findings.
 func TestValidate_StructureModeRejectsExplicitHTMLOutput(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		ClusterName: "c1",
-		SchemaName:  "public",
-		Nodes:       "n1,n2",
-		Compare:     CompareStructure,
-		Output:      "html",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.ClusterName = "c1"
+	cmd.SchemaName = "public"
+	cmd.Nodes = "n1,n2"
+	cmd.Compare = CompareStructure
+	cmd.Output = "html"
 	err := cmd.Validate()
 	if err == nil {
 		t.Fatal("expected an error for --output=html with --compare=structure, got nil")
@@ -294,13 +292,12 @@ func TestValidate_StructureModeRejectsExplicitHTMLOutput(t *testing.T) {
 // TestValidate_StructureModeRejectsAnyExplicitNonJSONOutput verifies that
 // a value that is not none, json or html is rejected too.
 func TestValidate_StructureModeRejectsAnyExplicitNonJSONOutput(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		ClusterName: "c1",
-		SchemaName:  "public",
-		Nodes:       "n1,n2",
-		Compare:     CompareStructure,
-		Output:      "xml",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.ClusterName = "c1"
+	cmd.SchemaName = "public"
+	cmd.Nodes = "n1,n2"
+	cmd.Compare = CompareStructure
+	cmd.Output = "xml"
 	err := cmd.Validate()
 	if err == nil {
 		t.Fatal("expected an error for --output=xml with --compare=structure, got nil")
@@ -314,13 +311,12 @@ func TestValidate_StructureModeRejectsAnyExplicitNonJSONOutput(t *testing.T) {
 // that does not pass --output is accepted: the default is none, which
 // prints the text report.
 func TestValidate_StructureModeAllowsDefaultOutputValue(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		ClusterName: "c1",
-		SchemaName:  "public",
-		Nodes:       "n1,n2",
-		Compare:     CompareStructure,
-		Output:      "", // --output not given
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.ClusterName = "c1"
+	cmd.SchemaName = "public"
+	cmd.Nodes = "n1,n2"
+	cmd.Compare = CompareStructure
+	cmd.Output = ""
 	if err := cmd.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -329,13 +325,12 @@ func TestValidate_StructureModeAllowsDefaultOutputValue(t *testing.T) {
 // TestValidate_StructureModeAllowsExplicitJSONOutput verifies the one
 // explicit value structure mode does support.
 func TestValidate_StructureModeAllowsExplicitJSONOutput(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		ClusterName: "c1",
-		SchemaName:  "public",
-		Nodes:       "n1,n2",
-		Compare:     CompareStructure,
-		Output:      "json",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.ClusterName = "c1"
+	cmd.SchemaName = "public"
+	cmd.Nodes = "n1,n2"
+	cmd.Compare = CompareStructure
+	cmd.Output = "json"
 	if err := cmd.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -345,13 +340,12 @@ func TestValidate_StructureModeAllowsExplicitJSONOutput(t *testing.T) {
 // specific to --compare=structure: the default per-table data diff has
 // always accepted --output=html and must keep doing so.
 func TestValidate_DataModeIgnoresOutputCompareGuard(t *testing.T) {
-	cmd := &SchemaDiffCmd{
-		ClusterName: "c1",
-		SchemaName:  "public",
-		Nodes:       "n1,n2",
-		Compare:     CompareData,
-		Output:      "html",
-	}
+	cmd := NewSchemaDiffTask()
+	cmd.ClusterName = "c1"
+	cmd.SchemaName = "public"
+	cmd.Nodes = "n1,n2"
+	cmd.Compare = CompareData
+	cmd.Output = "html"
 	if err := cmd.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -456,7 +450,10 @@ func TestSchemaDiffRunChecks_OneSelectedNode(t *testing.T) {
 	}
 	t.Setenv("ACE_PGSERVICEFILE", service)
 
-	task := &SchemaDiffCmd{Ctx: context.Background(), ClusterName: "onenode", SchemaName: "public", Nodes: "all"}
+	task := NewSchemaDiffTask()
+	task.ClusterName = "onenode"
+	task.SchemaName = "public"
+	task.Nodes = "all"
 	err := task.RunChecks(true)
 	if err == nil || !strings.Contains(err.Error(), "at least two nodes") {
 		t.Fatalf("RunChecks = %v, want an error about at least two nodes", err)
@@ -497,15 +494,18 @@ func TestValidate_MoreThanThreeNodes(t *testing.T) {
 			t.Errorf("table-diff --nodes %s selected %d node(s), want %d", nodes, len(td.ClusterNodes), len(names))
 		}
 
-		sd := &SchemaDiffCmd{Ctx: context.Background(), ClusterName: "fivenode", SchemaName: "public", Nodes: nodes}
+		sd := NewSchemaDiffTask()
+		sd.ClusterName = "fivenode"
+		sd.SchemaName = "public"
+		sd.Nodes = nodes
 		if err := sd.Validate(); err != nil {
 			t.Fatalf("schema-diff --nodes %s: %v", nodes, err)
 		}
 		if err := utils.ReadClusterInfo(sd); err != nil {
 			t.Fatalf("ReadClusterInfo --nodes %s: %v", nodes, err)
 		}
-		if len(sd.clusterNodes) != len(names) {
-			t.Errorf("schema-diff --nodes %s selected %d node(s), want %d", nodes, len(sd.clusterNodes), len(names))
+		if len(sd.ClusterNodes) != len(names) {
+			t.Errorf("schema-diff --nodes %s selected %d node(s), want %d", nodes, len(sd.ClusterNodes), len(names))
 		}
 	}
 }
@@ -525,7 +525,10 @@ func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
 	}
 	t.Setenv("ACE_PGSERVICEFILE", service)
 
-	task := &SchemaDiffCmd{Ctx: context.Background(), ClusterName: "twonode", SchemaName: "public", Nodes: ","}
+	task := NewSchemaDiffTask()
+	task.ClusterName = "twonode"
+	task.SchemaName = "public"
+	task.Nodes = ","
 	nodeList, err := utils.ParseNodes(task.Nodes)
 	if err != nil {
 		t.Fatalf("ParseNodes: %v", err)
@@ -534,8 +537,8 @@ func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
 	if err := utils.ReadClusterInfo(task); err != nil {
 		t.Fatalf("ReadClusterInfo: %v", err)
 	}
-	if len(task.clusterNodes) != 2 {
-		t.Fatalf("cluster config selected %d node(s), want 2", len(task.clusterNodes))
+	if len(task.ClusterNodes) != 2 {
+		t.Fatalf("cluster config selected %d node(s), want 2", len(task.ClusterNodes))
 	}
 	task.tableList = []string{"t1"}
 
@@ -653,8 +656,10 @@ func TestSchemaObjectDiffTooFewReadableNodes(t *testing.T) {
 		{"Name": "n2", "Host": "127.0.0.1", "Port": "1", "DBName": "postgres", "DBUser": "ace"},
 	}
 	s := utils.NewRunSummary("schema-diff", "public")
-	task := &SchemaDiffCmd{Ctx: context.Background(), SchemaName: "public", RunSummary: s}
-	task.clusterNodes = nodes
+	task := NewSchemaDiffTask()
+	task.SchemaName = "public"
+	task.RunSummary = s
+	task.ClusterNodes = nodes
 
 	err := task.schemaObjectDiff()
 	if err == nil {

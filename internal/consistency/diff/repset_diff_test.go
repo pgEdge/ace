@@ -26,6 +26,8 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestRepsetDiffCmd_Validate(t *testing.T) {
+	cluster := newDiffCommand(taskstore.TaskTypeRepsetDiff)
+	cluster.ClusterName = "test_cluster"
 	tests := []struct {
 		name        string
 		cmd         RepsetDiffCmd
@@ -40,13 +42,13 @@ func TestRepsetDiffCmd_Validate(t *testing.T) {
 		},
 		{
 			name:        "missing repset name",
-			cmd:         RepsetDiffCmd{ClusterName: "test_cluster"},
+			cmd:         RepsetDiffCmd{DiffCommand: cluster},
 			wantErr:     true,
 			errContains: "repset name is required",
 		},
 		{
 			name: "valid",
-			cmd:  RepsetDiffCmd{ClusterName: "test_cluster", RepsetName: "default"},
+			cmd:  RepsetDiffCmd{DiffCommand: cluster, RepsetName: "default"},
 		},
 	}
 
@@ -237,23 +239,22 @@ func TestRepsetDiffCmd_NewTask(t *testing.T) {
 }
 
 func TestRepsetDiffCmd_CloneForSchedule(t *testing.T) {
-	original := &RepsetDiffCmd{
-		ClusterName:       "prod",
-		DBName:            "mydb",
-		RepsetName:        "default",
-		Nodes:             "n1,n2",
-		SkipTables:        "foo,bar",
-		SkipFile:          "/tmp/skip.txt",
-		Quiet:             true,
-		BlockSize:         5000,
-		ConcurrencyFactor: 0.75,
-		CompareUnitSize:   50,
-		Output:            "json",
-		TableFilter:       "id > 10",
-		OverrideBlockSize: true,
-		Slicer:            "sample",
-		StoreOptions:      taskstore.StoreOptions{SkipDBUpdate: true, TaskStorePath: "/tmp/store.db"},
-	}
+	original := NewRepsetDiffTask()
+	original.ClusterName = "prod"
+	original.DBName = "mydb"
+	original.RepsetName = "default"
+	original.Nodes = "n1,n2"
+	original.SkipTables = "foo,bar"
+	original.SkipFile = "/tmp/skip.txt"
+	original.QuietMode = true
+	original.BlockSize = 5000
+	original.ConcurrencyFactor = 0.75
+	original.CompareUnitSize = 50
+	original.Output = "json"
+	original.TableFilter = "id > 10"
+	original.OverrideBlockSize = true
+	original.Slicer = "sample"
+	original.StoreOptions = taskstore.StoreOptions{SkipDBUpdate: true, TaskStorePath: "/tmp/store.db"}
 
 	clone := original.CloneForSchedule(original.Ctx)
 
@@ -280,8 +281,8 @@ func TestRepsetDiffCmd_CloneForSchedule(t *testing.T) {
 	if clone.SkipFile != original.SkipFile {
 		t.Errorf("SkipFile = %q, want %q", clone.SkipFile, original.SkipFile)
 	}
-	if clone.Quiet != original.Quiet {
-		t.Errorf("Quiet = %v, want %v", clone.Quiet, original.Quiet)
+	if clone.QuietMode != original.QuietMode {
+		t.Errorf("QuietMode = %v, want %v", clone.QuietMode, original.QuietMode)
 	}
 	if clone.BlockSize != original.BlockSize {
 		t.Errorf("BlockSize = %d, want %d", clone.BlockSize, original.BlockSize)
@@ -318,11 +319,10 @@ func TestRepsetDiffCmd_CloneForSchedule(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestRepsetDiffCmd_Getters(t *testing.T) {
-	cmd := &RepsetDiffCmd{
-		ClusterName: "mycluster",
-		DBName:      "mydb",
-		Nodes:       "n1,n2",
-	}
+	cmd := NewRepsetDiffTask()
+	cmd.ClusterName = "mycluster"
+	cmd.DBName = "mydb"
+	cmd.Nodes = "n1,n2"
 
 	if cmd.GetClusterName() != "mycluster" {
 		t.Errorf("GetClusterName() = %q", cmd.GetClusterName())

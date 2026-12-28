@@ -28,11 +28,13 @@ import (
 // --against-origin or --until, with the sample slicer and with a table
 // filter of the user. A plain comparison uses them.
 func TestNarrowSkipReason(t *testing.T) {
-	plain := &diff.TableDiffTask{Slicer: slicer.MethodAuto}
+	plain := diff.NewTableDiffTask()
+	plain.Slicer = slicer.MethodAuto
 	if reason := narrowSkipReason(plain); reason != "" {
 		t.Fatalf("a plain comparison is skipped: %s", reason)
 	}
-	sample := &diff.TableDiffTask{Slicer: slicer.MethodSample}
+	sample := diff.NewTableDiffTask()
+	sample.Slicer = slicer.MethodSample
 	filtered := &diff.TableDiffTask{}
 	filtered.TableFilter = "id IN (SELECT id FROM local_list)"
 	origin := &diff.TableDiffTask{AgainstOrigin: "n1"}

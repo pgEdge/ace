@@ -34,7 +34,7 @@ func newTestRepsetDiffTask(repsetName string) *diff.RepsetDiffCmd {
 	task.RepsetName = repsetName
 	task.Nodes = "all"
 	task.Output = "json"
-	task.Quiet = true
+	task.QuietMode = true
 	task.SkipDBUpdate = true
 	task.BlockSize = 10000
 	task.ConcurrencyFactor = 1

@@ -137,7 +137,7 @@ func TestConnLeak_100Tables_ConnectionExhaustion(t *testing.T) {
 	task.ConcurrencyFactor = concurrencyFactor
 	task.MaxConnections = maxConnections
 	task.BlockSize = blockSize
-	task.Quiet = true
+	task.QuietMode = true
 	task.SkipDBUpdate = true
 
 	err := diff.RepsetDiff(task)
@@ -202,7 +202,7 @@ func TestConnLeak_100Tables_ConnectionExhaustion(t *testing.T) {
 			rTask.ConcurrencyFactor = concurrencyFactor
 			rTask.MaxConnections = maxConnections
 			rTask.BlockSize = blockSize
-			rTask.Quiet = true
+			rTask.QuietMode = true
 			rTask.SkipDBUpdate = true
 			if err := diff.RepsetDiff(rTask); err != nil {
 				t.Logf("concurrent run %d failed: %v", runID, err)
@@ -387,7 +387,7 @@ func TestConnLeak_RunChecksLeakAccumulation(t *testing.T) {
 		task := newTestRepsetDiffTask(repsetName)
 		task.MaxConnections = maxConnections
 		task.BlockSize = 1000
-		task.Quiet = true
+		task.QuietMode = true
 		task.SkipDBUpdate = true
 
 		err := diff.RepsetDiff(task)

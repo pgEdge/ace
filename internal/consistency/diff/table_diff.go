@@ -28,7 +28,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,46 +61,29 @@ func (e *NoSelectPrivilegeError) Error() string {
 }
 
 type TableDiffTask struct {
-	types.Task
-	types.DerivedFields
+	DiffCommand
+
 	QualifiedTableName string
-	DBName             string
-	Nodes              string
+	BaseTable          string
 
-	BaseTable string
-
-	BlockSize         int
-	ConcurrencyFactor float64
-	MaxConnections    int
-	Output            string
-	TableFilter       string
 	// FilterMayBeEmpty is set when ACE built TableFilter itself: a filter
 	// with no rows on a node then means that the rows are missing there,
 	// not that the filter is wrong.
 	FilterMayBeEmpty bool
-	QuietMode        bool
 
 	AgainstOrigin string
 	Until         string
 
 	EffectiveFilter string
 
-	Mode              string
-	OverrideBlockSize bool
+	Mode string
 
-	// Slicer is the way to cut the table into blocks: auto, cutter or
-	// sample. Empty means table_diff.slicer from the config, or auto.
-	Slicer string
 	// slicerChoice is the way the current run cuts the table.
 	slicerChoice *slicer.Choice
 
 	// DiffFilePath is the result directory that a run wrote, or empty if
 	// the run found no differences. A rerun reads its input from it.
 	DiffFilePath string
-
-	ClientRole string
-
-	taskstore.StoreOptions
 
 	Pools map[string]*pgxpool.Pool
 
@@ -112,10 +94,7 @@ type TableDiffTask struct {
 
 	NodeOriginNames map[string]map[string]string
 
-	// CompareUnitSize is no longer used. It is kept so that old settings,
-	// jobs and API requests still work, and a run warns about it.
-	CompareUnitSize int
-	MaxDiffRows     int64
+	MaxDiffRows int64
 	// KeyMapMaxMemory is the limit, in bytes, of the memory for the keys of
 	// one mismatched block. 0 means table_diff.key_map_max_memory_mb from the
 	// settings file; a negative value means no limit.
@@ -184,34 +163,13 @@ type TableDiffTask struct {
 	resolvedAgainstOrigin string
 	untilTime             *time.Time
 
-	// BlockTimeout and RunTimeout limit, in seconds, one query on one block
-	// and the whole run. nil means the value from ace.yaml; 0 means no
-	// limit.
-	BlockTimeout *int
-	RunTimeout   *int
-
 	// blockTimeout is the block timeout of the current run.
 	blockTimeout time.Duration
 
 	// stopRun stops the context of the current run with a cause. It is set
 	// only while the run is in progress.
 	stopRun context.CancelCauseFunc
-
-	Ctx context.Context
 }
-
-// Implement ClusterConfigProvider interface for TableDiffTask
-func (t *TableDiffTask) GetClusterName() string        { return t.ClusterName }
-func (t *TableDiffTask) GetDBName() string             { return t.DBName }
-func (t *TableDiffTask) SetDBName(name string)         { t.DBName = name }
-func (t *TableDiffTask) GetNodes() string              { return t.Nodes }
-func (t *TableDiffTask) GetNodeList() []string         { return t.NodeList }
-func (t *TableDiffTask) SetNodeList(nl []string)       { t.NodeList = nl }
-func (t *TableDiffTask) SetDatabase(db types.Database) { t.Database = db }
-func (t *TableDiffTask) GetClusterNodes() []map[string]any {
-	return t.ClusterNodes
-}
-func (t *TableDiffTask) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
 
 // recordError keeps the first error of the run and stops the run with it,
 // so that the workers on all nodes stop.
@@ -482,17 +440,13 @@ func (t *TableDiffTask) setHashForms(encodings map[string]string) error {
 	return nil
 }
 
+// NewTableDiffTask returns a task that compares the rows of one table, with a
+// new task ID and the default options.
 func NewTableDiffTask() *TableDiffTask {
 	return &TableDiffTask{
-		Task: types.Task{
-			TaskID:     uuid.NewString(),
-			TaskType:   taskstore.TaskTypeTableDiff,
-			TaskStatus: taskstore.StatusPending,
-		},
+		DiffCommand:       newDiffCommand(taskstore.TaskTypeTableDiff),
 		Mode:              "diff",
-		BlockSize:         config.DefaultBlockSize,
 		blockHashSQLCache: make(map[string]string),
-		Ctx:               context.Background(),
 	}
 }
 
@@ -949,32 +903,18 @@ func (t *TableDiffTask) diagnoseSchemaMismatch(
 	return errors.New(b.String())
 }
 
+// CloneForSchedule returns a new task with the options of t, for one run of a
+// schedule.
 func (t *TableDiffTask) CloneForSchedule(ctx context.Context) *TableDiffTask {
 	cloned := NewTableDiffTask()
-	cloned.ClusterName = t.ClusterName
+	cloned.inherit(ctx, &t.DiffCommand)
 	cloned.QualifiedTableName = t.QualifiedTableName
-	cloned.DBName = t.DBName
-	cloned.Nodes = t.Nodes
-	cloned.BlockSize = t.BlockSize
-	cloned.ConcurrencyFactor = t.ConcurrencyFactor
-	cloned.MaxConnections = t.MaxConnections
-	cloned.BlockTimeout = t.BlockTimeout
-	cloned.RunTimeout = t.RunTimeout
-	cloned.Slicer = t.Slicer
-	cloned.Output = t.Output
-	cloned.TableFilter = t.TableFilter
-	cloned.QuietMode = t.QuietMode
 	cloned.Mode = t.Mode
-	cloned.OverrideBlockSize = t.OverrideBlockSize
-	cloned.StoreOptions = t.StoreOptions
-	cloned.ClientRole = t.ClientRole
-	cloned.CompareUnitSize = t.CompareUnitSize
 	cloned.MaxDiffRows = t.MaxDiffRows
 	cloned.MaxHTMLRows = t.MaxHTMLRows
 	cloned.MaxHTMLValueLength = t.MaxHTMLValueLength
 	cloned.AgainstOrigin = t.AgainstOrigin
 	cloned.Until = t.Until
-	cloned.Ctx = ctx
 	return cloned
 }
 

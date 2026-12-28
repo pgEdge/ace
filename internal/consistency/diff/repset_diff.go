@@ -22,75 +22,30 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
-	"github.com/pgedge/ace/pkg/types"
 )
 
 type RepsetDiffCmd struct {
-	types.Task
+	DiffCommand
 
-	ClusterName       string
-	DBName            string
-	RepsetName        string
-	Nodes             string
-	Quiet             bool
-	SkipTables        string
-	SkipFile          string
-	skipTablesList    []string
-	tableList         []string
-	missingTables     []MissingTableInfo
-	nodeList          []string
-	clusterNodes      []map[string]any
-	database          types.Database
-	ConcurrencyFactor float64
-	MaxConnections    int
-	// BlockTimeout and RunTimeout are passed to the table-diff of each
-	// table. nil means the value from ace.yaml.
-	BlockTimeout      *int
-	RunTimeout        *int
-	BlockSize         int
-	CompareUnitSize   int
-	Output            string
-	TableFilter       string
-	OverrideBlockSize bool
-	// Slicer is the way to cut each table into blocks: auto, cutter or
-	// sample. Empty means table_diff.slicer from the config, or auto.
-	Slicer string
-	Ctx    context.Context
+	RepsetName string
+	SkipTables string
+	SkipFile   string
 	// RunSummary, when it is set, gets the outcome of each table of the run.
 	RunSummary *utils.RunSummary
 
-	ClientRole string
-
-	taskstore.StoreOptions
+	skipTablesList []string
+	tableList      []string
+	missingTables  []MissingTableInfo
 }
 
-func (c *RepsetDiffCmd) GetClusterName() string              { return c.ClusterName }
-func (c *RepsetDiffCmd) GetDBName() string                   { return c.DBName }
-func (c *RepsetDiffCmd) SetDBName(name string)               { c.DBName = name }
-func (c *RepsetDiffCmd) GetNodes() string                    { return c.Nodes }
-func (c *RepsetDiffCmd) GetNodeList() []string               { return c.nodeList }
-func (c *RepsetDiffCmd) SetNodeList(nodes []string)          { c.nodeList = nodes }
-func (c *RepsetDiffCmd) SetDatabase(db types.Database)       { c.database = db }
-func (c *RepsetDiffCmd) GetClusterNodes() []map[string]any   { return c.clusterNodes }
-func (c *RepsetDiffCmd) SetClusterNodes(cn []map[string]any) { c.clusterNodes = cn }
-
 func NewRepsetDiffTask() *RepsetDiffCmd {
-	return &RepsetDiffCmd{
-		Task: types.Task{
-			TaskID:     uuid.NewString(),
-			TaskType:   taskstore.TaskTypeRepsetDiff,
-			TaskStatus: taskstore.StatusPending,
-		},
-		BlockSize: config.DefaultBlockSize,
-		Ctx:       context.Background(),
-	}
+	return &RepsetDiffCmd{DiffCommand: newDiffCommand(taskstore.TaskTypeRepsetDiff)}
 }
 
 func (c *RepsetDiffCmd) connOpts() auth.ConnectionOptions {
@@ -128,6 +83,10 @@ func (c *RepsetDiffCmd) skipsTable(name string) bool {
 	})
 }
 
+// RunChecks finds the tables of the replication set to compare and the tables
+// that some nodes do not have. Every selected node must be available and must
+// have Spock, but the set itself can be on a part of the nodes. A table that
+// table-diff cannot compare on one node is left out on all of them.
 func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 	if !skipValidation {
 		if err := c.Validate(); err != nil {
@@ -142,7 +101,7 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 	if err := utils.ReadClusterInfo(c); err != nil {
 		return err
 	}
-	if len(c.clusterNodes) == 0 {
+	if len(c.ClusterNodes) == 0 {
 		return fmt.Errorf("no nodes found in cluster config")
 	}
 
@@ -158,7 +117,7 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 	unsupported := make(map[string]string) // table -> {nodeName: true}
 	var repsetNodeNames, clusterNodeNames []string
 
-	for _, nodeInfo := range c.clusterNodes {
+	for _, nodeInfo := range c.ClusterNodes {
 		nodeName := nodeInfo["Name"].(string)
 		clusterNodeNames = append(clusterNodeNames, nodeName)
 
@@ -263,7 +222,7 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 func (c *RepsetDiffCmd) nodeConnInfo(nodeInfo map[string]any) map[string]any {
 	info := make(map[string]any)
 	maps.Copy(info, nodeInfo)
-	utils.ApplyDatabaseCredentials(info, c.database)
+	utils.ApplyDatabaseCredentials(info, c.Database)
 	if portVal, ok := info["Port"]; ok {
 		if portFloat, isFloat := portVal.(float64); isFloat {
 			info["Port"] = strconv.Itoa(int(portFloat))
@@ -279,7 +238,7 @@ func (c *RepsetDiffCmd) nodeConnInfo(nodeInfo map[string]any) map[string]any {
 func (c *RepsetDiffCmd) findAbsentTables(presence map[string]map[string]bool,
 	rels map[string]queries.QualifiedName) (map[string]map[string]bool, error) {
 	absentOn := make(map[string]map[string]bool)
-	for _, nodeInfo := range c.clusterNodes {
+	for _, nodeInfo := range c.ClusterNodes {
 		nodeName := nodeInfo["Name"].(string)
 		var toCheck []string
 		for t, nodes := range presence {
@@ -391,8 +350,6 @@ func RepsetDiff(task *RepsetDiffCmd) error {
 		return err
 	}
 
-	// The command has its own field with the name of the cluster.
-	task.Task.ClusterName = task.ClusterName
 	start := taskstore.Record{
 		RepsetName: task.RepsetName,
 		TaskContext: map[string]any{
@@ -423,35 +380,20 @@ func (task *RepsetDiffCmd) diffTables() (DiffSummary, error) {
 		}
 
 		if task.skipsTable(tableName) {
-			if !task.Quiet {
+			if !task.QuietMode {
 				logger.Info("Skipping table: %s", tableName)
 			}
 			skippedTables = append(skippedTables, tableName)
 			continue
 		}
 
-		if !task.Quiet {
+		if !task.QuietMode {
 			logger.Info("Diffing table: %s", tableName)
 		}
 
 		tdTask := NewTableDiffTask()
-		tdTask.ClusterName = task.ClusterName
-		tdTask.DBName = task.DBName
-		tdTask.Nodes = task.Nodes
+		tdTask.inherit(task.Ctx, &task.DiffCommand)
 		tdTask.QualifiedTableName = tableName
-		tdTask.ConcurrencyFactor = task.ConcurrencyFactor
-		tdTask.MaxConnections = task.MaxConnections
-		tdTask.BlockTimeout = task.BlockTimeout
-		tdTask.RunTimeout = task.RunTimeout
-		tdTask.BlockSize = task.BlockSize
-		tdTask.CompareUnitSize = task.CompareUnitSize
-		tdTask.Output = task.Output
-		tdTask.TableFilter = task.TableFilter
-		tdTask.OverrideBlockSize = task.OverrideBlockSize
-		tdTask.Slicer = task.Slicer
-		tdTask.QuietMode = task.Quiet
-		tdTask.Ctx = task.Ctx
-		tdTask.StoreOptions = task.StoreOptions
 
 		if err := tdTask.Validate(); err != nil {
 			logger.Warn("validation for table %s failed: %v", tableName, err)
@@ -460,7 +402,7 @@ func (task *RepsetDiffCmd) diffTables() (DiffSummary, error) {
 		}
 
 		if err := tdTask.RunChecks(true); err != nil {
-			if summary.SkipIfUnreadable(tableName, err, task.Quiet) {
+			if summary.SkipIfUnreadable(tableName, err, task.QuietMode) {
 				continue
 			}
 			logger.Warn("checks for table %s failed: %v", tableName, err)
@@ -488,26 +430,13 @@ func (task *RepsetDiffCmd) diffTables() (DiffSummary, error) {
 	return summary, summaryErr
 }
 
+// CloneForSchedule returns a new task with the options of task, for one run
+// of a schedule.
 func (task *RepsetDiffCmd) CloneForSchedule(ctx context.Context) *RepsetDiffCmd {
 	clone := NewRepsetDiffTask()
-	clone.ClusterName = task.ClusterName
-	clone.DBName = task.DBName
+	clone.inherit(ctx, &task.DiffCommand)
 	clone.RepsetName = task.RepsetName
-	clone.Nodes = task.Nodes
 	clone.SkipTables = task.SkipTables
 	clone.SkipFile = task.SkipFile
-	clone.Quiet = task.Quiet
-	clone.BlockSize = task.BlockSize
-	clone.ConcurrencyFactor = task.ConcurrencyFactor
-	clone.MaxConnections = task.MaxConnections
-	clone.BlockTimeout = task.BlockTimeout
-	clone.RunTimeout = task.RunTimeout
-	clone.CompareUnitSize = task.CompareUnitSize
-	clone.Output = task.Output
-	clone.TableFilter = task.TableFilter
-	clone.OverrideBlockSize = task.OverrideBlockSize
-	clone.Slicer = task.Slicer
-	clone.StoreOptions = task.StoreOptions
-	clone.Ctx = ctx
 	return clone
 }

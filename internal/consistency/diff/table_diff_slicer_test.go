@@ -199,11 +199,16 @@ func TestConfiguredSlicer(t *testing.T) {
 	prev := config.Get()
 	config.Set(cfg)
 	t.Cleanup(func() { config.Set(prev) })
-	rd := &RepsetDiffCmd{ClusterName: "c", RepsetName: "r"}
+	rd := NewRepsetDiffTask()
+	rd.ClusterName = "c"
+	rd.RepsetName = "r"
 	if err := rd.Validate(); err == nil || !strings.Contains(err.Error(), "bogus") {
 		t.Errorf("repset-diff: got %v, want the error about the configured slicer", err)
 	}
-	sd := &SchemaDiffCmd{ClusterName: "c", SchemaName: "s", Nodes: "n1,n2"}
+	sd := NewSchemaDiffTask()
+	sd.ClusterName = "c"
+	sd.SchemaName = "s"
+	sd.Nodes = "n1,n2"
 	if err := sd.Validate(); err == nil || !strings.Contains(err.Error(), "bogus") {
 		t.Errorf("schema-diff: got %v, want the error about the configured slicer", err)
 	}
@@ -218,11 +223,13 @@ func TestCloneKeepsSlicer(t *testing.T) {
 	if got := td.CloneForSchedule(ctx).Slicer; got != slicer.MethodSample {
 		t.Errorf("table-diff clone: Slicer = %q", got)
 	}
-	sd := &SchemaDiffCmd{Slicer: slicer.MethodCutter}
+	sd := NewSchemaDiffTask()
+	sd.Slicer = slicer.MethodCutter
 	if got := sd.CloneForSchedule(ctx).Slicer; got != slicer.MethodCutter {
 		t.Errorf("schema-diff clone: Slicer = %q", got)
 	}
-	rd := &RepsetDiffCmd{Slicer: slicer.MethodCutter}
+	rd := NewRepsetDiffTask()
+	rd.Slicer = slicer.MethodCutter
 	if got := rd.CloneForSchedule(ctx).Slicer; got != slicer.MethodCutter {
 		t.Errorf("repset-diff clone: Slicer = %q", got)
 	}
