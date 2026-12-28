@@ -76,7 +76,7 @@ func TestSchemaDiff_TaskRecordsOfTables(t *testing.T) {
 			task := newTestSchemaDiffTask(schemaName, fmt.Sprintf("%s,%s", serviceN1, serviceN2))
 			task.SkipDBUpdate = skip
 			task.TaskStorePath = filepath.Join(dir, "tasks.db")
-			require.NoError(t, task.SchemaTableDiff())
+			require.NoError(t, diff.Run(task))
 
 			require.NoFileExists(t, defaultPath, "a table was recorded in the default task store")
 			if skip {
@@ -103,7 +103,7 @@ func TestRepsetDiff_TaskRecord(t *testing.T) {
 	task := newTestRepsetDiffTask(repsetName)
 	task.SkipDBUpdate = false
 	task.TaskStorePath = filepath.Join(dir, "tasks.db")
-	require.NoError(t, diff.RepsetDiff(task))
+	require.NoError(t, diff.Run(task))
 
 	require.NoFileExists(t, defaultPath, "a table was recorded in the default task store")
 	records := readTaskRecords(t, task.TaskStorePath)

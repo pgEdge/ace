@@ -235,7 +235,7 @@ func TestRepsetDiff_MaxConnectionsCap(t *testing.T) {
 	task.BlockSize = 1000
 	task.QuietMode = true
 
-	err := diff.RepsetDiff(task)
+	err := diff.Run(task)
 	require.NoError(t, err, "repset-diff should succeed")
 
 	stopMonitor()

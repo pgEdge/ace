@@ -323,7 +323,7 @@ func runTableDiffWithBlockmap(task *diff.TableDiffTask) error {
 		task.FilterMayBeEmpty = true
 	}
 	if err := task.ExecuteTask(); err != nil {
-		return fmt.Errorf("error during comparison: %w", err)
+		return fmt.Errorf("execution failed: %w", err)
 	}
 	return incompleteError(skipped)
 }

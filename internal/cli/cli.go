@@ -1069,6 +1069,27 @@ func timeoutFlag(cmd *cli.Command, name string) (*int, error) {
 	return &v, nil
 }
 
+// runOnSchedule runs a command every time that the option --every of cmd
+// says, until ctx is done. validate checks the options before the schedule
+// starts, and newRun returns the command for one run.
+func runOnSchedule(ctx context.Context, cmd *cli.Command, name string, validate func() error, newRun func(context.Context) diff.Command) error {
+	if err := validate(); err != nil {
+		return fmt.Errorf("validation failed: %w", err)
+	}
+	freq, err := scheduler.ParseFrequency(cmd.String("every"))
+	if err != nil {
+		return err
+	}
+	return scheduler.RunSingleJob(ctx, scheduler.Job{
+		Name:       name,
+		Frequency:  freq,
+		RunOnStart: true,
+		Task: func(runCtx context.Context) error {
+			return diff.Run(newRun(runCtx))
+		},
+	})
+}
+
 // TableDiffCLI runs the table-diff command once, or on a schedule with
 // --schedule. In a single run, SIGINT or SIGTERM stops it, and the error
 // then names the signal. With --schedule, a signal ends the schedule: a run
@@ -1104,7 +1125,6 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 		logger.Warn("--ensure-pgcrypto has no effect: table-diff no longer needs pgcrypto")
 	}
 	scheduleEnabled := cmd.Bool("schedule")
-	scheduleEvery := cmd.String("every")
 	task.TableFilter = cmd.String("table-filter")
 	task.AgainstOrigin = cmd.String("against-origin")
 	task.Until = cmd.String("until")
@@ -1129,42 +1149,14 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 		return err
 	}
 
-	if err := task.Validate(); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
+	if scheduleEnabled {
+		return runOnSchedule(ctx, cmd, "table-diff:"+task.QualifiedTableName, task.Validate,
+			func(runCtx context.Context) diff.Command { return task.CloneForSchedule(runCtx) })
 	}
-
-	if !scheduleEnabled {
-		if err := task.RunChecks(true); err != nil {
-			return fmt.Errorf("checks failed: %w", err)
-		}
-		return runTableDiffWithBlockmap(task)
-	}
-
-	freq, err := scheduler.ParseFrequency(scheduleEvery)
-	if err != nil {
+	if err := diff.Prepare(task); err != nil {
 		return err
 	}
-
-	job := scheduler.Job{
-		Name:       fmt.Sprintf("table-diff:%s", task.QualifiedTableName),
-		Frequency:  freq,
-		RunOnStart: true,
-		Task: func(runCtx context.Context) error {
-			runTask := task.CloneForSchedule(runCtx)
-			if err := runTask.Validate(); err != nil {
-				return fmt.Errorf("validation failed: %w", err)
-			}
-			if err := runTask.RunChecks(true); err != nil {
-				return fmt.Errorf("checks failed: %w", err)
-			}
-			if err := runTask.ExecuteTask(); err != nil {
-				return fmt.Errorf("error during comparison: %w", err)
-			}
-			return nil
-		},
-	}
-
-	return scheduler.RunSingleJob(ctx, job)
+	return runTableDiffWithBlockmap(task)
 }
 
 func MtreeInitCLI(cmd *cli.Command) error {
@@ -1612,18 +1604,7 @@ func SpockDiffCLI(cmd *cli.Command) (err error) {
 	task.Output = cmd.String("output")
 	task.Ctx = context.Background()
 
-	if err := task.Validate(); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
-	}
-
-	if err := task.RunChecks(true); err != nil {
-		return fmt.Errorf("checks failed: %w", err)
-	}
-
-	if err := task.ExecuteTask(); err != nil {
-		return fmt.Errorf("error during spock diff: %w", err)
-	}
-	return nil
+	return diff.Run(task)
 }
 
 // SchemaDiffCLI runs the schema-diff command once, or on a schedule with
@@ -1650,7 +1631,6 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	task.Nodes = cmd.String("nodes")
 	task.SkipTables = cmd.String("skip-tables")
 	scheduleEnabled := cmd.Bool("schedule")
-	scheduleEvery := cmd.String("every")
 	task.SkipFile = cmd.String("skip-file")
 	task.QuietMode = cmd.Bool("quiet")
 	task.DDLOnly = cmd.Bool("ddl-only")
@@ -1686,45 +1666,11 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	task.Output = cmd.String("output")
 	task.OverrideBlockSize = cmd.Bool("override-block-size")
 
-	if err := task.Validate(); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
+	if scheduleEnabled {
+		return runOnSchedule(ctx, cmd, "schema-diff:"+task.SchemaName, task.Validate,
+			func(runCtx context.Context) diff.Command { return task.CloneForSchedule(runCtx) })
 	}
-
-	if !scheduleEnabled {
-		if err := task.RunChecks(true); err != nil {
-			return fmt.Errorf("checks failed: %w", err)
-		}
-		if err := task.SchemaTableDiff(); err != nil {
-			return fmt.Errorf("error during schema diff: %w", err)
-		}
-		return nil
-	}
-
-	freq, err := scheduler.ParseFrequency(scheduleEvery)
-	if err != nil {
-		return err
-	}
-
-	job := scheduler.Job{
-		Name:       fmt.Sprintf("schema-diff:%s", task.SchemaName),
-		Frequency:  freq,
-		RunOnStart: true,
-		Task: func(runCtx context.Context) error {
-			runTask := task.CloneForSchedule(runCtx)
-			if err := runTask.Validate(); err != nil {
-				return fmt.Errorf("validation failed: %w", err)
-			}
-			if err := runTask.RunChecks(true); err != nil {
-				return fmt.Errorf("checks failed: %w", err)
-			}
-			if err := runTask.SchemaTableDiff(); err != nil {
-				return fmt.Errorf("execution failed: %w", err)
-			}
-			return nil
-		},
-	}
-
-	return scheduler.RunSingleJob(ctx, job)
+	return diff.Run(task)
 }
 
 // RepsetDiffCLI runs the repset-diff command once, or on a schedule with
@@ -1745,7 +1691,6 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	}
 
 	scheduleEnabled := cmd.Bool("schedule")
-	scheduleEvery := cmd.String("every")
 
 	task := diff.NewRepsetDiffTask()
 	task.ClusterName = clusterName
@@ -1779,45 +1724,11 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	task.Output = cmd.String("output")
 	task.OverrideBlockSize = cmd.Bool("override-block-size")
 
-	if err := task.Validate(); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
+	if scheduleEnabled {
+		return runOnSchedule(ctx, cmd, "repset-diff:"+task.RepsetName, task.Validate,
+			func(runCtx context.Context) diff.Command { return task.CloneForSchedule(runCtx) })
 	}
-
-	if !scheduleEnabled {
-		if err := task.RunChecks(true); err != nil {
-			return fmt.Errorf("checks failed: %w", err)
-		}
-		if err := diff.RepsetDiff(task); err != nil {
-			return fmt.Errorf("error during repset diff: %w", err)
-		}
-		return nil
-	}
-
-	freq, err := scheduler.ParseFrequency(scheduleEvery)
-	if err != nil {
-		return err
-	}
-
-	job := scheduler.Job{
-		Name:       fmt.Sprintf("repset-diff:%s", task.RepsetName),
-		Frequency:  freq,
-		RunOnStart: true,
-		Task: func(runCtx context.Context) error {
-			runTask := task.CloneForSchedule(runCtx)
-			if err := runTask.Validate(); err != nil {
-				return fmt.Errorf("validation failed: %w", err)
-			}
-			if err := runTask.RunChecks(true); err != nil {
-				return fmt.Errorf("checks failed: %w", err)
-			}
-			if err := diff.RepsetDiff(runTask); err != nil {
-				return fmt.Errorf("execution failed: %w", err)
-			}
-			return nil
-		},
-	}
-
-	return scheduler.RunSingleJob(ctx, job)
+	return diff.Run(task)
 }
 
 func StartSchedulerCLI(_ context.Context, cmd *cli.Command) error {

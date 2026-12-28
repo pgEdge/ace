@@ -53,8 +53,7 @@ func TestSchemaDiffRecord(t *testing.T) {
 	task.SchemaName = "s"
 	task.Compare = CompareData
 	task.TaskStore = store
-	task.checksRun = true
-	require.NoError(t, task.SchemaTableDiff())
+	require.NoError(t, task.ExecuteTask())
 
 	rec, err := store.Get(task.TaskID)
 	require.NoError(t, err)

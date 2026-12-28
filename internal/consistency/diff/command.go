@@ -22,6 +22,42 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
+// Command is one run of a command. ExecuteTask needs what Validate and
+// RunChecks found, so the three run in this order.
+type Command interface {
+	// Validate checks the options and fills the values that are not set.
+	Validate() error
+	// RunChecks connects to the nodes and checks that the command can run
+	// there. With skipValidation it does not call Validate first.
+	RunChecks(skipValidation bool) error
+	// ExecuteTask does the work and records the task in the task store.
+	ExecuteTask() error
+}
+
+// Prepare runs the steps of cmd before ExecuteTask. Its error names the step
+// that failed and wraps the error of that step.
+func Prepare(cmd Command) error {
+	if err := cmd.Validate(); err != nil {
+		return fmt.Errorf("validation failed: %w", err)
+	}
+	if err := cmd.RunChecks(true); err != nil {
+		return fmt.Errorf("checks failed: %w", err)
+	}
+	return nil
+}
+
+// Run runs all steps of cmd. Its error names the step that failed and wraps
+// the error of that step.
+func Run(cmd Command) error {
+	if err := Prepare(cmd); err != nil {
+		return err
+	}
+	if err := cmd.ExecuteTask(); err != nil {
+		return fmt.Errorf("execution failed: %w", err)
+	}
+	return nil
+}
+
 // DiffOptions are the options that every command that compares rows has.
 // schema-diff and repset-diff give them to the table-diff of each table.
 type DiffOptions struct {

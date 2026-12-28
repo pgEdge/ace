@@ -14,6 +14,7 @@ package diff
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -325,14 +326,11 @@ func (c *RepsetDiffCmd) Validate() error {
 	return nil
 }
 
-// RepsetDiff runs a table-diff for each table of the replication set and
-// prints a summary. It does not start the next table after the context of
-// the task is done, and then returns the cause of the stop.
-func RepsetDiff(task *RepsetDiffCmd) error {
-	if err := task.RunChecks(false); err != nil {
-		return err
-	}
-
+// ExecuteTask runs a table-diff for each table of the replication set,
+// prints a summary and records the task in the task store. It does not start
+// the next table after the context of the task is done, and then returns the
+// cause of the stop.
+func (task *RepsetDiffCmd) ExecuteTask() error {
 	start := taskstore.Record{
 		RepsetName: task.RepsetName,
 		TaskContext: map[string]any{
@@ -378,22 +376,13 @@ func (task *RepsetDiffCmd) diffTables() (DiffSummary, error) {
 		tdTask.inherit(task.Ctx, &task.DiffCommand)
 		tdTask.QualifiedTableName = tableName
 
-		if err := tdTask.Validate(); err != nil {
-			logger.Warn("validation for table %s failed: %v", tableName, err)
-			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
-			continue
-		}
-
-		if err := tdTask.RunChecks(true); err != nil {
+		if err := Run(tdTask); err != nil {
+			// The report of a table has only the reason, not the step.
+			err = errors.Unwrap(err)
 			if summary.SkipIfUnreadable(tableName, err, task.QuietMode) {
 				continue
 			}
-			logger.Warn("checks for table %s failed: %v", tableName, err)
-			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
-			continue
-		}
-		if err := tdTask.ExecuteTask(); err != nil {
-			logger.Warn("error during comparison for table %s: %v", tableName, err)
+			logger.Warn("table-diff of %s failed: %v", tableName, err)
 			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: tableName, Err: err})
 			continue
 		}

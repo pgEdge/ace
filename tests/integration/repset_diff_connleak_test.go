@@ -140,7 +140,7 @@ func TestConnLeak_100Tables_ConnectionExhaustion(t *testing.T) {
 	task.QuietMode = true
 	task.SkipDBUpdate = true
 
-	err := diff.RepsetDiff(task)
+	err := diff.Run(task)
 	require.NoError(t, err, "single repset-diff should succeed")
 
 	stopMonitor()
@@ -204,7 +204,7 @@ func TestConnLeak_100Tables_ConnectionExhaustion(t *testing.T) {
 			rTask.BlockSize = blockSize
 			rTask.QuietMode = true
 			rTask.SkipDBUpdate = true
-			if err := diff.RepsetDiff(rTask); err != nil {
+			if err := diff.Run(rTask); err != nil {
 				t.Logf("concurrent run %d failed: %v", runID, err)
 				failures.Add(1)
 			}
@@ -390,7 +390,7 @@ func TestConnLeak_RunChecksLeakAccumulation(t *testing.T) {
 		task.QuietMode = true
 		task.SkipDBUpdate = true
 
-		err := diff.RepsetDiff(task)
+		err := diff.Run(task)
 		require.Error(t, err, "run %d: expected failures from bad tables", run)
 		require.Contains(t, err.Error(), "table(s) failed",
 			"run %d: bad tables should fail RunChecks", run)

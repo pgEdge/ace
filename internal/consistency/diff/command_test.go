@@ -13,13 +13,68 @@ package diff
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/stretchr/testify/require"
 )
+
+// stepCommand writes the names of its steps to steps and fails at failAt.
+type stepCommand struct {
+	steps  []string
+	failAt string
+	err    error
+}
+
+func (c *stepCommand) step(name string) error {
+	c.steps = append(c.steps, name)
+	if name == c.failAt {
+		return c.err
+	}
+	return nil
+}
+
+func (c *stepCommand) Validate() error { return c.step("validate") }
+func (c *stepCommand) RunChecks(skipValidation bool) error {
+	if !skipValidation {
+		return errors.New("the options are checked twice")
+	}
+	return c.step("checks")
+}
+func (c *stepCommand) ExecuteTask() error { return c.step("execute") }
+
+// Run stops at the first step that fails, and its error names the step and
+// keeps the error of the step, which can have an exit code.
+func TestRunStopsAtFailedStep(t *testing.T) {
+	cases := []struct {
+		failAt, want string
+		steps        []string
+	}{
+		{"", "", []string{"validate", "checks", "execute"}},
+		{"validate", "validation failed: broken", []string{"validate"}},
+		{"checks", "checks failed: broken", []string{"validate", "checks"}},
+		{"execute", "execution failed: broken", []string{"validate", "checks", "execute"}},
+	}
+	for _, tc := range cases {
+		t.Run("fail at "+tc.failAt, func(t *testing.T) {
+			cmd := &stepCommand{failAt: tc.failAt, err: &utils.ExitCodeError{Code: 7, Err: errors.New("broken")}}
+			err := Run(cmd)
+			require.Equal(t, tc.steps, cmd.steps)
+			if tc.failAt == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+			var code *utils.ExitCodeError
+			require.ErrorAs(t, err, &code)
+			require.Equal(t, 7, code.Code)
+		})
+	}
+}
 
 // The three commands refuse a wrong value of a common option in Validate, so
 // before the first connection to a node.
