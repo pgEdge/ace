@@ -66,18 +66,9 @@ func New(cfg *config.Config) (*APIServer, error) {
 	}
 	apiServer.validator.Store(validator)
 
-	mux.Handle("/api/v1/table-diff", apiServer.authenticated(http.HandlerFunc(apiServer.handleTableDiff)))
-	mux.Handle("/api/v1/table-rerun", apiServer.authenticated(http.HandlerFunc(apiServer.handleTableRerun)))
-	mux.Handle("/api/v1/table-repair", apiServer.authenticated(http.HandlerFunc(apiServer.handleTableRepair)))
-	mux.Handle("/api/v1/spock-diff", apiServer.authenticated(http.HandlerFunc(apiServer.handleSpockDiff)))
-	mux.Handle("/api/v1/schema-diff", apiServer.authenticated(http.HandlerFunc(apiServer.handleSchemaDiff)))
-	mux.Handle("/api/v1/repset-diff", apiServer.authenticated(http.HandlerFunc(apiServer.handleRepsetDiff)))
-	mux.Handle("/api/v1/mtree/init", apiServer.authenticated(http.HandlerFunc(apiServer.handleMtreeInit)))
-	mux.Handle("/api/v1/mtree/teardown", apiServer.authenticated(http.HandlerFunc(apiServer.handleMtreeTeardown)))
-	mux.Handle("/api/v1/mtree/teardown-table", apiServer.authenticated(http.HandlerFunc(apiServer.handleMtreeTeardownTable)))
-	mux.Handle("/api/v1/mtree/build", apiServer.authenticated(http.HandlerFunc(apiServer.handleMtreeBuild)))
-	mux.Handle("/api/v1/mtree/update", apiServer.authenticated(http.HandlerFunc(apiServer.handleMtreeUpdate)))
-	mux.Handle("/api/v1/mtree/diff", apiServer.authenticated(http.HandlerFunc(apiServer.handleMtreeDiff)))
+	for path, handler := range apiServer.taskHandlers() {
+		mux.Handle(path, apiServer.authenticated(handler))
+	}
 	mux.Handle("/api/v1/tasks/", apiServer.authenticated(http.HandlerFunc(apiServer.handleTaskStatus)))
 
 	tlsConfig := &tls.Config{
@@ -100,6 +91,25 @@ func New(cfg *config.Config) (*APIServer, error) {
 	}
 
 	return apiServer, nil
+}
+
+// taskHandlers returns the handlers of the requests that start a task, by
+// path.
+func (s *APIServer) taskHandlers() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		"/api/v1/table-diff":           s.handleTableDiff,
+		"/api/v1/table-rerun":          s.handleTableRerun,
+		"/api/v1/table-repair":         s.handleTableRepair,
+		"/api/v1/spock-diff":           s.handleSpockDiff,
+		"/api/v1/schema-diff":          s.handleSchemaDiff,
+		"/api/v1/repset-diff":          s.handleRepsetDiff,
+		"/api/v1/mtree/init":           s.handleMtreeInit,
+		"/api/v1/mtree/teardown":       s.handleMtreeTeardown,
+		"/api/v1/mtree/teardown-table": s.handleMtreeTeardownTable,
+		"/api/v1/mtree/build":          s.handleMtreeBuild,
+		"/api/v1/mtree/update":         s.handleMtreeUpdate,
+		"/api/v1/mtree/diff":           s.handleMtreeDiff,
+	}
 }
 
 func (s *APIServer) Run(ctx context.Context) error {
