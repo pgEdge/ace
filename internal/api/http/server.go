@@ -97,18 +97,18 @@ func New(cfg *config.Config) (*APIServer, error) {
 // path.
 func (s *APIServer) taskHandlers() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"/api/v1/table-diff":           s.handleTableDiff,
-		"/api/v1/table-rerun":          s.handleTableRerun,
-		"/api/v1/table-repair":         s.handleTableRepair,
-		"/api/v1/spock-diff":           s.handleSpockDiff,
-		"/api/v1/schema-diff":          s.handleSchemaDiff,
-		"/api/v1/repset-diff":          s.handleRepsetDiff,
-		"/api/v1/mtree/init":           s.handleMtreeInit,
-		"/api/v1/mtree/teardown":       s.handleMtreeTeardown,
-		"/api/v1/mtree/teardown-table": s.handleMtreeTeardownTable,
-		"/api/v1/mtree/build":          s.handleMtreeBuild,
-		"/api/v1/mtree/update":         s.handleMtreeUpdate,
-		"/api/v1/mtree/diff":           s.handleMtreeDiff,
+		"/api/v1/table-diff":           taskHandler(s, "table-diff", s.prepareTableDiff),
+		"/api/v1/table-rerun":          taskHandler(s, "table-rerun", prepareTableRerun),
+		"/api/v1/table-repair":         taskHandler(s, "table-repair", prepareTableRepair),
+		"/api/v1/spock-diff":           taskHandler(s, "spock-diff", prepareSpockDiff),
+		"/api/v1/schema-diff":          taskHandler(s, "schema-diff", s.prepareSchemaDiff),
+		"/api/v1/repset-diff":          taskHandler(s, "repset-diff", s.prepareRepsetDiff),
+		"/api/v1/mtree/init":           taskHandler(s, "mtree init", prepareMtreeInit),
+		"/api/v1/mtree/teardown":       taskHandler(s, "mtree teardown", prepareMtreeTeardown),
+		"/api/v1/mtree/teardown-table": taskHandler(s, "mtree teardown-table", prepareMtreeTeardownTable),
+		"/api/v1/mtree/build":          taskHandler(s, "mtree build", prepareMtreeBuild),
+		"/api/v1/mtree/update":         taskHandler(s, "mtree update", prepareMtreeUpdate),
+		"/api/v1/mtree/diff":           taskHandler(s, "mtree diff", prepareMtreeDiff),
 	}
 }
 

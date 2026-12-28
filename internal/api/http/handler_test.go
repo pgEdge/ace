@@ -65,6 +65,7 @@ func call(s *APIServer, method, path, role, body string) *httptest.ResponseRecor
 	return w
 }
 
+// errorOf returns the text of the error in the answer.
 func errorOf(t *testing.T, w *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body map[string]any
@@ -106,11 +107,9 @@ func TestTaskHandlersRefuseBadRequests(t *testing.T) {
 				require.Equal(t, http.StatusBadRequest, w.Code, broken)
 			}
 
-			if path != "/api/v1/schema-diff" {
-				w = call(s, http.MethodPost, path, " ", body)
-				require.Equal(t, http.StatusUnauthorized, w.Code)
-				require.Equal(t, "client identity unavailable", errorOf(t, w))
-			}
+			w = call(s, http.MethodPost, path, " ", body)
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+			require.Equal(t, "client identity unavailable", errorOf(t, w))
 
 			noStore := &APIServer{jobCtx: context.Background()}
 			w = call(noStore, http.MethodPost, path, "app", body)

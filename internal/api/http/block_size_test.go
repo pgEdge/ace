@@ -41,7 +41,7 @@ func TestResolveBlockSize(t *testing.T) {
 		})
 	}
 
-	if got := s.resolveMtreeBlockSize(0); got != config.DefaultBlockSize {
+	if got := resolveMtreeBlockSize(0); got != config.DefaultBlockSize {
 		t.Errorf("block size of mtree build = %d, want %d", got, config.DefaultBlockSize)
 	}
 }
