@@ -60,8 +60,26 @@ func (e *NoSelectPrivilegeError) Error() string {
 		e.User, e.Table, e.Node, e.Hint)
 }
 
+// TableDiffOptions are the options that only table-diff has.
+type TableDiffOptions struct {
+	MaxDiffRows int64 `json:"max_diff_rows"`
+	// MaxHTMLRows limits how many entries the HTML report shows for each
+	// node pair. 0 means table_diff.max_html_rows from the config, and if
+	// that is not set either, utils.DefaultMaxHTMLRows.
+	MaxHTMLRows int64 `json:"max_html_rows"`
+	// MaxHTMLValueLength is the number of characters of a value that the
+	// HTML report shows. 0 means table_diff.max_html_value_length from the
+	// config, and if that is not set either,
+	// utils.DefaultMaxHTMLValueLength.
+	MaxHTMLValueLength int64 `json:"max_html_value_length"`
+
+	AgainstOrigin string `json:"against_origin"`
+	Until         string `json:"until"`
+}
+
 type TableDiffTask struct {
 	DiffCommand
+	TableDiffOptions
 
 	QualifiedTableName string
 	BaseTable          string
@@ -70,9 +88,6 @@ type TableDiffTask struct {
 	// with no rows on a node then means that the rows are missing there,
 	// not that the filter is wrong.
 	FilterMayBeEmpty bool
-
-	AgainstOrigin string
-	Until         string
 
 	EffectiveFilter string
 
@@ -94,21 +109,10 @@ type TableDiffTask struct {
 
 	NodeOriginNames map[string]map[string]string
 
-	MaxDiffRows int64
 	// KeyMapMaxMemory is the limit, in bytes, of the memory for the keys of
 	// one mismatched block. 0 means table_diff.key_map_max_memory_mb from the
 	// settings file; a negative value means no limit.
 	KeyMapMaxMemory int64
-	// MaxHTMLRows limits how many entries the HTML report shows for each
-	// node pair. 0 means table_diff.max_html_rows from the config, and if
-	// that is not set either, utils.DefaultMaxHTMLRows.
-	MaxHTMLRows int64
-	// MaxHTMLValueLength is the number of characters of a value that the
-	// HTML report shows. 0 means table_diff.max_html_value_length from the
-	// config, and if that is not set either,
-	// utils.DefaultMaxHTMLValueLength.
-	MaxHTMLValueLength int64
-
 	// DiffResult holds the summary of the run. The differing rows are not
 	// kept in memory: they go to the result directory, DiffResultDir.
 	DiffResult types.DiffOutput
@@ -510,17 +514,29 @@ func (t *TableDiffTask) checkHTMLLimits(cfg *config.Config) error {
 	return nil
 }
 
-// Validate checks the arguments of the task, fills the values that the
-// task does not set from ace.yaml, and loads the cluster information.
-func (t *TableDiffTask) Validate() error {
-	if err := t.DiffCommand.Validate(); err != nil {
+// CheckOptions checks the options of the task and the name of the table with
+// the configuration cfg, and takes the values that the task does not set from
+// cfg. It makes every check that does not need a file or a node.
+func (t *TableDiffTask) CheckOptions(cfg *config.Config) error {
+	if err := t.checkOptions(cfg); err != nil {
 		return err
 	}
 	if t.QualifiedTableName == "" {
 		return fmt.Errorf("table name is required")
 	}
+	parts := strings.Split(t.QualifiedTableName, ".")
+	if len(parts) != 2 {
+		return fmt.Errorf("tableName %s must be of form 'schema.table_name'", t.QualifiedTableName)
+	}
+	schema, table := parts[0], parts[1]
+	if err := queries.SanitiseIdentifier(schema); err != nil {
+		return err
+	}
+	if err := queries.SanitiseIdentifier(table); err != nil {
+		return err
+	}
+	t.Schema, t.Table = schema, table
 
-	cfg := config.Get()
 	if t.MaxDiffRows < 0 {
 		return fmt.Errorf("max_diff_rows must be >= 0")
 	}
@@ -542,7 +558,13 @@ func (t *TableDiffTask) Validate() error {
 		t.untilTime = nil
 	}
 
-	if err := t.parseNodes("table-diff"); err != nil {
+	return t.parseNodes("table-diff")
+}
+
+// Validate checks the options of the task with the active configuration and
+// loads the cluster information.
+func (t *TableDiffTask) Validate() error {
+	if err := t.CheckOptions(config.Get()); err != nil {
 		return err
 	}
 	nodeList := t.NodeList
@@ -552,20 +574,6 @@ func (t *TableDiffTask) Validate() error {
 	}
 
 	logger.Info("Cluster %s exists", t.ClusterName)
-
-	parts := strings.Split(t.QualifiedTableName, ".")
-	if len(parts) != 2 {
-		return fmt.Errorf("tableName %s must be of form 'schema.table_name'", t.QualifiedTableName)
-	}
-	schema, table := parts[0], parts[1]
-
-	// Sanitise inputs here
-	if err := queries.SanitiseIdentifier(schema); err != nil {
-		return err
-	}
-	if err := queries.SanitiseIdentifier(table); err != nil {
-		return err
-	}
 
 	var clusterNodes []map[string]any
 	for _, nodeMap := range t.ClusterNodes {
@@ -601,8 +609,6 @@ func (t *TableDiffTask) Validate() error {
 		}
 	}
 
-	t.Schema = schema
-	t.Table = table
 	t.ClusterNodes = clusterNodes
 
 	return nil
@@ -873,11 +879,7 @@ func (t *TableDiffTask) CloneForSchedule(ctx context.Context) *TableDiffTask {
 	cloned.inherit(ctx, &t.DiffCommand)
 	cloned.QualifiedTableName = t.QualifiedTableName
 	cloned.Mode = t.Mode
-	cloned.MaxDiffRows = t.MaxDiffRows
-	cloned.MaxHTMLRows = t.MaxHTMLRows
-	cloned.MaxHTMLValueLength = t.MaxHTMLValueLength
-	cloned.AgainstOrigin = t.AgainstOrigin
-	cloned.Until = t.Until
+	cloned.TableDiffOptions = t.TableDiffOptions
 	return cloned
 }
 
@@ -1050,7 +1052,7 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 	t.firstError = nil
 	t.firstErrorMu.Unlock()
 
-	blockTimeout, runTimeout, err := t.timeLimits()
+	blockTimeout, runTimeout, err := t.timeLimits(config.Get())
 	if err != nil {
 		return err
 	}

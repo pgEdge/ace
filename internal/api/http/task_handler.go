@@ -13,7 +13,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -88,8 +87,8 @@ func taskHandler[R any, P interface {
 
 		defer r.Body.Close()
 		req := P(new(R))
-		if err := json.NewDecoder(r.Body).Decode(req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		if err := utils.DecodeOptions(r.Body, req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		where := req.requestTarget()

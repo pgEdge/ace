@@ -82,10 +82,10 @@ func timeLimit(name string, set *int, fromConfig int) (time.Duration, error) {
 }
 
 // timeLimits returns the block timeout and the run timeout. A value of the
-// options wins over ace.yaml. Zero means no limit.
-func (o *DiffOptions) timeLimits() (block, run time.Duration, err error) {
+// options wins over cfg, which can be nil. Zero means no limit.
+func (o *DiffOptions) timeLimits(cfg *config.Config) (block, run time.Duration, err error) {
 	cfgBlock, cfgRun := defaultBlockTimeout, 0
-	if cfg := config.Get(); cfg != nil {
+	if cfg != nil {
 		if cfg.TableDiff.BlockTimeout != nil {
 			cfgBlock = *cfg.TableDiff.BlockTimeout
 		}

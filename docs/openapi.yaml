@@ -5,6 +5,9 @@ info:
   description: |
     ACE exposes an asynchronous HTTP API that mirrors a subset of CLI commands.
     All write endpoints enqueue a task and return a task ID for polling.
+    A request with a field that the endpoint does not have, or with a value of
+    a wrong type, gets 400. To use the default of an optional field, omit the
+    field.
 servers:
   - url: https://{host}:{port}
     variables:
@@ -33,8 +36,9 @@ paths:
       tags: [table]
       summary: Compare a table between nodes and generate a diff report.
       description: |
-        Returns a task ID; results are written to diff files on the server.
-        Output is always JSON; HTML output is not exposed via HTTP.
+        Returns a task ID. If the tables differ, the task writes a result
+        directory on the server, and a JSON or HTML report next to it if
+        `output` asks for one.
       requestBody:
         required: true
         content:
@@ -490,6 +494,7 @@ components:
         Node names. If omitted or empty, defaults to "all".
     TableDiffRequest:
       type: object
+      additionalProperties: false
       required: [table]
       properties:
         cluster:
@@ -515,9 +520,21 @@ components:
         max_diff_rows:
           type: integer
           description: Approximate limit of the differing rows of all node pairs together. Defaults to table_diff.max_diff_rows or 0 (no limit).
+        max_html_rows:
+          type: integer
+          description: Maximum number of rows for each node pair in the HTML report. Defaults to table_diff.max_html_rows or 10000.
+        max_html_value_length:
+          type: integer
+          description: Maximum number of characters of a value in the HTML report. Defaults to table_diff.max_html_value_length or 1024.
         max_connections:
           type: integer
           description: Connections per node for each table-diff task; a value that is set is a strict limit for the whole task. 0 or missing takes, in this order, max_connections.nodes.<cluster>.<node> or max_connections.default from ace.yaml, then table_diff.max_connections; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more.
+        block_timeout:
+          type: integer
+          description: Seconds for one query on one block, 0 means no limit. Defaults to table_diff.block_timeout or 60.
+        run_timeout:
+          type: integer
+          description: Seconds for the diff of one table, 0 means no limit. Defaults to table_diff.run_timeout or 0.
         slicer:
           type: string
           enum: [auto, cutter, sample]
@@ -525,12 +542,23 @@ components:
         table_filter:
           type: string
           description: SQL WHERE predicate (without WHERE).
+        against_origin:
+          type: string
+          description: Compare only the rows with this replication origin (a Spock node name or ID).
+        until:
+          type: string
+          description: Compare only the rows with a commit timestamp up to this one (RFC3339).
+        output:
+          type: string
+          enum: [none, json, html]
+          description: Report to write next to the result directory. Defaults to none.
         override_block_size:
           type: boolean
         quiet:
           type: boolean
     TableRerunRequest:
       type: object
+      additionalProperties: false
       required: [diff_file]
       properties:
         cluster:
@@ -542,10 +570,15 @@ components:
           type: string
         nodes:
           $ref: "#/components/schemas/Nodes"
+        output:
+          type: string
+          enum: [none, json, html]
+          description: Report to write next to the new result directory. Defaults to none.
         quiet:
           type: boolean
     TableRepairRequest:
       type: object
+      additionalProperties: false
       required: [table, diff_file]
       properties:
         cluster:
@@ -582,8 +615,12 @@ components:
           type: boolean
         bidirectional:
           type: boolean
+        preserve_origin:
+          type: boolean
+          description: Write the repaired rows with the replication origin and commit timestamp of the source rows, where possible. Defaults to false.
     SpockDiffRequest:
       type: object
+      additionalProperties: false
       properties:
         cluster:
           type: string
@@ -597,6 +634,7 @@ components:
           description: JSON output only.
     SchemaDiffRequest:
       type: object
+      additionalProperties: false
       required: [schema]
       properties:
         cluster:
@@ -615,6 +653,10 @@ components:
           description: Path on the API server filesystem.
         ddl_only:
           type: boolean
+        compare:
+          type: string
+          enum: [data, structure]
+          description: What to compare. Defaults to data.
         block_size:
           type: integer
           description: Defaults to table_diff.diff_block_size or 10000.
@@ -628,19 +670,30 @@ components:
         max_connections:
           type: integer
           description: Connections per node for each table-diff task; a value that is set is a strict limit for the whole task. 0 or missing takes, in this order, max_connections.nodes.<cluster>.<node> or max_connections.default from ace.yaml, then table_diff.max_connections; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more.
+        block_timeout:
+          type: integer
+          description: Seconds for one query on one block, 0 means no limit. Defaults to table_diff.block_timeout or 60.
+        run_timeout:
+          type: integer
+          description: Seconds for the diff of one table, 0 means no limit. Defaults to table_diff.run_timeout or 0.
         slicer:
           type: string
           enum: [auto, cutter, sample]
           description: How to cut a table into blocks on the anchor node. Defaults to table_diff.slicer or auto.
+        table_filter:
+          type: string
+          description: SQL WHERE predicate (without WHERE) for every table.
         output:
           type: string
-          enum: [json, html]
+          enum: [none, json, html]
+          description: Report to write next to the result directory of each table. Defaults to none.
         override_block_size:
           type: boolean
         quiet:
           type: boolean
     RepsetDiffRequest:
       type: object
+      additionalProperties: false
       required: [repset]
       properties:
         cluster:
@@ -670,19 +723,30 @@ components:
         max_connections:
           type: integer
           description: Connections per node for each table-diff task; a value that is set is a strict limit for the whole task. 0 or missing takes, in this order, max_connections.nodes.<cluster>.<node> or max_connections.default from ace.yaml, then table_diff.max_connections; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more.
+        block_timeout:
+          type: integer
+          description: Seconds for one query on one block, 0 means no limit. Defaults to table_diff.block_timeout or 60.
+        run_timeout:
+          type: integer
+          description: Seconds for the diff of one table, 0 means no limit. Defaults to table_diff.run_timeout or 0.
         slicer:
           type: string
           enum: [auto, cutter, sample]
           description: How to cut a table into blocks on the anchor node. Defaults to table_diff.slicer or auto.
+        table_filter:
+          type: string
+          description: SQL WHERE predicate (without WHERE) for every table.
         output:
           type: string
-          enum: [json, html]
+          enum: [none, json, html]
+          description: Report to write next to the result directory of each table. Defaults to none.
         override_block_size:
           type: boolean
         quiet:
           type: boolean
     MtreeClusterRequest:
       type: object
+      additionalProperties: false
       properties:
         cluster:
           type: string
@@ -694,6 +758,7 @@ components:
           type: boolean
     MtreeTeardownRequest:
       type: object
+      additionalProperties: false
       properties:
         cluster:
           type: string
@@ -708,6 +773,7 @@ components:
           description: Remove the trees without the look for other mtree commands, even if they work on the nodes.
     MtreeTableRequest:
       type: object
+      additionalProperties: false
       required: [table]
       properties:
         cluster:
@@ -723,6 +789,7 @@ components:
           type: boolean
     MtreeBuildRequest:
       type: object
+      additionalProperties: false
       required: [table]
       properties:
         cluster:
@@ -757,6 +824,7 @@ components:
           type: boolean
     MtreeUpdateRequest:
       type: object
+      additionalProperties: false
       required: [table]
       properties:
         cluster:
@@ -780,6 +848,7 @@ components:
           type: boolean
     MtreeDiffRequest:
       type: object
+      additionalProperties: false
       required: [table]
       properties:
         cluster:
@@ -799,7 +868,8 @@ components:
           description: Maximum database connections per node (at least 2). Defaults to mtree.max_connections, or derived from max_cpu_ratio.
         output:
           type: string
-          enum: [json, html]
+          enum: [none, json, html]
+          description: Report to write next to the result directory. Defaults to none.
         skip_update:
           type: boolean
         quiet:

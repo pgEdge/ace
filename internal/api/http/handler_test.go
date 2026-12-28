@@ -14,16 +14,20 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // testServer returns a server with an open task store. The configuration has
@@ -201,4 +205,109 @@ func TestTaskHandlersStartTask(t *testing.T) {
 	w := call(s, http.MethodPost, "/api/v1/table-rerun", "app", validBodies["/api/v1/table-rerun"])
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.Equal(t, "unable to enqueue task", errorOf(t, w))
+}
+
+// Every handler refuses an option that it does not know, and a value of a
+// wrong type.
+func TestTaskHandlersRefuseWrongOptions(t *testing.T) {
+	s := testServer(t)
+	for path := range validBodies {
+		w := call(s, http.MethodPost, path, "app", `{"no_such_option": 1}`)
+		require.Equal(t, http.StatusBadRequest, w.Code, path)
+		require.Equal(t, `unknown option "no_such_option"`, errorOf(t, w), path)
+
+		w = call(s, http.MethodPost, path, "app", `{"nodes": "n1,n2"}`)
+		require.Equal(t, http.StatusBadRequest, w.Code, path)
+		require.Equal(t, `option "nodes": expected a list of strings, got string`, errorOf(t, w), path)
+	}
+	// The server decides where the record of a task goes.
+	for _, option := range []string{`"skip_db_update": true`, `"taskstore_path": "/tmp/x"`} {
+		w := call(s, http.MethodPost, "/api/v1/table-diff", "app", `{"table": "s.t", `+option+`}`)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, errorOf(t, w), "unknown option")
+	}
+}
+
+// Each group of options of a request reaches the command: a wrong value in it
+// stops the command before the first connection.
+func TestDiffRequestsPassAllOptions(t *testing.T) {
+	s := testServer(t)
+	for _, tc := range []struct{ path, body, want string }{
+		{"/api/v1/table-diff", `{"table": "s.t", "nodes": ["n1", "n9"]}`, "n9"},
+		{"/api/v1/table-diff", `{"table": "s.t", "run_timeout": -1}`, "run_timeout must be >= 0"},
+		{"/api/v1/table-diff", `{"table": "s.t", "max_html_rows": -1}`, "max_html_rows must be >= 0"},
+		{"/api/v1/schema-diff", `{"schema": "s", "run_timeout": -1}`, "run_timeout must be >= 0"},
+		{"/api/v1/schema-diff", `{"schema": "s", "compare": "bogus"}`, "bogus"},
+		{"/api/v1/schema-diff", `{"schema": "s", "skip_file": "no-such-file"}`, "no-such-file"},
+		{"/api/v1/repset-diff", `{"repset": "r", "run_timeout": -1}`, "run_timeout must be >= 0"},
+		{"/api/v1/repset-diff", `{"repset": "r", "skip_file": "no-such-file"}`, "no-such-file"},
+	} {
+		w := call(s, http.MethodPost, tc.path, "app", tc.body)
+		require.Equal(t, http.StatusBadRequest, w.Code, tc.body)
+		require.Contains(t, errorOf(t, w), tc.want, tc.body)
+	}
+}
+
+// A request takes the options that it does not give from the configuration
+// that is active when it comes.
+func TestRequestUsesActiveConfig(t *testing.T) {
+	s := testServer(t)
+	cfg := *config.Get()
+	cfg.TableDiff.DiffBlockSize = 200000
+	config.Set(&cfg)
+	w := call(s, http.MethodPost, "/api/v1/schema-diff", "app", `{"schema": "s"}`)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, errorOf(t, w), "block row size should be <= 100000")
+}
+
+func TestMtreeDefaultBlockSize(t *testing.T) {
+	require.Equal(t, config.DefaultBlockSize, resolveMtreeBlockSize(0))
+	require.Equal(t, 700, resolveMtreeBlockSize(700))
+}
+
+// optionNames returns the names of the options in the struct t and in the
+// structs that it embeds.
+func optionNames(t reflect.Type) []string {
+	var names []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous {
+			names = append(names, optionNames(f.Type)...)
+		} else if tag := f.Tag.Get("json"); tag != "-" {
+			names = append(names, tag)
+		}
+	}
+	return names
+}
+
+// The API reference has the same options as the requests.
+func TestOpenAPIHasAllOptions(t *testing.T) {
+	data, err := os.ReadFile("../../../docs/openapi.yaml")
+	require.NoError(t, err)
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]any
+			}
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(data, &doc))
+
+	for name, req := range map[string]any{
+		"TableDiffRequest":     tableDiffRequest{},
+		"TableRerunRequest":    tableRerunRequest{},
+		"TableRepairRequest":   tableRepairRequest{},
+		"SpockDiffRequest":     spockDiffRequest{},
+		"SchemaDiffRequest":    schemaDiffRequest{},
+		"RepsetDiffRequest":    repsetDiffRequest{},
+		"MtreeClusterRequest":  mtreeClusterRequest{},
+		"MtreeTeardownRequest": mtreeTeardownRequest{},
+		"MtreeTableRequest":    mtreeTableRequest{},
+		"MtreeBuildRequest":    mtreeBuildRequest{},
+		"MtreeUpdateRequest":   mtreeUpdateRequest{},
+		"MtreeDiffRequest":     mtreeDiffRequest{},
+	} {
+		got := slices.Collect(maps.Keys(doc.Components.Schemas[name].Properties))
+		require.ElementsMatch(t, optionNames(reflect.TypeOf(req)), got, name)
+	}
 }

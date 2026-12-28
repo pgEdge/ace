@@ -27,6 +27,7 @@ import (
 	"github.com/pgedge/ace/internal/consistency/scope"
 	"github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
 )
@@ -39,17 +40,34 @@ const (
 	CompareStructure = "structure"
 )
 
+// SchemaDiffOptions are the options that only schema-diff has.
+type SchemaDiffOptions struct {
+	DDLOnly bool `json:"ddl_only"`
+	// Compare selects what schema-diff compares: CompareData (the default,
+	// per-table data diff) or CompareStructure (the structure of the schema
+	// without the data).
+	Compare string `json:"compare"`
+}
+
+// CheckSchedule returns an error if a run with these options cannot be
+// repeated by a schedule.
+func (o *SchemaDiffOptions) CheckSchedule() error {
+	if o.DDLOnly {
+		return fmt.Errorf("a schedule cannot be used with ddl-only")
+	}
+	if o.Compare == CompareStructure {
+		return fmt.Errorf("a schedule cannot be used with compare=%s", CompareStructure)
+	}
+	return nil
+}
+
 type SchemaDiffCmd struct {
 	// With Compare set to CompareStructure, Output json prints the findings
 	// as JSON instead of text, and html is refused.
 	TableSetCommand
+	SchemaDiffOptions
 
 	SchemaName string
-	DDLOnly    bool
-	// Compare selects what schema-diff compares: CompareData (the default,
-	// per-table data diff) or CompareStructure (structural comparison via
-	// internal/consistency/schema).
-	Compare string
 }
 
 type SchemaObjects struct {
@@ -84,25 +102,35 @@ func NewSchemaDiffTask() *SchemaDiffCmd {
 	return &SchemaDiffCmd{TableSetCommand: newTableSetCommand(taskstore.TaskTypeSchemaDiff)}
 }
 
-// parseSkipList reads the tables to skip. An entry can be a table or
-// schema.table, where the schema must be the one that the run compares. The
-// list has the names without the schema.
+// tableToSkip returns the name of the table in entry without the schema. An
+// entry can be a table or schema.table, where the schema must be the one that
+// the run compares.
+func (c *SchemaDiffCmd) tableToSkip(entry string) (string, error) {
+	schemaName, table, qualified := strings.Cut(entry, ".")
+	if !qualified {
+		return entry, nil
+	}
+	if schemaName != c.SchemaName {
+		return "", fmt.Errorf("skip table %q: schema %q does not match target schema %q",
+			entry, schemaName, c.SchemaName)
+	}
+	table = strings.TrimSpace(table)
+	if table == "" {
+		return "", fmt.Errorf("skip table %q: missing table name after schema qualifier", schemaName+".")
+	}
+	return table, nil
+}
+
+// parseSkipList reads the tables to skip. The list has the names without the
+// schema.
 func (c *SchemaDiffCmd) parseSkipList() error {
 	if err := c.TableSetCommand.parseSkipList(); err != nil {
 		return err
 	}
 	for i, entry := range c.skipTablesList {
-		schemaName, table, qualified := strings.Cut(entry, ".")
-		if !qualified {
-			continue
-		}
-		if schemaName != c.SchemaName {
-			return fmt.Errorf("skip table %q: schema %q does not match target schema %q",
-				entry, schemaName, c.SchemaName)
-		}
-		table = strings.TrimSpace(table)
-		if table == "" {
-			return fmt.Errorf("skip table %q: missing table name after schema qualifier", schemaName+".")
+		table, err := c.tableToSkip(entry)
+		if err != nil {
+			return err
 		}
 		c.skipTablesList[i] = table
 	}
@@ -126,10 +154,16 @@ func (c *SchemaDiffCmd) resolveCompareMode() error {
 	return nil
 }
 
-// Validate checks the common options, the schema name, the mode of the
-// comparison and the node names. It does not connect to a node.
-func (c *SchemaDiffCmd) Validate() error {
-	if err := c.TableSetCommand.Validate(); err != nil {
+// Validate checks the options with the active configuration.
+func (c *SchemaDiffCmd) Validate() error { return c.CheckOptions(config.Get()) }
+
+// CheckOptions checks the common options, the schema name, the mode of the
+// comparison, the node names and the list of tables to skip with the
+// configuration cfg. If the run compares the rows of the tables, it also
+// checks the options of their table-diff. It does not read a file or connect
+// to a node.
+func (c *SchemaDiffCmd) CheckOptions(cfg *config.Config) error {
+	if err := c.checkOptions(cfg); err != nil {
 		return err
 	}
 	if c.SchemaName == "" {
@@ -141,7 +175,19 @@ func (c *SchemaDiffCmd) Validate() error {
 	if c.Compare == CompareStructure && c.Output == utils.DiffOutputHTML {
 		return fmt.Errorf("--output=%s is not supported with --compare=structure: structure mode has no per-table diff files to render, only findings - use --output=json or omit --output", c.Output)
 	}
-	return c.parseNodes("schema-diff")
+	if err := c.parseNodes("schema-diff"); err != nil {
+		return err
+	}
+	// The entries of the skip file are checked when the run reads the file.
+	for entry := range strings.SplitSeq(c.SkipTables, ",") {
+		if _, err := c.tableToSkip(strings.TrimSpace(entry)); err != nil {
+			return err
+		}
+	}
+	if c.DDLOnly || c.Compare == CompareStructure {
+		return nil
+	}
+	return c.checkTableDiff(cfg, c.SchemaName)
 }
 
 // RunChecks finds the tables of the schema that all nodes have and the tables
@@ -766,8 +812,7 @@ func (task *SchemaDiffCmd) CloneForSchedule(ctx context.Context) *SchemaDiffCmd 
 	clone := NewSchemaDiffTask()
 	clone.inherit(ctx, &task.TableSetCommand)
 	clone.SchemaName = task.SchemaName
-	clone.DDLOnly = task.DDLOnly
-	clone.Compare = task.Compare
+	clone.SchemaDiffOptions = task.SchemaDiffOptions
 	return clone
 }
 

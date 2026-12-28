@@ -25,6 +25,7 @@ For certificate generation, PostgreSQL SSL setup, and role mapping examples, see
 ## Common request/response behavior
 
 - All write endpoints are `POST` and accept `application/json`.
+- A field that the endpoint does not have, or a value of a wrong type, is an error: the answer is `400` with the name of the field, and no task starts. To use the default of an optional field, omit the field.
 - Successful submissions return `202 Accepted`:
 
 ```json
@@ -114,16 +115,18 @@ Request body:
 | `concurrency_factor` | float | no | CPU ratio (0.0–4.0). Defaults to `table_diff.concurrency_factor` or `0.5`. |
 | `compare_unit_size` | int | no | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `max_diff_rows` | int64 | no | Approximate limit of the differing rows of all node pairs together. Defaults to `table_diff.max_diff_rows` or `0` (no limit). |
+| `max_html_rows` | int64 | no | Maximum number of rows for each node pair in the HTML report. Defaults to `table_diff.max_html_rows` or `10000`. |
+| `max_html_value_length` | int64 | no | Maximum number of characters of a value in the HTML report. Defaults to `table_diff.max_html_value_length` or `1024`. |
 | `max_connections` | int | no | Connections per node for each `table-diff` task; a value that is set is a strict limit for the whole task. `0` or missing takes, in this order, `max_connections.nodes.<cluster>.<node>` or `max_connections.default` from `ace.yaml`, then `table_diff.max_connections`; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more. |
+| `block_timeout` | int | no | Seconds for one query on one block. `0` means no limit. Defaults to `table_diff.block_timeout` or `60`. |
+| `run_timeout` | int | no | Seconds for the diff of one table. `0` means no limit. Defaults to `table_diff.run_timeout` or `0`. |
 | `slicer` | string | no | How to cut a table into blocks: `auto`, `cutter` or `sample`. Defaults to `table_diff.slicer` or `auto`. |
 | `table_filter` | string | no | SQL `WHERE` predicate (without `WHERE`). |
+| `against_origin` | string | no | Compare only the rows with this replication origin: a Spock node name or ID. |
+| `until` | string | no | Compare only the rows with a commit timestamp up to this one (RFC3339). |
 | `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
 | `quiet` | bool | no | Suppress progress output. |
-
-Notes:
-
-- `--against-origin` and `--until` are not available via HTTP.
 
 Example:
 
@@ -215,11 +218,15 @@ Request body:
 | `skip_tables` | string | no | Comma-separated list. |
 | `skip_file` | string | no | File path (server-side). |
 | `ddl_only` | bool | no | Compare schema objects only. |
+| `compare` | string | no | `data` (default) compares the rows of each table. `structure` compares the columns, keys and constraints; the task record then has the result in `divergence` and `exit_code`. |
 | `block_size` | int | no | Defaults to `table_diff.diff_block_size` or `10000`. |
 | `concurrency_factor` | float | no | CPU ratio (0.0–4.0). Defaults to `table_diff.concurrency_factor` or `0.5`. |
 | `compare_unit_size` | int | no | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `max_connections` | int | no | Connections per node for each `table-diff` task; a value that is set is a strict limit for the whole task. `0` or missing takes, in this order, `max_connections.nodes.<cluster>.<node>` or `max_connections.default` from `ace.yaml`, then `table_diff.max_connections`; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more. |
+| `block_timeout` | int | no | Seconds for one query on one block. `0` means no limit. Defaults to `table_diff.block_timeout` or `60`. |
+| `run_timeout` | int | no | Seconds for the diff of one table. `0` means no limit. Defaults to `table_diff.run_timeout` or `0`. |
 | `slicer` | string | no | How to cut a table into blocks: `auto`, `cutter` or `sample`. Defaults to `table_diff.slicer` or `auto`. |
+| `table_filter` | string | no | SQL `WHERE` predicate (without `WHERE`) for every table. A table that does not have a column of the predicate cannot be compared. |
 | `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
 | `quiet` | bool | no | Suppress output. |
@@ -242,7 +249,10 @@ Request body:
 | `concurrency_factor` | float | no | CPU ratio (0.0–4.0). Defaults to `table_diff.concurrency_factor` or `0.5`. |
 | `compare_unit_size` | int | no | Deprecated: no longer used. ACE accepts it and writes a warning. |
 | `max_connections` | int | no | Connections per node for each `table-diff` task; a value that is set is a strict limit for the whole task. `0` or missing takes, in this order, `max_connections.nodes.<cluster>.<node>` or `max_connections.default` from `ace.yaml`, then `table_diff.max_connections`; if none is set, the task opens 8 for cutting and hashing, and the comparison can open more. |
+| `block_timeout` | int | no | Seconds for one query on one block. `0` means no limit. Defaults to `table_diff.block_timeout` or `60`. |
+| `run_timeout` | int | no | Seconds for the diff of one table. `0` means no limit. Defaults to `table_diff.run_timeout` or `0`. |
 | `slicer` | string | no | How to cut a table into blocks: `auto`, `cutter` or `sample`. Defaults to `table_diff.slicer` or `auto`. |
+| `table_filter` | string | no | SQL `WHERE` predicate (without `WHERE`) for every table. A table that does not have a column of the predicate cannot be compared. |
 | `output` | string | no | Report to write next to the result directory: `none` (default), `json` or `html`. |
 | `override_block_size` | bool | no | Bypass block-size guardrails. |
 | `quiet` | bool | no | Suppress output. |

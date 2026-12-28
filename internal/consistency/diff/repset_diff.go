@@ -22,6 +22,7 @@ import (
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
 )
@@ -275,16 +276,21 @@ func splitRepsetTables(presence, absentOn map[string]map[string]bool,
 	return tables, missing
 }
 
-// Validate checks the common options and the name of the replication set. It
-// does not connect to a node.
-func (c *RepsetDiffCmd) Validate() error {
-	if err := c.TableSetCommand.Validate(); err != nil {
+// Validate checks the options with the active configuration.
+func (c *RepsetDiffCmd) Validate() error { return c.CheckOptions(config.Get()) }
+
+// CheckOptions checks the common options, the name of the replication set and
+// the options of the table-diff of each table with the configuration cfg. It
+// does not read a file or connect to a node.
+func (c *RepsetDiffCmd) CheckOptions(cfg *config.Config) error {
+	if err := c.checkOptions(cfg); err != nil {
 		return err
 	}
 	if c.RepsetName == "" {
 		return fmt.Errorf("repset name is required")
 	}
-	return nil
+	// The tables of a set can be in different schemas, which only the nodes know.
+	return c.checkTableDiff(cfg, "any")
 }
 
 // ExecuteTask runs a table-diff for each table of the replication set,

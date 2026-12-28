@@ -37,8 +37,8 @@ func TestNarrowSkipReason(t *testing.T) {
 	sample.Slicer = slicer.MethodSample
 	filtered := &diff.TableDiffTask{}
 	filtered.TableFilter = "id IN (SELECT id FROM local_list)"
-	origin := &diff.TableDiffTask{AgainstOrigin: "n1"}
-	until := &diff.TableDiffTask{Until: "2026-01-01T00:00:00Z"}
+	origin := &diff.TableDiffTask{TableDiffOptions: diff.TableDiffOptions{AgainstOrigin: "n1"}}
+	until := &diff.TableDiffTask{TableDiffOptions: diff.TableDiffOptions{Until: "2026-01-01T00:00:00Z"}}
 	for name, task := range map[string]*diff.TableDiffTask{
 		"sample slicer": sample, "table filter": filtered, "against origin": origin, "until": until,
 	} {

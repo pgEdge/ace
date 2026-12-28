@@ -19,19 +19,10 @@ import (
 
 type tableDiffRequest struct {
 	target
+	diff.DiffOptions
+	diff.TableDiffOptions
 
-	Table             string  `json:"table"`
-	DBName            string  `json:"dbname"`
-	BlockSize         int     `json:"block_size"`
-	Concurrency       float64 `json:"concurrency_factor"`
-	CompareUnitSize   int     `json:"compare_unit_size"`
-	MaxDiffRows       int64   `json:"max_diff_rows"`
-	MaxConnections    int     `json:"max_connections"`
-	Slicer            string  `json:"slicer"`
-	TableFilter       string  `json:"table_filter"`
-	Output            string  `json:"output"`
-	OverrideBlockSize bool    `json:"override_block_size"`
-	Quiet             bool    `json:"quiet"`
+	Table string `json:"table"`
 }
 
 type tableRerunRequest struct {
@@ -71,37 +62,19 @@ type spockDiffRequest struct {
 
 type schemaDiffRequest struct {
 	target
+	diff.DiffOptions
+	diff.TableSetOptions
+	diff.SchemaDiffOptions
 
-	Schema            string  `json:"schema"`
-	DBName            string  `json:"dbname"`
-	SkipTables        string  `json:"skip_tables"`
-	SkipFile          string  `json:"skip_file"`
-	DDLOnly           bool    `json:"ddl_only"`
-	BlockSize         int     `json:"block_size"`
-	Concurrency       float64 `json:"concurrency_factor"`
-	CompareUnitSize   int     `json:"compare_unit_size"`
-	MaxConnections    int     `json:"max_connections"`
-	Slicer            string  `json:"slicer"`
-	Output            string  `json:"output"`
-	OverrideBlockSize bool    `json:"override_block_size"`
-	Quiet             bool    `json:"quiet"`
+	Schema string `json:"schema"`
 }
 
 type repsetDiffRequest struct {
 	target
+	diff.DiffOptions
+	diff.TableSetOptions
 
-	Repset            string  `json:"repset"`
-	DBName            string  `json:"dbname"`
-	SkipTables        string  `json:"skip_tables"`
-	SkipFile          string  `json:"skip_file"`
-	BlockSize         int     `json:"block_size"`
-	Concurrency       float64 `json:"concurrency_factor"`
-	CompareUnitSize   int     `json:"compare_unit_size"`
-	MaxConnections    int     `json:"max_connections"`
-	Slicer            string  `json:"slicer"`
-	Output            string  `json:"output"`
-	OverrideBlockSize bool    `json:"override_block_size"`
-	Quiet             bool    `json:"quiet"`
+	Repset string `json:"repset"`
 }
 
 // mtreeClusterRequest has what every mtree request has.
@@ -178,12 +151,14 @@ type diffCommand interface {
 	Common() *diff.DiffCommand
 }
 
-// startDiff gives cmd what the server knows, checks it and makes it a task of
-// the server.
-func startDiff(env taskEnv, cmd diffCommand) (*apiTask, error) {
+// startDiff gives cmd the options of the request and what the server knows,
+// checks it and makes it a task of the server.
+func startDiff(env taskEnv, opts diff.DiffOptions, cmd diffCommand) (*apiTask, error) {
 	common := cmd.Common()
 	common.ClusterName = env.cluster
+	common.DiffOptions = opts
 	common.Nodes = env.nodes
+	common.Complete(config.Get())
 	common.ClientRole = env.role
 	common.StoreOptions = env.store
 	common.Ctx = env.ctx
@@ -196,117 +171,43 @@ func startDiff(env taskEnv, cmd diffCommand) (*apiTask, error) {
 	}}, nil
 }
 
-func (s *APIServer) prepareTableDiff(env taskEnv, req *tableDiffRequest) (*apiTask, error) {
+// prepareTableDiff returns the task that compares one table.
+func prepareTableDiff(env taskEnv, req *tableDiffRequest) (*apiTask, error) {
 	table, err := required("table", req.Table)
 	if err != nil {
 		return nil, err
 	}
-	cfg := config.Get()
-
 	task := diff.NewTableDiffTask()
 	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
-	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
-	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
-	task.MaxDiffRows = s.resolveMaxDiffRows(cfg, req.MaxDiffRows)
-	task.MaxConnections = req.MaxConnections
-	task.Slicer = strings.TrimSpace(req.Slicer)
-	task.Output = strings.TrimSpace(req.Output)
-	task.TableFilter = strings.TrimSpace(req.TableFilter)
-	task.OverrideBlockSize = req.OverrideBlockSize
-	task.QuietMode = req.Quiet
-	return startDiff(env, task)
+	task.TableDiffOptions = req.TableDiffOptions
+	return startDiff(env, req.DiffOptions, task)
 }
 
-func (s *APIServer) prepareSchemaDiff(env taskEnv, req *schemaDiffRequest) (*apiTask, error) {
+// prepareSchemaDiff returns the task that compares the tables or the structure
+// of a schema.
+func prepareSchemaDiff(env taskEnv, req *schemaDiffRequest) (*apiTask, error) {
 	schema, err := required("schema", req.Schema)
 	if err != nil {
 		return nil, err
 	}
-	cfg := config.Get()
-
 	task := diff.NewSchemaDiffTask()
 	task.SchemaName = schema
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.SkipTables = req.SkipTables
-	task.SkipFile = req.SkipFile
-	task.QuietMode = req.Quiet
-	task.DDLOnly = req.DDLOnly
-	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
-	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
-	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
-	task.MaxConnections = req.MaxConnections
-	task.Slicer = strings.TrimSpace(req.Slicer)
-	task.Output = strings.TrimSpace(req.Output)
-	task.OverrideBlockSize = req.OverrideBlockSize
-	return startDiff(env, task)
+	task.TableSetOptions = req.TableSetOptions
+	task.SchemaDiffOptions = req.SchemaDiffOptions
+	return startDiff(env, req.DiffOptions, task)
 }
 
-func (s *APIServer) prepareRepsetDiff(env taskEnv, req *repsetDiffRequest) (*apiTask, error) {
+// prepareRepsetDiff returns the task that compares the tables of a replication
+// set.
+func prepareRepsetDiff(env taskEnv, req *repsetDiffRequest) (*apiTask, error) {
 	repset, err := required("repset", req.Repset)
 	if err != nil {
 		return nil, err
 	}
-	cfg := config.Get()
-
 	task := diff.NewRepsetDiffTask()
 	task.RepsetName = repset
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.SkipTables = req.SkipTables
-	task.SkipFile = req.SkipFile
-	task.QuietMode = req.Quiet
-	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
-	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
-	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
-	task.MaxConnections = req.MaxConnections
-	task.Slicer = strings.TrimSpace(req.Slicer)
-	task.Output = strings.TrimSpace(req.Output)
-	task.OverrideBlockSize = req.OverrideBlockSize
-	return startDiff(env, task)
-}
-
-func (s *APIServer) resolveBlockSize(cfg *config.Config, requested int) int {
-	if requested > 0 {
-		return requested
-	}
-	if cfg != nil {
-		return cfg.TableDiff.BlockSize()
-	}
-	return config.DefaultBlockSize
-}
-
-func (s *APIServer) resolveConcurrency(cfg *config.Config, requested float64) float64 {
-	if requested > 0 {
-		return requested
-	}
-	if cfg != nil && cfg.TableDiff.ConcurrencyFactor > 0 {
-		return cfg.TableDiff.ConcurrencyFactor
-	}
-	return config.DefaultConcurrencyFactor
-}
-
-// resolveCompareUnitSize returns the compare unit size of a request: the
-// requested value, else table_diff.compare_unit_size from the configuration
-// file, else 0. The value is no longer used; a run that gets one warns.
-func (s *APIServer) resolveCompareUnitSize(cfg *config.Config, requested int) int {
-	if requested > 0 {
-		return requested
-	}
-	if cfg != nil && cfg.TableDiff.CompareUnitSize > 0 {
-		return cfg.TableDiff.CompareUnitSize
-	}
-	return 0
-}
-
-func (s *APIServer) resolveMaxDiffRows(cfg *config.Config, requested int64) int64 {
-	if requested > 0 {
-		return requested
-	}
-	if cfg != nil && cfg.TableDiff.MaxDiffRows > 0 {
-		return cfg.TableDiff.MaxDiffRows
-	}
-	return 0
+	task.TableSetOptions = req.TableSetOptions
+	return startDiff(env, req.DiffOptions, task)
 }
 
 // prepareTableRerun returns the task that compares the rows of an existing diff

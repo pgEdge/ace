@@ -1,14 +1,18 @@
 package scheduler
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pgedge/ace/internal/consistency/diff"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
+	"github.com/pgedge/ace/pkg/taskstore"
 )
 
 type scheduleSpec struct {
@@ -87,149 +91,131 @@ func buildJobFromDefinition(cfg *config.Config, def config.JobDef, spec schedule
 	}
 }
 
+// commonArgs are the arguments that a job of every type has.
+type commonArgs struct {
+	Nodes string `json:"nodes"`
+	diff.DiffOptions
+	taskstore.StoreOptions
+}
+
+// apply gives the arguments and the cluster of the job to c.
+func (a *commonArgs) apply(cfg *config.Config, def config.JobDef, c *diff.DiffCommand) {
+	c.ClusterName = selectCluster(cfg, def.ClusterName)
+	c.DiffOptions = a.DiffOptions
+	c.Nodes = cmp.Or(a.Nodes, "all")
+	c.Complete(cfg)
+	c.StoreOptions = a.StoreOptions
+}
+
+// readArgs reads the arguments of the job into dst, a pointer to a struct
+// with every argument that a job of its type can have.
+func readArgs(def config.JobDef, dst any) error {
+	if len(def.Args) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(def.Args)
+	if err != nil {
+		return fmt.Errorf("args: %w", err)
+	}
+	if err := utils.DecodeOptions(bytes.NewReader(data), dst); err != nil {
+		return fmt.Errorf("args: %w", err)
+	}
+	return nil
+}
+
+// scheduledCommand is a command that can check its options with a
+// configuration that is not active.
+type scheduledCommand interface {
+	diff.Command
+	CheckOptions(cfg *config.Config) error
+}
+
+// newJob returns a job that takes a new command from newRun for each run,
+// because a command holds the state of its run. It returns an error if the
+// command cannot use its options with the configuration cfg.
+func newJob(cfg *config.Config, def config.JobDef, spec scheduleSpec, kind, target string, newRun func(context.Context) scheduledCommand) (Job, error) {
+	if err := newRun(context.Background()).CheckOptions(cfg); err != nil {
+		return Job{}, err
+	}
+	return Job{
+		Name:       jobName(def, kind, target),
+		Frequency:  spec.frequency,
+		Cron:       spec.cron,
+		RunOnStart: true,
+		Task: func(ctx context.Context) error {
+			return diff.Run(newRun(ctx))
+		},
+	}, nil
+}
+
+// buildTableDiffJob returns the job that compares the table of def.
 func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec) (Job, error) {
 	if strings.TrimSpace(def.TableName) == "" {
 		return Job{}, fmt.Errorf("table_name is required for table-diff jobs")
 	}
+	var args struct {
+		commonArgs
+		diff.TableDiffOptions
+	}
+	if err := readArgs(def, &args); err != nil {
+		return Job{}, err
+	}
 
 	base := diff.NewTableDiffTask()
-	base.ClusterName = selectCluster(cfg, def.ClusterName)
+	args.apply(cfg, def, &base.DiffCommand)
+	base.TableDiffOptions = args.TableDiffOptions
 	base.QualifiedTableName = def.TableName
-	base.DBName = stringArg(def.Args, "dbname")
-	base.Nodes = stringArg(def.Args, "nodes")
-	base.BlockSize = jobBlockSize(cfg, def)
-	base.ConcurrencyFactor = jobConcurrency(cfg, def)
-	if v := intArg(def.Args, "compare_unit_size", 0); v > 0 {
-		base.CompareUnitSize = v
-	}
-	if v := intArg(def.Args, "max_diff_rows", 0); v > 0 {
-		base.MaxDiffRows = int64(v)
-	}
-	if v := intArg(def.Args, "max_html_rows", 0); v < 0 {
-		return Job{}, fmt.Errorf("max_html_rows must be >= 0 for table-diff jobs, got %d", v)
-	} else if v > 0 {
-		base.MaxHTMLRows = int64(v)
-	}
-	base.MaxConnections = intArg(def.Args, "max_connections", 0)
-	base.Slicer = stringArg(def.Args, "slicer")
-	if out := stringArg(def.Args, "output"); out != "" {
-		base.Output = out
-	}
-	base.TableFilter = stringArg(def.Args, "table_filter")
-	base.QuietMode = boolArg(def.Args, "quiet", base.QuietMode)
-	base.OverrideBlockSize = boolArg(def.Args, "override_block_size", base.OverrideBlockSize)
-	base.SkipDBUpdate = boolArg(def.Args, "skip_db_update", base.SkipDBUpdate)
-	if path := stringArg(def.Args, "taskstore_path"); path != "" {
-		base.TaskStorePath = path
-	}
-
-	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
-		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
-	}
-
-	return Job{
-		Name:       jobName(def, "table-diff", base.QualifiedTableName),
-		Frequency:  spec.frequency,
-		Cron:       spec.cron,
-		RunOnStart: true,
-		Task: func(ctx context.Context) error {
-			return diff.Run(base.CloneForSchedule(ctx))
-		},
-	}, nil
+	return newJob(cfg, def, spec, "table-diff", def.TableName,
+		func(ctx context.Context) scheduledCommand { return base.CloneForSchedule(ctx) })
 }
 
+// buildSchemaDiffJob returns the job that compares the tables of the schema of
+// def. It refuses the options that a schedule cannot use.
 func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec) (Job, error) {
 	if strings.TrimSpace(def.SchemaName) == "" {
 		return Job{}, fmt.Errorf("schema_name is required for schema-diff jobs")
 	}
+	var args struct {
+		commonArgs
+		diff.TableSetOptions
+		diff.SchemaDiffOptions
+	}
+	if err := readArgs(def, &args); err != nil {
+		return Job{}, err
+	}
+	if err := args.CheckSchedule(); err != nil {
+		return Job{}, err
+	}
 
 	base := diff.NewSchemaDiffTask()
-	base.ClusterName = selectCluster(cfg, def.ClusterName)
+	args.apply(cfg, def, &base.DiffCommand)
+	base.TableSetOptions = args.TableSetOptions
+	base.SchemaDiffOptions = args.SchemaDiffOptions
 	base.SchemaName = def.SchemaName
-	base.DBName = stringArg(def.Args, "dbname")
-	base.Nodes = stringArg(def.Args, "nodes")
-	base.SkipTables = stringArg(def.Args, "skip_tables")
-	base.SkipFile = stringArg(def.Args, "skip_file")
-	base.QuietMode = boolArg(def.Args, "quiet", base.QuietMode)
-	base.DDLOnly = boolArg(def.Args, "ddl_only", false)
-	if base.DDLOnly {
-		return Job{}, fmt.Errorf("schema-diff jobs with ddl_only=true cannot be scheduled")
-	}
-	base.BlockSize = jobBlockSize(cfg, def)
-	base.ConcurrencyFactor = jobConcurrency(cfg, def)
-	if v := intArg(def.Args, "compare_unit_size", 0); v > 0 {
-		base.CompareUnitSize = v
-	}
-	base.MaxConnections = intArg(def.Args, "max_connections", 0)
-	base.Slicer = stringArg(def.Args, "slicer")
-	if out := stringArg(def.Args, "output"); out != "" {
-		base.Output = out
-	}
-	base.OverrideBlockSize = boolArg(def.Args, "override_block_size", base.OverrideBlockSize)
-	base.SkipDBUpdate = boolArg(def.Args, "skip_db_update", base.SkipDBUpdate)
-	base.TableFilter = stringArg(def.Args, "table_filter")
-	if path := stringArg(def.Args, "taskstore_path"); path != "" {
-		base.TaskStorePath = path
-	}
-
-	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
-		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
-	}
-
-	return Job{
-		Name:       jobName(def, "schema-diff", base.SchemaName),
-		Frequency:  spec.frequency,
-		Cron:       spec.cron,
-		RunOnStart: true,
-		Task: func(ctx context.Context) error {
-			return diff.Run(base.CloneForSchedule(ctx))
-		},
-	}, nil
+	return newJob(cfg, def, spec, "schema-diff", def.SchemaName,
+		func(ctx context.Context) scheduledCommand { return base.CloneForSchedule(ctx) })
 }
 
+// buildRepsetDiffJob returns the job that compares the tables of the
+// replication set of def.
 func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec) (Job, error) {
 	if strings.TrimSpace(def.RepsetName) == "" {
 		return Job{}, fmt.Errorf("repset_name is required for repset-diff jobs")
 	}
+	var args struct {
+		commonArgs
+		diff.TableSetOptions
+	}
+	if err := readArgs(def, &args); err != nil {
+		return Job{}, err
+	}
 
 	base := diff.NewRepsetDiffTask()
-	base.ClusterName = selectCluster(cfg, def.ClusterName)
+	args.apply(cfg, def, &base.DiffCommand)
+	base.TableSetOptions = args.TableSetOptions
 	base.RepsetName = def.RepsetName
-	base.DBName = stringArg(def.Args, "dbname")
-	base.Nodes = stringArg(def.Args, "nodes")
-	base.SkipTables = stringArg(def.Args, "skip_tables")
-	base.SkipFile = stringArg(def.Args, "skip_file")
-	base.QuietMode = boolArg(def.Args, "quiet", base.QuietMode)
-	base.BlockSize = jobBlockSize(cfg, def)
-	base.ConcurrencyFactor = jobConcurrency(cfg, def)
-	if v := intArg(def.Args, "compare_unit_size", 0); v > 0 {
-		base.CompareUnitSize = v
-	}
-	if out := stringArg(def.Args, "output"); out != "" {
-		base.Output = out
-	}
-	base.MaxConnections = intArg(def.Args, "max_connections", 0)
-	base.Slicer = stringArg(def.Args, "slicer")
-	base.TableFilter = stringArg(def.Args, "table_filter")
-	base.OverrideBlockSize = boolArg(def.Args, "override_block_size", base.OverrideBlockSize)
-	base.SkipDBUpdate = boolArg(def.Args, "skip_db_update", base.SkipDBUpdate)
-	if path := stringArg(def.Args, "taskstore_path"); path != "" {
-		base.TaskStorePath = path
-	}
-
-	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
-		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
-	}
-
-	return Job{
-		Name:       jobName(def, "repset-diff", base.RepsetName),
-		Frequency:  spec.frequency,
-		Cron:       spec.cron,
-		RunOnStart: true,
-		Task: func(ctx context.Context) error {
-			return diff.Run(base.CloneForSchedule(ctx))
-		},
-	}, nil
+	return newJob(cfg, def, spec, "repset-diff", def.RepsetName,
+		func(ctx context.Context) scheduledCommand { return base.CloneForSchedule(ctx) })
 }
 
 func selectCluster(cfg *config.Config, override string) string {
@@ -237,27 +223,6 @@ func selectCluster(cfg *config.Config, override string) string {
 		return override
 	}
 	return strings.TrimSpace(cfg.DefaultCluster)
-}
-
-// jobBlockSize returns block_size of the job, or the default of the
-// configuration if the job has none.
-func jobBlockSize(cfg *config.Config, def config.JobDef) int {
-	if v := intArg(def.Args, "block_size", 0); v > 0 {
-		return v
-	}
-	return cfg.TableDiff.BlockSize()
-}
-
-// jobConcurrency returns concurrency_factor of the job, or of the
-// configuration if the job has none, or the default.
-func jobConcurrency(cfg *config.Config, def config.JobDef) float64 {
-	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
-		return v
-	}
-	if cfg.TableDiff.ConcurrencyFactor > 0 {
-		return cfg.TableDiff.ConcurrencyFactor
-	}
-	return config.DefaultConcurrencyFactor
 }
 
 func jobName(def config.JobDef, kind, target string) string {
@@ -268,87 +233,4 @@ func jobName(def config.JobDef, kind, target string) string {
 		return fmt.Sprintf("%s:%s", kind, target)
 	}
 	return kind
-}
-
-func stringArg(args map[string]any, key string) string {
-	if args == nil {
-		return ""
-	}
-	if val, ok := args[key]; ok {
-		switch v := val.(type) {
-		case string:
-			return v
-		case fmt.Stringer:
-			return v.String()
-		default:
-			return fmt.Sprintf("%v", v)
-		}
-	}
-	return ""
-}
-
-func boolArg(args map[string]any, key string, defaultVal bool) bool {
-	if args == nil {
-		return defaultVal
-	}
-	if val, ok := args[key]; ok {
-		switch v := val.(type) {
-		case bool:
-			return v
-		case string:
-			parsed, err := strconv.ParseBool(v)
-			if err == nil {
-				return parsed
-			}
-		case float64:
-			return v != 0
-		case int:
-			return v != 0
-		case int64:
-			return v != 0
-		}
-	}
-	return defaultVal
-}
-
-func float64Arg(args map[string]any, key string, defaultVal float64) float64 {
-	if args == nil {
-		return defaultVal
-	}
-	if val, ok := args[key]; ok {
-		switch v := val.(type) {
-		case float64:
-			return v
-		case int:
-			return float64(v)
-		case int64:
-			return float64(v)
-		case string:
-			if parsed, err := strconv.ParseFloat(v, 64); err == nil {
-				return parsed
-			}
-		}
-	}
-	return defaultVal
-}
-
-func intArg(args map[string]any, key string, defaultVal int) int {
-	if args == nil {
-		return defaultVal
-	}
-	if val, ok := args[key]; ok {
-		switch v := val.(type) {
-		case int:
-			return v
-		case int64:
-			return int(v)
-		case float64:
-			return int(v)
-		case string:
-			if parsed, err := strconv.Atoi(v); err == nil {
-				return parsed
-			}
-		}
-	}
-	return defaultVal
 }

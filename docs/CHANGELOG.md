@@ -256,7 +256,27 @@ All notable changes to ACE will be captured in this document. This project follo
   had no effect: `mtree build` always replaces the tree of the table. A
   command that still has it stops with an error, so remove it from your
   scripts. The HTTP API no longer has the field `recreate_objects` and
-  ignores it in a request.
+  refuses a request with it.
+- **Scheduled jobs and the HTTP API refuse unknown options and values of
+  a wrong type.** Before, they ignored a key that they did not know, for
+  example one with a typing error, and the scheduler also ignored a
+  value of a wrong type, so the run used the default and nothing
+  reported it. Now a request gets `400` with the name of the field. If
+  `args` of an enabled job has such a key or value, `ace start` with the
+  scheduler (the default) exits with an error, and its API server stops
+  too; on a reload it keeps the configuration that is in use. A number
+  or a boolean in quotes, for example `block_size: "5000"`, was accepted
+  in a job and is now an error. A number or a boolean without quotes in
+  a text option of a job, for example `dbname: 2026`, was accepted too
+  and now needs quotes. A negative `block_size`, `concurrency_factor` or
+  `max_diff_rows` is an error too; before, it meant the default. A
+  negative `table_diff.concurrency_factor` in `ace.yaml` is an error for
+  jobs and requests in the same way. The scheduler now checks the values
+  of the options too, for example `slicer`, at the start and on a
+  reload; before, each run of the job failed. `schema-diff` and
+  `repset-diff` check the options for their tables before they connect,
+  so a wrong value, or a schema name that `table-diff` does not accept,
+  stops the command at once and not at each table. See also Upgrading.
 
 ### Upgrading
 - **Build every Merkle tree again.** ACE does not upgrade Merkle trees
@@ -293,12 +313,24 @@ All notable changes to ACE will be captured in this document. This project follo
   `max_parallel_workers_per_gather: 0`, and ACE keeps sending this value.
   Remove the line to let the server and the planner decide on parallel
   workers.
+- **Check the scheduled jobs in `ace.yaml` and the clients of the HTTP
+  API.** Options that an earlier version ignored or accepted can now be
+  errors (see Breaking Change). One such option in an enabled job is
+  enough to stop `ace start` with the scheduler, together with its API
+  server. The error names the job and the reason.
 - `compare_unit_size` (`--compare-unit-size` / `-u`, the HTTP API field,
   the scheduler job argument and `table_diff.compare_unit_size` in the
   settings file) is no longer used. ACE still accepts it, ignores it and
   writes a warning. Remove it from your commands, jobs and settings file.
 
 ### Added
+- **Scheduled jobs and the HTTP API have all options of the diff
+  commands.** New for jobs: `block_timeout`, `run_timeout`, and for
+  `table-diff` also `max_html_value_length`, `against_origin` and `until`.
+  New for the HTTP API: `block_timeout`, `run_timeout`; for `table-diff`
+  also `max_html_rows`, `max_html_value_length`, `against_origin` and
+  `until`; `table_filter` for `schema-diff` and `repset-diff`; and
+  `compare` for `schema-diff`.
 - **One `table-repair` of a table at a time.** Before it changes anything,
   `table-repair` takes the table on every node of the repair, in the same
   way as the mtree commands: it shows a claim in the `application_name` of

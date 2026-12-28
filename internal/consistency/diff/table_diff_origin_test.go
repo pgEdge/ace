@@ -17,7 +17,7 @@ import (
 )
 
 func TestResolveAgainstOrigin_EmptyInput(t *testing.T) {
-	task := &TableDiffTask{AgainstOrigin: ""}
+	task := &TableDiffTask{TableDiffOptions: TableDiffOptions{AgainstOrigin: ""}}
 	if err := task.resolveAgainstOrigin(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -27,7 +27,7 @@ func TestResolveAgainstOrigin_EmptyInput(t *testing.T) {
 }
 
 func TestResolveAgainstOrigin_NoNodeOriginNames(t *testing.T) {
-	task := &TableDiffTask{AgainstOrigin: "n1"}
+	task := &TableDiffTask{TableDiffOptions: TableDiffOptions{AgainstOrigin: "n1"}}
 	err := task.resolveAgainstOrigin()
 	if err == nil {
 		t.Fatal("expected error when NodeOriginNames is empty")
@@ -39,8 +39,8 @@ func TestResolveAgainstOrigin_NoNodeOriginNames(t *testing.T) {
 
 func TestResolveAgainstOrigin_MatchByID(t *testing.T) {
 	task := &TableDiffTask{
-		AgainstOrigin:   "3",
-		NodeOriginNames: map[string]map[string]string{"node1": {"3": "n1", "4": "n2"}},
+		TableDiffOptions: TableDiffOptions{AgainstOrigin: "3"},
+		NodeOriginNames:  map[string]map[string]string{"node1": {"3": "n1", "4": "n2"}},
 	}
 	if err := task.resolveAgainstOrigin(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -52,8 +52,8 @@ func TestResolveAgainstOrigin_MatchByID(t *testing.T) {
 
 func TestResolveAgainstOrigin_MatchByName_SpockNodeName(t *testing.T) {
 	task := &TableDiffTask{
-		AgainstOrigin:   "n1",
-		NodeOriginNames: map[string]map[string]string{"node1": {"3": "n1", "4": "n2"}},
+		TableDiffOptions: TableDiffOptions{AgainstOrigin: "n1"},
+		NodeOriginNames:  map[string]map[string]string{"node1": {"3": "n1", "4": "n2"}},
 	}
 	if err := task.resolveAgainstOrigin(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -66,7 +66,7 @@ func TestResolveAgainstOrigin_MatchByName_SpockNodeName(t *testing.T) {
 func TestResolveAgainstOrigin_MatchByName_SubscriptionName(t *testing.T) {
 	// Native PG: NodeOriginNames maps roident -> subscription name, per node
 	task := &TableDiffTask{
-		AgainstOrigin: "sub_n1_to_n2",
+		TableDiffOptions: TableDiffOptions{AgainstOrigin: "sub_n1_to_n2"},
 		NodeOriginNames: map[string]map[string]string{
 			"node1": {"5": "sub_n1_to_n2", "6": "sub_n3_to_n2"},
 		},
@@ -81,8 +81,8 @@ func TestResolveAgainstOrigin_MatchByName_SubscriptionName(t *testing.T) {
 
 func TestResolveAgainstOrigin_NoMatch(t *testing.T) {
 	task := &TableDiffTask{
-		AgainstOrigin:   "nonexistent",
-		NodeOriginNames: map[string]map[string]string{"node1": {"3": "n1", "4": "n2"}},
+		TableDiffOptions: TableDiffOptions{AgainstOrigin: "nonexistent"},
+		NodeOriginNames:  map[string]map[string]string{"node1": {"3": "n1", "4": "n2"}},
 	}
 	err := task.resolveAgainstOrigin()
 	if err == nil {
