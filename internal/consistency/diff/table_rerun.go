@@ -43,7 +43,10 @@ import (
 func (t *TableDiffTask) ExecuteRerunTask() error {
 	startTime := time.Now()
 
-	if err := t.checkReportOptions(config.Get()); err != nil {
+	if err := t.normalizeOutput(); err != nil {
+		return err
+	}
+	if err := t.checkHTMLLimits(config.Get()); err != nil {
 		return err
 	}
 

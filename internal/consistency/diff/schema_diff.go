@@ -30,7 +30,6 @@ import (
 	"github.com/pgedge/ace/internal/consistency/scope"
 	"github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
-	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
 )
@@ -173,8 +172,8 @@ func (c *SchemaDiffCmd) resolveCompareMode() error {
 }
 
 func (c *SchemaDiffCmd) Validate() error {
-	if c.ClusterName == "" {
-		return fmt.Errorf("cluster name is required")
+	if err := c.DiffCommand.Validate(); err != nil {
+		return err
 	}
 	if c.SchemaName == "" {
 		return fmt.Errorf("schema name is required")
@@ -182,38 +181,10 @@ func (c *SchemaDiffCmd) Validate() error {
 	if err := c.resolveCompareMode(); err != nil {
 		return err
 	}
-	output, err := utils.NormalizeDiffOutput(c.Output)
-	if err != nil {
-		return err
-	}
-	c.Output = output
 	if c.Compare == CompareStructure && c.Output == utils.DiffOutputHTML {
 		return fmt.Errorf("--output=%s is not supported with --compare=structure: structure mode has no per-table diff files to render, only findings - use --output=json or omit --output", c.Output)
 	}
-
-	nodeList, err := utils.ParseNodes(c.Nodes)
-	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. E.g., nodes=\"n1,n2\". Error: %w", err)
-	}
-	c.SetNodeList(nodeList)
-
-	if c.Nodes != "all" && len(nodeList) == 1 {
-		return fmt.Errorf("schema-diff needs at least two nodes to compare")
-	}
-
-	cfg := config.Get()
-	if c.MaxConnections < 0 || c.MaxConnections > config.MaxConnectionsPerNode {
-		return fmt.Errorf("max_connections must be between 1 and %d (or 0 to take the value from the configuration file), got %d",
-			config.MaxConnectionsPerNode, c.MaxConnections)
-	}
-	if err := cfg.CheckConnectionLimits(); err != nil {
-		return err
-	}
-	if _, err := configuredSlicer(c.Slicer, cfg); err != nil {
-		return err
-	}
-
-	return nil
+	return c.parseNodes("schema-diff")
 }
 
 // RunChecks finds the tables of the schema that all nodes have and the tables

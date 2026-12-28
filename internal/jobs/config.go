@@ -98,9 +98,7 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 	base.DBName = stringArg(def.Args, "dbname")
 	base.Nodes = stringArg(def.Args, "nodes")
 	base.BlockSize = jobBlockSize(cfg, def)
-	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
-		base.ConcurrencyFactor = v
-	}
+	base.ConcurrencyFactor = jobConcurrency(cfg, def)
 	if v := intArg(def.Args, "compare_unit_size", 0); v > 0 {
 		base.CompareUnitSize = v
 	}
@@ -125,13 +123,6 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 		base.TaskStorePath = path
 	}
 
-	if base.ConcurrencyFactor == 0.0 {
-		if cfg.TableDiff.ConcurrencyFactor > 0 {
-			base.ConcurrencyFactor = cfg.TableDiff.ConcurrencyFactor
-		} else {
-			base.ConcurrencyFactor = 0.5
-		}
-	}
 	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
 		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
 	}
@@ -175,9 +166,7 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		return Job{}, fmt.Errorf("schema-diff jobs with ddl_only=true cannot be scheduled")
 	}
 	base.BlockSize = jobBlockSize(cfg, def)
-	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
-		base.ConcurrencyFactor = v
-	}
+	base.ConcurrencyFactor = jobConcurrency(cfg, def)
 	if v := intArg(def.Args, "compare_unit_size", 0); v > 0 {
 		base.CompareUnitSize = v
 	}
@@ -193,13 +182,6 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		base.TaskStorePath = path
 	}
 
-	if base.ConcurrencyFactor == 0.0 {
-		if cfg.TableDiff.ConcurrencyFactor > 0 {
-			base.ConcurrencyFactor = cfg.TableDiff.ConcurrencyFactor
-		} else {
-			base.ConcurrencyFactor = 0.5
-		}
-	}
 	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
 		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
 	}
@@ -240,9 +222,7 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 	base.SkipFile = stringArg(def.Args, "skip_file")
 	base.QuietMode = boolArg(def.Args, "quiet", base.QuietMode)
 	base.BlockSize = jobBlockSize(cfg, def)
-	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
-		base.ConcurrencyFactor = v
-	}
+	base.ConcurrencyFactor = jobConcurrency(cfg, def)
 	if v := intArg(def.Args, "compare_unit_size", 0); v > 0 {
 		base.CompareUnitSize = v
 	}
@@ -258,13 +238,6 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		base.TaskStorePath = path
 	}
 
-	if base.ConcurrencyFactor == 0.0 {
-		if cfg.TableDiff.ConcurrencyFactor > 0 {
-			base.ConcurrencyFactor = cfg.TableDiff.ConcurrencyFactor
-		} else {
-			base.ConcurrencyFactor = 0.5
-		}
-	}
 	if base.CompareUnitSize == 0 && cfg.TableDiff.CompareUnitSize > 0 {
 		base.CompareUnitSize = cfg.TableDiff.CompareUnitSize
 	}
@@ -304,6 +277,18 @@ func jobBlockSize(cfg *config.Config, def config.JobDef) int {
 		return v
 	}
 	return cfg.TableDiff.BlockSize()
+}
+
+// jobConcurrency returns concurrency_factor of the job, or of the
+// configuration if the job has none, or the default.
+func jobConcurrency(cfg *config.Config, def config.JobDef) float64 {
+	if v := float64Arg(def.Args, "concurrency_factor", 0); v > 0 {
+		return v
+	}
+	if cfg.TableDiff.ConcurrencyFactor > 0 {
+		return cfg.TableDiff.ConcurrencyFactor
+	}
+	return config.DefaultConcurrencyFactor
 }
 
 func jobName(def config.JobDef, kind, target string) string {

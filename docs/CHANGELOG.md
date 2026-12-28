@@ -839,6 +839,13 @@ All notable changes to ACE will be captured in this document. This project follo
   task record of `table-diff`, `table-rerun`, `table-repair`,
   `schema-diff`, `repset-diff` and `spock-diff` has the status `FAILED`
   then.
+- **`schema-diff` and `repset-diff` found a wrong option only at the first
+  table.** With a wrong block size, concurrency factor or time limit they
+  connected to every node and then failed with the same error once for each
+  table. Now they check these options first and stop with one error. This
+  also applies to `--ddl-only` and `--compare=structure`.
+- **`table-diff` refused every block size when `ace.yaml` had no
+  `max_diff_block_size`.** Now such a file sets no upper limit.
 
 ## [v3.0.0]
 

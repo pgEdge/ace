@@ -107,7 +107,7 @@ func SetupCLI(version string) *cli.Command {
 			Name:    "concurrency-factor",
 			Aliases: []string{"c"},
 			Usage:   "CPU ratio for the comparison of the blocks that differ (0.0–4.0, e.g. 0.5 uses half of available CPUs); hashing uses --max-connections",
-			Value:   0.5,
+			Value:   config.DefaultConcurrencyFactor,
 		},
 		&cli.IntFlag{
 			Name:    "compare-unit-size",

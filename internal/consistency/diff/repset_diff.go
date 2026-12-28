@@ -25,7 +25,6 @@ import (
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
-	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
 )
@@ -317,28 +316,12 @@ func splitRepsetTables(presence, absentOn map[string]map[string]bool,
 }
 
 func (c *RepsetDiffCmd) Validate() error {
-	if c.ClusterName == "" {
-		return fmt.Errorf("cluster name is required")
+	if err := c.DiffCommand.Validate(); err != nil {
+		return err
 	}
 	if c.RepsetName == "" {
 		return fmt.Errorf("repset name is required")
 	}
-	cfg := config.Get()
-	if c.MaxConnections < 0 || c.MaxConnections > config.MaxConnectionsPerNode {
-		return fmt.Errorf("max_connections must be between 1 and %d (or 0 to take the value from the configuration file), got %d",
-			config.MaxConnectionsPerNode, c.MaxConnections)
-	}
-	if err := cfg.CheckConnectionLimits(); err != nil {
-		return err
-	}
-	if _, err := configuredSlicer(c.Slicer, cfg); err != nil {
-		return err
-	}
-	output, err := utils.NormalizeDiffOutput(c.Output)
-	if err != nil {
-		return err
-	}
-	c.Output = output
 	return nil
 }
 
