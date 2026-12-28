@@ -33,6 +33,7 @@ Compares a table between nodes and generates a diff report.
 | `--output`             | `-o`  | Report to write next to the result directory (`none`, `json` or `html`) | none    |
 | `--nodes`              | `-n`  | Nodes to include in the diff (comma-separated, or "all")            | all     |
 | `--table-filter`       | `-F`  | `WHERE` clause expression to use while diffing tables               |         |
+| `--max-diff-rows`      |       | Approximate limit of the differing rows of all node pairs (0 = `table_diff.max_diff_rows` in `ace.yaml`, else no limit) | 0       |
 | `--max-connections`    | `-M`  | Connections per node, a strict limit for the task when set (0 = `max_connections` in `ace.yaml`, else 8 for cutting and hashing) | 0 |
 | `--block-timeout`      |       | Seconds for one query on one block (0 = no limit; default from `table_diff.block_timeout`) | 60      |
 | `--run-timeout`        |       | Seconds for the diff of one table (0 = no limit; default from `table_diff.run_timeout`) | 0       |
@@ -199,6 +200,7 @@ Performs a `table-diff` on every table in a replication set and reports differen
 | `--concurrency-factor`  | `-c`  | CPU ratio for comparing differing blocks (0.0–4.0)                           | 0.5     |
 | `--compare-unit-size`   | `-u`  | Deprecated: no longer used; ACE writes a warning                            |         |
 | `--output`              | `-o`  | Report to write next to the result of each table (`none`, `json` or `html`) | none    |
+| `--table-filter`        | `-F`  | `WHERE` clause expression for every table                                   |         |
 | `--max-connections`     | `-M`  | Connections per node, a strict limit for the task when set (0 = `max_connections` in `ace.yaml`, else 8 for cutting and hashing) | 0 |
 | `--block-timeout`       |       | Seconds for one query on one block (0 = no limit; default from `table_diff.block_timeout`) | 60      |
 | `--run-timeout`         |       | Seconds for the diff of each table (0 = no limit; default from `table_diff.run_timeout`) | 0       |

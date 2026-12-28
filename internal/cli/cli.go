@@ -137,6 +137,12 @@ func SetupCLI(version string) *cli.Command {
 			Name:  "slicer",
 			Usage: "How to cut a table into blocks: auto, cutter or sample (default: table_diff.slicer from ace.yaml, or auto)",
 		},
+		&cli.StringFlag{
+			Name:    "table-filter",
+			Aliases: []string{"F"},
+			Usage:   "Where clause expression to use while diffing tables",
+			Value:   "",
+		},
 	}
 
 	rerunOnlyFlags := []cli.Flag{
@@ -165,6 +171,11 @@ func SetupCLI(version string) *cli.Command {
 	tableDiffFlags := append(commonFlags, diffFlags...)
 	tableDiffFlags = append(tableDiffFlags,
 		&cli.Int64Flag{
+			Name:  "max-diff-rows",
+			Usage: "Approximate limit of the differing rows of all node pairs together (0 = use table_diff.max_diff_rows from config, default no limit)",
+			Value: 0,
+		},
+		&cli.Int64Flag{
 			Name:  "max-html-rows",
 			Usage: "Max rows per node pair in the HTML report (0 = use max_html_rows from config, default 10000)",
 			Value: 0,
@@ -173,12 +184,6 @@ func SetupCLI(version string) *cli.Command {
 			Name:  "max-html-value-length",
 			Usage: "Max characters of a value in the HTML report (0 = use max_html_value_length from config, default 1024)",
 			Value: 0,
-		},
-		&cli.StringFlag{
-			Name:    "table-filter",
-			Aliases: []string{"F"},
-			Usage:   "Where clause expression to use while diffing tables",
-			Value:   "",
 		},
 		&cli.StringFlag{
 			Name:  "against-origin",
@@ -1058,15 +1063,62 @@ func resolveClusterArg(cmd, missingUsage, argsUsage string, required int, args [
 
 // timeoutFlag returns the value of a timeout flag in seconds, or nil if the
 // flag is not given, so that the value from ace.yaml is used.
-func timeoutFlag(cmd *cli.Command, name string) (*int, error) {
+func timeoutFlag(cmd *cli.Command, name string) *int {
 	if !cmd.IsSet(name) {
-		return nil, nil
+		return nil
 	}
 	v := cmd.Int(name)
-	if v < 0 {
-		return nil, fmt.Errorf("--%s must be >= 0, got %d", name, v)
+	return &v
+}
+
+// diffOptions reads the options that table-diff, schema-diff and repset-diff
+// share.
+func diffOptions(cmd *cli.Command) (diff.DiffOptions, error) {
+	blockSize, err := strconv.Atoi(cmd.String("block-size"))
+	if err != nil {
+		return diff.DiffOptions{}, fmt.Errorf("invalid block size '%s': %w", cmd.String("block-size"), err)
 	}
-	return &v, nil
+	return diff.DiffOptions{
+		DBName:            cmd.String("dbname"),
+		BlockSize:         blockSize,
+		OverrideBlockSize: cmd.Bool("override-block-size"),
+		Slicer:            cmd.String("slicer"),
+		ConcurrencyFactor: cmd.Float64("concurrency-factor"),
+		MaxConnections:    cmd.Int("max-connections"),
+		BlockTimeout:      timeoutFlag(cmd, "block-timeout"),
+		RunTimeout:        timeoutFlag(cmd, "run-timeout"),
+		CompareUnitSize:   cmd.Int("compare-unit-size"),
+		TableFilter:       cmd.String("table-filter"),
+		Output:            cmd.String("output"),
+		QuietMode:         cmd.Bool("quiet"),
+	}, nil
+}
+
+// tableDiffOptions reads the options that only table-diff has.
+func tableDiffOptions(cmd *cli.Command) diff.TableDiffOptions {
+	return diff.TableDiffOptions{
+		MaxDiffRows:        cmd.Int64("max-diff-rows"),
+		MaxHTMLRows:        cmd.Int64("max-html-rows"),
+		MaxHTMLValueLength: cmd.Int64("max-html-value-length"),
+		AgainstOrigin:      cmd.String("against-origin"),
+		Until:              cmd.String("until"),
+	}
+}
+
+// tableSetOptions reads the options that schema-diff and repset-diff share.
+func tableSetOptions(cmd *cli.Command) diff.TableSetOptions {
+	return diff.TableSetOptions{
+		SkipTables: cmd.String("skip-tables"),
+		SkipFile:   cmd.String("skip-file"),
+	}
+}
+
+// schemaDiffOptions reads the options that only schema-diff has.
+func schemaDiffOptions(cmd *cli.Command) diff.SchemaDiffOptions {
+	return diff.SchemaDiffOptions{
+		DDLOnly: cmd.Bool("ddl-only"),
+		Compare: cmd.String("compare"),
+	}
 }
 
 // runOnSchedule runs a command every time that the option --every of cmd
@@ -1102,34 +1154,21 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 		return err
 	}
 
-	blockSizeStr := cmd.String("block-size")
-	blockSizeInt, err := strconv.ParseInt(blockSizeStr, 10, 64)
+	opts, err := diffOptions(cmd)
 	if err != nil {
-		return fmt.Errorf("invalid block size '%s': %w", blockSizeStr, err)
+		return err
 	}
 
 	task := diff.NewTableDiffTask()
 	task.ClusterName = clusterName
 	task.QualifiedTableName = positional[0]
-	task.DBName = cmd.String("dbname")
-	task.BlockSize = int(blockSizeInt)
-	task.ConcurrencyFactor = cmd.Float64("concurrency-factor")
-	task.MaxConnections = cmd.Int("max-connections")
-	task.Slicer = cmd.String("slicer")
-	task.CompareUnitSize = cmd.Int("compare-unit-size")
-	task.Output = strings.ToLower(cmd.String("output"))
-	task.MaxHTMLRows = cmd.Int64("max-html-rows")
-	task.MaxHTMLValueLength = cmd.Int64("max-html-value-length")
 	task.Nodes = cmd.String("nodes")
+	task.DiffOptions = opts
+	task.TableDiffOptions = tableDiffOptions(cmd)
 	if cmd.Bool("ensure-pgcrypto") {
 		logger.Warn("--ensure-pgcrypto has no effect: table-diff no longer needs pgcrypto")
 	}
 	scheduleEnabled := cmd.Bool("schedule")
-	task.TableFilter = cmd.String("table-filter")
-	task.AgainstOrigin = cmd.String("against-origin")
-	task.Until = cmd.String("until")
-	task.QuietMode = cmd.Bool("quiet")
-	task.OverrideBlockSize = cmd.Bool("override-block-size")
 	if !scheduleEnabled {
 		run := startRun(commandName(cmd), task.QualifiedTableName, tableFacts(task),
 			func(start time.Time) string {
@@ -1141,13 +1180,6 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 	defer stop()
 	defer func() { err = withStopCause(ctx, err) }()
 	task.Ctx = ctx
-
-	if task.BlockTimeout, err = timeoutFlag(cmd, "block-timeout"); err != nil {
-		return err
-	}
-	if task.RunTimeout, err = timeoutFlag(cmd, "run-timeout"); err != nil {
-		return err
-	}
 
 	if scheduleEnabled {
 		return runOnSchedule(ctx, cmd, "table-diff:"+task.QualifiedTableName, task.Validate,
@@ -1470,8 +1502,9 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
 	task.QuietMode = cmd.Bool("quiet")
-	if task.RunTimeout, err = timeoutFlag(cmd, "run-timeout"); err != nil {
-		return err
+	task.RunTimeout = timeoutFlag(cmd, "run-timeout")
+	if err := task.CheckRerunOptions(config.Get()); err != nil {
+		return fmt.Errorf("validation failed: %w", err)
 	}
 	ctx, stop := signalContext(context.Background())
 	defer stop()
@@ -1618,23 +1651,19 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	blockSizeStr := cmd.String("block-size")
-	blockSizeInt, err := strconv.ParseInt(blockSizeStr, 10, 64)
+	opts, err := diffOptions(cmd)
 	if err != nil {
-		return fmt.Errorf("invalid block size '%s': %w", blockSizeStr, err)
+		return err
 	}
 
 	task := diff.NewSchemaDiffTask()
 	task.ClusterName = clusterName
 	task.SchemaName = positional[0]
-	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.SkipTables = cmd.String("skip-tables")
+	task.DiffOptions = opts
+	task.TableSetOptions = tableSetOptions(cmd)
+	task.SchemaDiffOptions = schemaDiffOptions(cmd)
 	scheduleEnabled := cmd.Bool("schedule")
-	task.SkipFile = cmd.String("skip-file")
-	task.QuietMode = cmd.Bool("quiet")
-	task.DDLOnly = cmd.Bool("ddl-only")
-	task.Compare = cmd.String("compare")
 	if !scheduleEnabled {
 		run := startRun(commandName(cmd), task.SchemaName, nil, nil)
 		task.RunSummary = run.RunSummary
@@ -1645,28 +1674,10 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	defer func() { err = withStopCause(ctx, err) }()
 	task.Ctx = ctx
 
-	if scheduleEnabled && task.DDLOnly {
-		return fmt.Errorf("scheduling is only supported when --ddl-only is false")
-	}
-	if scheduleEnabled && task.Compare == diff.CompareStructure {
-		return fmt.Errorf("scheduling is not yet supported with --compare=structure")
-	}
-
-	task.BlockSize = int(blockSizeInt)
-	task.ConcurrencyFactor = cmd.Float64("concurrency-factor")
-	task.MaxConnections = cmd.Int("max-connections")
-	if task.BlockTimeout, err = timeoutFlag(cmd, "block-timeout"); err != nil {
-		return err
-	}
-	if task.RunTimeout, err = timeoutFlag(cmd, "run-timeout"); err != nil {
-		return err
-	}
-	task.Slicer = cmd.String("slicer")
-	task.CompareUnitSize = cmd.Int("compare-unit-size")
-	task.Output = cmd.String("output")
-	task.OverrideBlockSize = cmd.Bool("override-block-size")
-
 	if scheduleEnabled {
+		if err := task.CheckSchedule(); err != nil {
+			return err
+		}
 		return runOnSchedule(ctx, cmd, "schema-diff:"+task.SchemaName, task.Validate,
 			func(runCtx context.Context) diff.Command { return task.CloneForSchedule(runCtx) })
 	}
@@ -1684,10 +1695,9 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	blockSizeStr := cmd.String("block-size")
-	blockSizeInt, err := strconv.ParseInt(blockSizeStr, 10, 64)
+	opts, err := diffOptions(cmd)
 	if err != nil {
-		return fmt.Errorf("invalid block size '%s': %w", blockSizeStr, err)
+		return err
 	}
 
 	scheduleEnabled := cmd.Bool("schedule")
@@ -1695,11 +1705,9 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	task := diff.NewRepsetDiffTask()
 	task.ClusterName = clusterName
 	task.RepsetName = positional[0]
-	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.SkipTables = cmd.String("skip-tables")
-	task.SkipFile = cmd.String("skip-file")
-	task.QuietMode = cmd.Bool("quiet")
+	task.DiffOptions = opts
+	task.TableSetOptions = tableSetOptions(cmd)
 	if !scheduleEnabled {
 		run := startRun(commandName(cmd), task.RepsetName, nil, nil)
 		task.RunSummary = run.RunSummary
@@ -1709,20 +1717,6 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	defer stop()
 	defer func() { err = withStopCause(ctx, err) }()
 	task.Ctx = ctx
-
-	task.BlockSize = int(blockSizeInt)
-	task.ConcurrencyFactor = cmd.Float64("concurrency-factor")
-	task.MaxConnections = cmd.Int("max-connections")
-	if task.BlockTimeout, err = timeoutFlag(cmd, "block-timeout"); err != nil {
-		return err
-	}
-	if task.RunTimeout, err = timeoutFlag(cmd, "run-timeout"); err != nil {
-		return err
-	}
-	task.Slicer = cmd.String("slicer")
-	task.CompareUnitSize = cmd.Int("compare-unit-size")
-	task.Output = cmd.String("output")
-	task.OverrideBlockSize = cmd.Bool("override-block-size")
 
 	if scheduleEnabled {
 		return runOnSchedule(ctx, cmd, "repset-diff:"+task.RepsetName, task.Validate,

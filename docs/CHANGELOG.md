@@ -331,6 +331,9 @@ All notable changes to ACE will be captured in this document. This project follo
   also `max_html_rows`, `max_html_value_length`, `against_origin` and
   `until`; `table_filter` for `schema-diff` and `repset-diff`; and
   `compare` for `schema-diff`.
+- `table-diff` has the flag `--max-diff-rows`, and `schema-diff` and
+  `repset-diff` have `--table-filter` (`-F`). Before, these options were
+  only in jobs and, for the first one, in the HTTP API and `ace.yaml`.
 - **One `table-repair` of a table at a time.** Before it changes anything,
   `table-repair` takes the table on every node of the repair, in the same
   way as the mtree commands: it shows a claim in the `application_name` of

@@ -29,6 +29,19 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
+// CheckRerunOptions checks the options of a rerun with the configuration cfg,
+// and takes the values that the task does not set from cfg. It does not read
+// a file or connect to a node.
+func (t *TableDiffTask) CheckRerunOptions(cfg *config.Config) error {
+	if err := t.normalizeOutput(); err != nil {
+		return err
+	}
+	if _, _, err := t.timeLimits(cfg); err != nil {
+		return err
+	}
+	return t.checkHTMLLimits(cfg)
+}
+
 // ExecuteRerunTask checks the differences of an earlier diff again. It
 // reads the key texts of the entries from the result directory of the diff,
 // reads the rows of these keys again on the nodes of each pair, compares
@@ -43,10 +56,7 @@ import (
 func (t *TableDiffTask) ExecuteRerunTask() error {
 	startTime := time.Now()
 
-	if err := t.normalizeOutput(); err != nil {
-		return err
-	}
-	if err := t.checkHTMLLimits(config.Get()); err != nil {
+	if err := t.CheckRerunOptions(config.Get()); err != nil {
 		return err
 	}
 

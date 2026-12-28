@@ -258,6 +258,11 @@ func TestRequestUsesActiveConfig(t *testing.T) {
 	w := call(s, http.MethodPost, "/api/v1/schema-diff", "app", `{"schema": "s"}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, errorOf(t, w), "block row size should be <= 100000")
+
+	cfg.TableDiff.RunTimeout = -1
+	w = call(s, http.MethodPost, "/api/v1/table-rerun", "app", `{"diff_file": "d"}`)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, errorOf(t, w), "run_timeout must be >= 0")
 }
 
 func TestMtreeDefaultBlockSize(t *testing.T) {
