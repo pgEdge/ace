@@ -113,7 +113,7 @@ func StoreDiffOutput(ctx context.Context, diff types.DiffOutput, base string, bl
 		for _, n := range nodes {
 			for _, r := range rows[n] {
 				for _, kv := range r {
-					if kv.Key != "_spock_metadata_" && !seen[kv.Key] {
+					if kv.Key != RowMetadataKey && !seen[kv.Key] {
 						seen[kv.Key] = true
 						m.Columns = append(m.Columns, DiffResultColumn{Name: kv.Key})
 					}

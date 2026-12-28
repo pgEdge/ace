@@ -102,9 +102,13 @@ func readDiffResult(path string) (*diffInput, error) {
 	if len(m.PrimaryKey) == 0 {
 		return nil, fmt.Errorf("diff result %s has no primary key", r.Dir)
 	}
+	columns := make([]string, len(m.Columns))
+	for i, c := range m.Columns {
+		columns[i] = c.Name
+	}
 	in := &diffInput{summary: m.Summary, key: m.PrimaryKey}
 	for _, mp := range m.Pairs {
-		p, err := readDiffPair(r, mp, m.PrimaryKey)
+		p, err := readDiffPair(r, mp, m.PrimaryKey, columns)
 		if err != nil {
 			return nil, fmt.Errorf("diff result %s: %w", r.Dir, err)
 		}
@@ -116,8 +120,8 @@ func readDiffResult(path string) (*diffInput, error) {
 
 // readDiffPair reads the entries of one pair. The nodes of the pair are put
 // in the order of its name; an entry stores the rows in the order of the
-// nodes that wrote it.
-func readDiffPair(r *utils.StoredDiff, mp utils.DiffResultPair, key []string) (*diffPair, error) {
+// nodes that wrote it. columns are the columns of the compared table.
+func readDiffPair(r *utils.StoredDiff, mp utils.DiffResultPair, key, columns []string) (*diffPair, error) {
 	names := strings.Split(mp.Pair, "/")
 	if len(names) != 2 {
 		return nil, fmt.Errorf("bad node pair %q", mp.Pair)
@@ -139,7 +143,7 @@ func readDiffPair(r *utils.StoredDiff, mp utils.DiffResultPair, key []string) (*
 	seen := make(map[string]bool)
 	for _, file := range files {
 		err := utils.ReadDiffBlock(file, func(line *utils.DiffEntryLine) error {
-			e, err := entryOf(line, key)
+			e, err := entryOf(line, key, columns)
 			if err != nil {
 				return fmt.Errorf("%s: %w", file, err)
 			}
@@ -163,8 +167,24 @@ func readDiffPair(r *utils.StoredDiff, mp utils.DiffResultPair, key []string) (*
 	return p, nil
 }
 
+// checkColumns returns an error if row does not have a value for each of
+// columns. Repair writes NULL into a column that the row does not have, so
+// such a row would erase data on the target node.
+func checkColumns(row types.OrderedMap, columns []string) error {
+	for i, c := range columns {
+		// The columns are normally in the order of the manifest.
+		if i < len(row) && row[i].Key == c {
+			continue
+		}
+		if _, ok := row.Get(c); !ok {
+			return fmt.Errorf("a row has no value for the column %s, run the diff again", c)
+		}
+	}
+	return nil
+}
+
 // entryOf decodes one line of a block file.
-func entryOf(line *utils.DiffEntryLine, key []string) (diffEntry, error) {
+func entryOf(line *utils.DiffEntryLine, key, columns []string) (diffEntry, error) {
 	var e diffEntry
 	for _, part := range []struct {
 		raw []byte
@@ -174,6 +194,9 @@ func entryOf(line *utils.DiffEntryLine, key []string) (diffEntry, error) {
 			continue
 		}
 		if err := part.row.UnmarshalJSON(part.raw); err != nil {
+			return diffEntry{}, err
+		}
+		if err := checkColumns(*part.row, columns); err != nil {
 			return diffEntry{}, err
 		}
 	}

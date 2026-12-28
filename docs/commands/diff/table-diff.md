@@ -183,7 +183,7 @@ When `table-diff` finds differences, it writes a result directory `<schema>_<tab
 
 ### Commit timestamps and origins
 
-For each row that differs, the diff reads its commit timestamp and its replication origin (`commit_ts` and `node_origin` in the result). The comparison does not use them. The server has them only with `track_commit_timestamp = on`. A physical standby gets them from its primary, so the setting of the primary counts for it, not its own.
+For each row that differs, the diff reads its commit timestamp and its replication origin (`commit_ts` and `node_origin` in the result). The comparison does not use them. In a row of the result they are under the key `_spock_metadata_`, apart from the columns of the table, so a table can have columns with the same names. The server has them only with `track_commit_timestamp = on`. A physical standby gets them from its primary, so the setting of the primary counts for it, not its own.
 
 At the start of the run, `table-diff` reads this setting on every node of the run. If it is off on at least one node, the run writes a warning that names the nodes, compares the table as usual, and does not read the timestamps and origins on any node. The summary of the result then has `"commit_ts_tracked": false`, and `commit_ts` and `node_origin` are null in every row. With `"commit_ts_tracked": true`, a null `commit_ts` means that the server has no timestamp for this row, for example because the row was written before the setting was turned on.
 

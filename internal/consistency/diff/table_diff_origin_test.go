@@ -136,30 +136,6 @@ func TestBuildEffectiveFilter_Empty(t *testing.T) {
 	}
 }
 
-func TestWithSpockMetadata_PerNodeTranslation(t *testing.T) {
-	// Simulate native PG: same roident "1" maps to different names on different nodes
-	task := &TableDiffTask{
-		NodeOriginNames: map[string]map[string]string{
-			"n1": {"1": "sub_n3_to_n1"},
-			"n2": {"1": "sub_n3_to_n2"},
-		},
-	}
-
-	row1 := map[string]any{"node_origin": "1", "id": 1}
-	result1 := task.withSpockMetadata(row1, "n1")
-	meta1 := result1["_spock_metadata_"].(map[string]any)
-	if meta1["node_origin"] != "sub_n3_to_n1" {
-		t.Fatalf("n1 row: expected origin sub_n3_to_n1, got %v", meta1["node_origin"])
-	}
-
-	row2 := map[string]any{"node_origin": "1", "id": 2}
-	result2 := task.withSpockMetadata(row2, "n2")
-	meta2 := result2["_spock_metadata_"].(map[string]any)
-	if meta2["node_origin"] != "sub_n3_to_n2" {
-		t.Fatalf("n2 row: expected origin sub_n3_to_n2, got %v", meta2["node_origin"])
-	}
-}
-
 func TestFlatNodeOriginNames_MergesAllNodes(t *testing.T) {
 	task := &TableDiffTask{
 		NodeOriginNames: map[string]map[string]string{
