@@ -617,6 +617,14 @@ All notable changes to ACE will be captured in this document. This project follo
   Now the `mtree` commands refuse a value above 262143, as the diff commands
   do. This applies to `--max-connections`, the HTTP API and
   `mtree.max_connections` in `ace.yaml`.
+- **`repset-diff` did not use the list of nodes in its checks.** With
+  `--nodes n1,n2` and a JSON cluster configuration, each run failed with
+  `no nodes found in cluster config`. With a pg_service file, the run
+  looked for the tables on every node of the cluster, so it failed if a
+  node that was not selected was not available. Now it reads only the
+  selected nodes, and refuses a list with one node before it connects, as
+  `table-diff` and `schema-diff` do. At least one selected node must have
+  the replication set.
 - **`table-repair` wrote NULL into columns named `commit_ts` or
   `node_origin`.** The diff commands kept the commit timestamp and the
   origin of a row under these names next to the columns of the table, so

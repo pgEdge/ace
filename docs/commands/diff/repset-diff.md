@@ -18,7 +18,7 @@ Runs `table-diff` on every table in a replication set and reports differences.
 | Flag | Alias | Description | Default |
 |------|-------|-------------|---------|
 | `--dbname` | `-d` | Database name |  |
-| `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
+| `--nodes` | `-n` | Nodes to include (comma or `all`). ACE takes the tables of the set only from these nodes, so at least one of them must have it | `all` |
 | `--skip-tables` | `-T` | Comma list of tables to exclude |  |
 | `--skip-file` | `-s` | File with list of tables to exclude |  |
 | `--block-size <int>` | `-b` | Rows per block when diffing each table. Default `10000`. |

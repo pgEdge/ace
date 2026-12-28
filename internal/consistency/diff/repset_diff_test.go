@@ -17,8 +17,10 @@ import (
 	"strings"
 	"testing"
 
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -410,4 +412,39 @@ func TestSplitRepsetTables(t *testing.T) {
 		{Table: "public.only_n1", PresentOn: []string{"n1"}, MissingFrom: []string{"n2", "n3"}},
 		{Table: "public.set_n1", PresentOn: []string{"n1"}, MissingFrom: []string{"n2"}},
 	}, missing)
+}
+
+// repset-diff reads only the nodes that the user selected, with both formats
+// of the cluster configuration.
+func TestRepsetDiffCmd_SelectedNodes(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("json3.json", []byte(`{"cluster_name": "json3",
+		"pgedge": {"databases": [{"db_name": "ace", "db_user": "ace"}]},
+		"node_groups": [
+			{"name": "n1", "is_active": "on", "public_ip": "127.0.0.1", "port": "1"},
+			{"name": "n2", "is_active": "on", "public_ip": "127.0.0.1", "port": "1"},
+			{"name": "n3", "is_active": "on", "public_ip": "127.0.0.1", "port": "1"}]}`), 0o600))
+	require.NoError(t, os.WriteFile("service.conf", []byte(
+		"[service3]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n"+
+			"[service3.n1]\n[service3.n2]\n[service3.n3]\n"), 0o600))
+	t.Setenv("ACE_PGSERVICEFILE", "service.conf")
+
+	for _, cluster := range []string{"json3", "service3"} {
+		for nodes, want := range map[string][]string{
+			"all":   {"n1", "n2", "n3"},
+			"n2,n3": {"n2", "n3"},
+		} {
+			t.Run(cluster+"/"+nodes, func(t *testing.T) {
+				cmd := NewRepsetDiffTask()
+				cmd.ClusterName, cmd.RepsetName, cmd.Nodes = cluster, "default", nodes
+				require.NoError(t, cmd.Validate())
+				require.NoError(t, utils.ReadClusterInfo(cmd))
+				var got []string
+				for _, node := range cmd.ClusterNodes {
+					got = append(got, node["Name"].(string))
+				}
+				require.Equal(t, want, got)
+			})
+		}
+	}
 }

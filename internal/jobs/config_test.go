@@ -106,6 +106,7 @@ func TestBuildJobsFromConfig(t *testing.T) {
 		{"wrong compare", "schema_name: s", "{compare: bogus}", `invalid --compare value "bogus"`},
 		{"wrong time", "table_name: s.t", "{until: yesterday}", "invalid value for --until"},
 		{"one node", "table_name: s.t", "{nodes: n1}", "table-diff needs at least two nodes"},
+		{"one node of a set", "repset_name: r", "{nodes: n1}", "repset-diff needs at least two nodes"},
 		{"table without a schema", "table_name: t", "", "must be of form 'schema.table_name'"},
 		{"wrong table name", "table_name: s.t-1", "", "invalid identifier: t-1"},
 		{"wrong schema name", "schema_name: my-schema", "", "invalid identifier: my-schema"},
