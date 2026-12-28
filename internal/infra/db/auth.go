@@ -119,9 +119,6 @@ func toConnectionString(node map[string]any, dbName string) string {
 	if user := stringValue("DBUser"); user != "" {
 		parts = append(parts, connParam("user", user))
 	}
-	if password := stringValue("DBPassword"); password != "" {
-		parts = append(parts, connParam("password", password))
-	}
 
 	dbToUse := dbName
 	if dbToUse == "" {
@@ -186,9 +183,13 @@ func toConnectionString(node map[string]any, dbName string) string {
 		}
 	}
 
-	connStr := strings.Join(parts, " ")
-	logger.Debug("connection string: %s", connStr)
-	return connStr
+	// The password is added after the message, so that it does not get into the log.
+	password := stringValue("DBPassword")
+	logger.Debug("connection string: %s (password set: %t)", strings.Join(parts, " "), password != "")
+	if password != "" {
+		parts = append(parts, connParam("password", password))
+	}
+	return strings.Join(parts, " ")
 }
 
 // GetClusterNodeConnection opens a pool to node with the options opts.

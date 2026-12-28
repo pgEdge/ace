@@ -826,6 +826,10 @@ All notable changes to ACE will be captured in this document. This project follo
   connections from the same pool as the hash workers. On the anchor node,
   a cutting worker that has finished now becomes one more hash worker on
   its connection.
+- **`--debug` printed the password of the database user.** The debug
+  message with the connection string had the password in it when the
+  password came from the cluster definition. The message now has all other
+  parameters and says only if a password is set.
 - **The task record of `table-rerun` had the type `TABLE_DIFF`, and the
   record of `repset-diff` had no replication set.** Now the task store and
   `GET /api/v1/tasks/{id}` show `TABLE_RERUN`, as the API reference says,

@@ -12,14 +12,18 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/log"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/pkg/config"
+	"github.com/pgedge/ace/pkg/logger"
 )
 
 // requireOutputSettings checks that params holds every output setting with
@@ -326,6 +330,41 @@ func TestConnectionStringKeepsNodeValues(t *testing.T) {
 	}
 	if got := cfg.RuntimeParams["application_name"]; got != "ace check" {
 		t.Errorf("application_name %q", got)
+	}
+}
+
+// TestConnectionStringLogHidesPassword checks that the debug message about
+// the connection has its parameters but not the password.
+func TestConnectionStringLogHidesPassword(t *testing.T) {
+	var buf bytes.Buffer
+	level := logger.Log.GetLevel()
+	logger.Log.SetOutput(&buf)
+	logger.SetLevel(log.DebugLevel)
+	t.Cleanup(func() {
+		logger.SetLevel(level)
+		logger.SetOutput(os.Stderr)
+	})
+
+	node := map[string]any{"Host": "localhost", "DBUser": "ace"}
+	toConnectionString(node, "db")
+	if got := buf.String(); !strings.Contains(got, "password set: false") {
+		t.Errorf("no password: %q", got)
+	}
+
+	buf.Reset()
+	node["DBPassword"] = "topsecret"
+	connStr := toConnectionString(node, "db")
+	if !strings.Contains(connStr, "topsecret") {
+		t.Errorf("the connection string has no password: %q", connStr)
+	}
+	got := buf.String()
+	if strings.Contains(got, "topsecret") {
+		t.Errorf("the password is in the log: %q", got)
+	}
+	for _, want := range []string{"host='localhost'", "user='ace'", "dbname='db'", "password set: true"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in the log: %q", want, got)
+		}
 	}
 }
 
