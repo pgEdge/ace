@@ -25,9 +25,9 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
-// TestWriteHoldError checks the status and the body of the answer for a
-// busy table, for options that are not valid and for any other error.
-func TestWriteHoldError(t *testing.T) {
+// TestWritePrepareError checks the status and the body of the answer for a
+// busy table, for options that are not valid and for a failed hold.
+func TestWritePrepareError(t *testing.T) {
 	busy := fmt.Errorf("node n1: %w", &utils.TableBusyError{
 		Node:   "n1",
 		Table:  "public.t1",
@@ -35,7 +35,7 @@ func TestWriteHoldError(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	writeHoldError(rec, busy)
+	writePrepareError(rec, "test", busy)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("busy table: status %d, want 409", rec.Code)
 	}
@@ -49,13 +49,13 @@ func TestWriteHoldError(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	writeHoldError(rec, fmt.Errorf("%w: validation failed: %w", mtree.ErrInvalidTask, errors.New("cluster_name is a required argument")))
+	writePrepareError(rec, "test", fmt.Errorf("%w: validation failed: %w", mtree.ErrInvalidTask, errors.New("cluster_name is a required argument")))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("invalid task: status %d, want 400", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
-	writeHoldError(rec, errors.New("failed to get a connection to node n1: user=ace host=10.0.0.1"))
+	writePrepareError(rec, "test", fmt.Errorf("%w: %w", errHold, errors.New("failed to get a connection to node n1: user=ace host=10.0.0.1")))
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("connection failure: status %d, want 500", rec.Code)
 	}

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,165 +15,142 @@ import (
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
-	"github.com/pgedge/ace/pkg/types"
 )
 
 type tableDiffRequest struct {
-	Cluster           string   `json:"cluster"`
-	Table             string   `json:"table"`
-	DBName            string   `json:"dbname"`
-	Nodes             []string `json:"nodes"`
-	BlockSize         int      `json:"block_size"`
-	Concurrency       float64  `json:"concurrency_factor"`
-	CompareUnitSize   int      `json:"compare_unit_size"`
-	MaxDiffRows       int64    `json:"max_diff_rows"`
-	MaxConnections    int      `json:"max_connections"`
-	Slicer            string   `json:"slicer"`
-	TableFilter       string   `json:"table_filter"`
-	Output            string   `json:"output"`
-	OverrideBlockSize bool     `json:"override_block_size"`
-	Quiet             bool     `json:"quiet"`
+	target
+
+	Table             string  `json:"table"`
+	DBName            string  `json:"dbname"`
+	BlockSize         int     `json:"block_size"`
+	Concurrency       float64 `json:"concurrency_factor"`
+	CompareUnitSize   int     `json:"compare_unit_size"`
+	MaxDiffRows       int64   `json:"max_diff_rows"`
+	MaxConnections    int     `json:"max_connections"`
+	Slicer            string  `json:"slicer"`
+	TableFilter       string  `json:"table_filter"`
+	Output            string  `json:"output"`
+	OverrideBlockSize bool    `json:"override_block_size"`
+	Quiet             bool    `json:"quiet"`
 }
 
 type tableRerunRequest struct {
-	Cluster  string   `json:"cluster"`
-	DiffFile string   `json:"diff_file"`
-	DBName   string   `json:"dbname"`
-	Nodes    []string `json:"nodes"`
-	Output   string   `json:"output"`
-	Quiet    bool     `json:"quiet"`
+	target
+
+	DiffFile string `json:"diff_file"`
+	DBName   string `json:"dbname"`
+	Output   string `json:"output"`
+	Quiet    bool   `json:"quiet"`
 }
 
 type tableRepairRequest struct {
-	Cluster        string   `json:"cluster"`
-	Table          string   `json:"table"`
-	DBName         string   `json:"dbname"`
-	Nodes          []string `json:"nodes"`
-	DiffFile       string   `json:"diff_file"`
-	RepairPlan     string   `json:"repair_plan"`
-	SourceOfTruth  string   `json:"source_of_truth"`
-	Quiet          bool     `json:"quiet"`
-	DryRun         bool     `json:"dry_run"`
-	InsertOnly     bool     `json:"insert_only"`
-	UpsertOnly     bool     `json:"upsert_only"`
-	FireTriggers   bool     `json:"fire_triggers"`
-	GenerateReport bool     `json:"generate_report"`
-	FixNulls       bool     `json:"fix_nulls"`
-	Bidirectional  bool     `json:"bidirectional"`
-	PreserveOrigin bool     `json:"preserve_origin"`
+	target
+
+	Table          string `json:"table"`
+	DBName         string `json:"dbname"`
+	DiffFile       string `json:"diff_file"`
+	RepairPlan     string `json:"repair_plan"`
+	SourceOfTruth  string `json:"source_of_truth"`
+	Quiet          bool   `json:"quiet"`
+	DryRun         bool   `json:"dry_run"`
+	InsertOnly     bool   `json:"insert_only"`
+	UpsertOnly     bool   `json:"upsert_only"`
+	FireTriggers   bool   `json:"fire_triggers"`
+	GenerateReport bool   `json:"generate_report"`
+	FixNulls       bool   `json:"fix_nulls"`
+	Bidirectional  bool   `json:"bidirectional"`
+	PreserveOrigin bool   `json:"preserve_origin"`
 }
 
 type spockDiffRequest struct {
-	Cluster string   `json:"cluster"`
-	DBName  string   `json:"dbname"`
-	Nodes   []string `json:"nodes"`
-	Output  string   `json:"output"`
+	target
+
+	DBName string `json:"dbname"`
+	Output string `json:"output"`
 }
 
 type schemaDiffRequest struct {
-	Cluster           string   `json:"cluster"`
-	Schema            string   `json:"schema"`
-	DBName            string   `json:"dbname"`
-	Nodes             []string `json:"nodes"`
-	SkipTables        string   `json:"skip_tables"`
-	SkipFile          string   `json:"skip_file"`
-	DDLOnly           bool     `json:"ddl_only"`
-	BlockSize         int      `json:"block_size"`
-	Concurrency       float64  `json:"concurrency_factor"`
-	CompareUnitSize   int      `json:"compare_unit_size"`
-	MaxConnections    int      `json:"max_connections"`
-	Slicer            string   `json:"slicer"`
-	Output            string   `json:"output"`
-	OverrideBlockSize bool     `json:"override_block_size"`
-	Quiet             bool     `json:"quiet"`
+	target
+
+	Schema            string  `json:"schema"`
+	DBName            string  `json:"dbname"`
+	SkipTables        string  `json:"skip_tables"`
+	SkipFile          string  `json:"skip_file"`
+	DDLOnly           bool    `json:"ddl_only"`
+	BlockSize         int     `json:"block_size"`
+	Concurrency       float64 `json:"concurrency_factor"`
+	CompareUnitSize   int     `json:"compare_unit_size"`
+	MaxConnections    int     `json:"max_connections"`
+	Slicer            string  `json:"slicer"`
+	Output            string  `json:"output"`
+	OverrideBlockSize bool    `json:"override_block_size"`
+	Quiet             bool    `json:"quiet"`
 }
 
 type repsetDiffRequest struct {
-	Cluster           string   `json:"cluster"`
-	Repset            string   `json:"repset"`
-	DBName            string   `json:"dbname"`
-	Nodes             []string `json:"nodes"`
-	SkipTables        string   `json:"skip_tables"`
-	SkipFile          string   `json:"skip_file"`
-	BlockSize         int      `json:"block_size"`
-	Concurrency       float64  `json:"concurrency_factor"`
-	CompareUnitSize   int      `json:"compare_unit_size"`
-	MaxConnections    int      `json:"max_connections"`
-	Slicer            string   `json:"slicer"`
-	Output            string   `json:"output"`
-	OverrideBlockSize bool     `json:"override_block_size"`
-	Quiet             bool     `json:"quiet"`
+	target
+
+	Repset            string  `json:"repset"`
+	DBName            string  `json:"dbname"`
+	SkipTables        string  `json:"skip_tables"`
+	SkipFile          string  `json:"skip_file"`
+	BlockSize         int     `json:"block_size"`
+	Concurrency       float64 `json:"concurrency_factor"`
+	CompareUnitSize   int     `json:"compare_unit_size"`
+	MaxConnections    int     `json:"max_connections"`
+	Slicer            string  `json:"slicer"`
+	Output            string  `json:"output"`
+	OverrideBlockSize bool    `json:"override_block_size"`
+	Quiet             bool    `json:"quiet"`
 }
 
+// mtreeClusterRequest has what every mtree request has.
 type mtreeClusterRequest struct {
-	Cluster string   `json:"cluster"`
-	DBName  string   `json:"dbname"`
-	Nodes   []string `json:"nodes"`
-	Quiet   bool     `json:"quiet"`
+	target
+
+	DBName string `json:"dbname"`
+	Quiet  bool   `json:"quiet"`
 }
 
 type mtreeTeardownRequest struct {
-	Cluster string   `json:"cluster"`
-	DBName  string   `json:"dbname"`
-	Nodes   []string `json:"nodes"`
-	Quiet   bool     `json:"quiet"`
-	Force   bool     `json:"force"`
-}
+	mtreeClusterRequest
 
-// tableBusyResponse is the answer when another ACE process works with the
-// table of a command.
-type tableBusyResponse struct {
-	Error   string             `json:"error"`
-	Message string             `json:"message"`
-	Node    string             `json:"node"`
-	Table   string             `json:"table"`
-	Holder  *types.TableHolder `json:"holder,omitempty"`
+	Force bool `json:"force"`
 }
 
 type mtreeTableRequest struct {
-	Cluster string   `json:"cluster"`
-	Table   string   `json:"table"`
-	DBName  string   `json:"dbname"`
-	Nodes   []string `json:"nodes"`
-	Quiet   bool     `json:"quiet"`
+	mtreeClusterRequest
+
+	Table string `json:"table"`
 }
 
 type mtreeBuildRequest struct {
-	Cluster           string   `json:"cluster"`
-	Table             string   `json:"table"`
-	DBName            string   `json:"dbname"`
-	Nodes             []string `json:"nodes"`
-	BlockSize         int      `json:"block_size"`
-	MaxCPURatio       float64  `json:"max_cpu_ratio"`
-	MaxConnections    int      `json:"max_connections"`
-	OverrideBlockSize bool     `json:"override_block_size"`
-	Analyse           bool     `json:"analyse"`
-	WriteRanges       bool     `json:"write_ranges"`
-	RangesFile        string   `json:"ranges_file"`
-	Quiet             bool     `json:"quiet"`
+	mtreeTableRequest
+
+	BlockSize         int     `json:"block_size"`
+	MaxCPURatio       float64 `json:"max_cpu_ratio"`
+	MaxConnections    int     `json:"max_connections"`
+	OverrideBlockSize bool    `json:"override_block_size"`
+	Analyse           bool    `json:"analyse"`
+	WriteRanges       bool    `json:"write_ranges"`
+	RangesFile        string  `json:"ranges_file"`
 }
 
 type mtreeUpdateRequest struct {
-	Cluster        string   `json:"cluster"`
-	Table          string   `json:"table"`
-	DBName         string   `json:"dbname"`
-	Nodes          []string `json:"nodes"`
-	MaxCPURatio    float64  `json:"max_cpu_ratio"`
-	MaxConnections int      `json:"max_connections"`
-	Rebalance      bool     `json:"rebalance"`
-	Quiet          bool     `json:"quiet"`
+	mtreeTableRequest
+
+	MaxCPURatio    float64 `json:"max_cpu_ratio"`
+	MaxConnections int     `json:"max_connections"`
+	Rebalance      bool    `json:"rebalance"`
 }
 
 type mtreeDiffRequest struct {
-	Cluster        string   `json:"cluster"`
-	Table          string   `json:"table"`
-	DBName         string   `json:"dbname"`
-	Nodes          []string `json:"nodes"`
-	MaxCPURatio    float64  `json:"max_cpu_ratio"`
-	MaxConnections int      `json:"max_connections"`
-	Output         string   `json:"output"`
-	SkipUpdate     bool     `json:"skip_update"`
-	Quiet          bool     `json:"quiet"`
+	mtreeTableRequest
+
+	MaxCPURatio    float64 `json:"max_cpu_ratio"`
+	MaxConnections int     `json:"max_connections"`
+	Output         string  `json:"output"`
+	SkipUpdate     bool    `json:"skip_update"`
 }
 
 type taskSubmissionResponse struct {
@@ -196,47 +172,39 @@ type taskStatusResponse struct {
 	TaskContext map[string]any `json:"task_context,omitempty"`
 }
 
-func (s *APIServer) handleTableDiff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	defer r.Body.Close()
+// diffCommand is a command that compares rows.
+type diffCommand interface {
+	diff.Command
+	Common() *diff.DiffCommand
+}
 
-	var req tableDiffRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
+// startDiff gives cmd what the server knows, checks it and makes it a task of
+// the server.
+func startDiff(env taskEnv, cmd diffCommand) (*apiTask, error) {
+	common := cmd.Common()
+	common.ClusterName = env.cluster
+	common.Nodes = env.nodes
+	common.ClientRole = env.role
+	common.StoreOptions = env.store
+	common.Ctx = env.ctx
+	if err := check(cmd); err != nil {
+		return nil, err
 	}
+	return &apiTask{id: common.TaskID, run: func(ctx context.Context) error {
+		common.Ctx = ctx
+		return cmd.ExecuteTask()
+	}}, nil
+}
 
-	cluster, err := s.resolveClusterName(req.Cluster)
+func (s *APIServer) prepareTableDiff(env taskEnv, req *tableDiffRequest) (*apiTask, error) {
+	table, err := required("table", req.Table)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-
-	tableName := strings.TrimSpace(req.Table)
-	if tableName == "" {
-		writeError(w, http.StatusBadRequest, "table is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
 	cfg := config.Get()
 
 	task := diff.NewTableDiffTask()
-	task.ClusterName = cluster
-	task.QualifiedTableName = tableName
+	task.QualifiedTableName = table
 	task.DBName = strings.TrimSpace(req.DBName)
 	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
 	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
@@ -245,41 +213,57 @@ func (s *APIServer) handleTableDiff(w http.ResponseWriter, r *http.Request) {
 	task.MaxConnections = req.MaxConnections
 	task.Slicer = strings.TrimSpace(req.Slicer)
 	task.Output = strings.TrimSpace(req.Output)
-	task.Nodes = s.resolveNodes(req.Nodes)
 	task.TableFilter = strings.TrimSpace(req.TableFilter)
 	task.OverrideBlockSize = req.OverrideBlockSize
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
 	task.QuietMode = req.Quiet
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = cfg.Server.TaskStorePath
+	return startDiff(env, task)
+}
 
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+func (s *APIServer) prepareSchemaDiff(env taskEnv, req *schemaDiffRequest) (*apiTask, error) {
+	schema, err := required("schema", req.Schema)
+	if err != nil {
+		return nil, err
 	}
+	cfg := config.Get()
 
-	if err := task.RunChecks(true); err != nil {
-		logger.Error("table-diff pre-run checks failed: %v", err)
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	task := diff.NewSchemaDiffTask()
+	task.SchemaName = schema
+	task.DBName = strings.TrimSpace(req.DBName)
+	task.SkipTables = req.SkipTables
+	task.SkipFile = req.SkipFile
+	task.QuietMode = req.Quiet
+	task.DDLOnly = req.DDLOnly
+	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
+	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
+	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
+	task.MaxConnections = req.MaxConnections
+	task.Slicer = strings.TrimSpace(req.Slicer)
+	task.Output = strings.TrimSpace(req.Output)
+	task.OverrideBlockSize = req.OverrideBlockSize
+	return startDiff(env, task)
+}
 
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		task.Ctx = ctx
-		return task.ExecuteTask()
-	}); err != nil {
-		logger.Error("failed to enqueue table-diff task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
+func (s *APIServer) prepareRepsetDiff(env taskEnv, req *repsetDiffRequest) (*apiTask, error) {
+	repset, err := required("repset", req.Repset)
+	if err != nil {
+		return nil, err
 	}
+	cfg := config.Get()
 
-	resp := taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	}
-	writeJSON(w, http.StatusAccepted, resp)
+	task := diff.NewRepsetDiffTask()
+	task.RepsetName = repset
+	task.DBName = strings.TrimSpace(req.DBName)
+	task.SkipTables = req.SkipTables
+	task.SkipFile = req.SkipFile
+	task.QuietMode = req.Quiet
+	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
+	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
+	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
+	task.MaxConnections = req.MaxConnections
+	task.Slicer = strings.TrimSpace(req.Slicer)
+	task.Output = strings.TrimSpace(req.Output)
+	task.OverrideBlockSize = req.OverrideBlockSize
+	return startDiff(env, task)
 }
 
 func (s *APIServer) resolveBlockSize(cfg *config.Config, requested int) int {
@@ -325,146 +309,50 @@ func (s *APIServer) resolveMaxDiffRows(cfg *config.Config, requested int64) int6
 	return 0
 }
 
-func (s *APIServer) resolveNodes(nodes []string) string {
-	if len(nodes) == 0 {
-		return "all"
-	}
-	clean := make([]string, 0, len(nodes))
-	seen := make(map[string]struct{})
-	for _, n := range nodes {
-		trimmed := strings.TrimSpace(n)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; ok {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		clean = append(clean, trimmed)
-	}
-	if len(clean) == 0 {
-		return "all"
-	}
-	return strings.Join(clean, ",")
-}
-
-func (s *APIServer) handleTableRerun(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req tableRerunRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// prepareTableRerun returns the task that compares the rows of an existing diff
+// again. The diff and the nodes are checked only when the task runs.
+func prepareTableRerun(env taskEnv, req *tableRerunRequest) (*apiTask, error) {
+	diffFile, err := required("diff_file", req.DiffFile)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	diffFile := strings.TrimSpace(req.DiffFile)
-	if diffFile == "" {
-		writeError(w, http.StatusBadRequest, "diff_file is required")
-		return
+		return nil, err
 	}
 	output, err := utils.NormalizeDiffOutput(req.Output)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
+		return nil, err
 	}
 
 	task := diff.NewTableDiffTask()
 	task.Mode = "rerun"
-	task.ClusterName = cluster
+	task.ClusterName = env.cluster
 	task.DiffFilePath = diffFile
 	task.Output = output
 	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
+	task.Nodes = env.nodes
 	task.QuietMode = req.Quiet
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+	task.ClientRole = env.role
+	task.StoreOptions = env.store
+	return &apiTask{id: task.TaskID, run: func(ctx context.Context) error {
 		task.Ctx = ctx
 		return task.ExecuteTask()
-	}); err != nil {
-		logger.Error("failed to enqueue table-rerun task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	}}, nil
 }
 
-func (s *APIServer) handleTableRepair(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req tableRepairRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// prepareTableRepair returns the task that repairs a table from a diff.
+func prepareTableRepair(env taskEnv, req *tableRepairRequest) (*apiTask, error) {
+	table, err := required("table", req.Table)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-
-	tableName := strings.TrimSpace(req.Table)
-	if tableName == "" {
-		writeError(w, http.StatusBadRequest, "table is required")
-		return
-	}
-
-	diffFile := strings.TrimSpace(req.DiffFile)
-	if diffFile == "" {
-		writeError(w, http.StatusBadRequest, "diff_file is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
+	diffFile, err := required("diff_file", req.DiffFile)
+	if err != nil {
+		return nil, err
 	}
 
 	task := repair.NewTableRepairTask()
-	task.ClusterName = cluster
-	task.QualifiedTableName = tableName
+	task.ClusterName = env.cluster
+	task.QualifiedTableName = table
 	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
+	task.Nodes = env.nodes
 	task.DiffFilePath = diffFile
 	task.RepairPlanPath = strings.TrimSpace(req.RepairPlan)
 	task.SourceOfTruth = strings.TrimSpace(req.SourceOfTruth)
@@ -477,763 +365,193 @@ func (s *APIServer) handleTableRepair(w http.ResponseWriter, r *http.Request) {
 	task.FixNulls = req.FixNulls
 	task.Bidirectional = req.Bidirectional
 	task.PreserveOrigin = req.PreserveOrigin
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
+	task.Ctx = env.ctx
+	task.ClientRole = env.role
 	task.InvokeMethod = "api"
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
+	task.StoreOptions = env.store
 
 	// The preparation takes the table on the nodes, so a table that
 	// another repair works with gets 409 Conflict at once. The task keeps
 	// the connections that hold the table until it ends.
 	if err := task.ValidateAndPrepare(); err != nil {
-		var busy *utils.TableBusyError
-		if errors.As(err, &busy) {
-			writeHoldError(w, err)
-			return
-		}
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		task.Ctx = ctx
-		return task.Run(true)
-	}); err != nil {
-		task.Close()
-		logger.Error("failed to enqueue table-repair task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	return &apiTask{
+		id: task.TaskID,
+		run: func(ctx context.Context) error {
+			task.Ctx = ctx
+			return task.Run(true)
+		},
+		release: task.Close,
+	}, nil
 }
 
-func (s *APIServer) handleSpockDiff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req spockDiffRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
+// prepareSpockDiff returns the task that compares the Spock metadata of the
+// nodes. Its report is json if the request does not name another format.
+func prepareSpockDiff(env taskEnv, req *spockDiffRequest) (*apiTask, error) {
 	task := diff.NewSpockDiffTask()
-	task.ClusterName = cluster
+	task.ClusterName = env.cluster
 	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
+	task.Nodes = env.nodes
 	task.Output = strings.TrimSpace(req.Output)
 	if task.Output == "" {
 		task.Output = "json"
 	}
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	task.Ctx = env.ctx
+	task.ClientRole = env.role
+	task.StoreOptions = env.store
+	if err := check(task); err != nil {
+		return nil, err
 	}
-	if err := task.RunChecks(true); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
+	return &apiTask{id: task.TaskID, run: func(ctx context.Context) error {
 		task.Ctx = ctx
 		return task.ExecuteTask()
-	}); err != nil {
-		logger.Error("failed to enqueue spock-diff task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	}}, nil
 }
 
-func (s *APIServer) handleSchemaDiff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req schemaDiffRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	schema := strings.TrimSpace(req.Schema)
-	if schema == "" {
-		writeError(w, http.StatusBadRequest, "schema is required")
-		return
-	}
-
-	cfg := config.Get()
-
-	task := diff.NewSchemaDiffTask()
-	task.ClusterName = cluster
-	task.SchemaName = schema
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.SkipTables = req.SkipTables
-	task.SkipFile = req.SkipFile
-	task.QuietMode = req.Quiet
-	task.DDLOnly = req.DDLOnly
-	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
-	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
-	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
-	task.MaxConnections = req.MaxConnections
-	task.Slicer = strings.TrimSpace(req.Slicer)
-	task.Output = strings.TrimSpace(req.Output)
-	task.OverrideBlockSize = req.OverrideBlockSize
-	task.Ctx = r.Context()
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = cfg.Server.TaskStorePath
-
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := task.RunChecks(true); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		task.Ctx = ctx
-		return task.ExecuteTask()
-	}); err != nil {
-		logger.Error("failed to enqueue schema-diff task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
-}
-
-func (s *APIServer) handleRepsetDiff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req repsetDiffRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	repset := strings.TrimSpace(req.Repset)
-	if repset == "" {
-		writeError(w, http.StatusBadRequest, "repset is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
-	cfg := config.Get()
-
-	task := diff.NewRepsetDiffTask()
-	task.ClusterName = cluster
-	task.RepsetName = repset
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.SkipTables = req.SkipTables
-	task.SkipFile = req.SkipFile
-	task.QuietMode = req.Quiet
-	task.BlockSize = s.resolveBlockSize(cfg, req.BlockSize)
-	task.ConcurrencyFactor = s.resolveConcurrency(cfg, req.Concurrency)
-	task.CompareUnitSize = s.resolveCompareUnitSize(cfg, req.CompareUnitSize)
-	task.MaxConnections = req.MaxConnections
-	task.Slicer = strings.TrimSpace(req.Slicer)
-	task.Output = strings.TrimSpace(req.Output)
-	task.OverrideBlockSize = req.OverrideBlockSize
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = cfg.Server.TaskStorePath
-
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := task.RunChecks(true); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		task.Ctx = ctx
-		return task.ExecuteTask()
-	}); err != nil {
-		logger.Error("failed to enqueue repset-diff task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
-}
-
-func (s *APIServer) resolveClusterName(name string) (string, error) {
-	cluster := strings.TrimSpace(name)
-	if cluster == "" {
-		cluster = config.DefaultCluster()
-	}
-	if cluster == "" {
-		return "", fmt.Errorf("cluster is required")
-	}
-	return cluster, nil
-}
-
-func (s *APIServer) handleMtreeInit(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req mtreeClusterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
+// newMtreeTask returns an mtree task with the options that every mtree
+// request has.
+func newMtreeTask(env taskEnv, mode string, req *mtreeClusterRequest) *mtree.MerkleTreeTask {
 	task := mtree.NewMerkleTreeTask()
-	task.ClusterName = cluster
+	task.ClusterName = env.cluster
 	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
+	task.Nodes = env.nodes
 	task.QuietMode = req.Quiet
-	task.Mode = "init"
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		task.Ctx = ctx
-		return task.MtreeInit()
-	}); err != nil {
-		logger.Error("failed to enqueue mtree init task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	task.Mode = mode
+	task.Ctx = env.ctx
+	task.ClientRole = env.role
+	task.TaskStore = env.store.TaskStore
+	task.TaskStorePath = env.store.TaskStorePath
+	return task
 }
 
-func (s *APIServer) handleMtreeTeardown(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req mtreeTeardownRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// newMtreeTableTask returns an mtree task for a request about one table, or an
+// error if the request does not name the table.
+func newMtreeTableTask(env taskEnv, mode string, req *mtreeTableRequest) (*mtree.MerkleTreeTask, error) {
+	table, err := required("table", req.Table)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
+	task := newMtreeTask(env, mode, &req.mtreeClusterRequest)
+	task.QualifiedTableName = table
+	return task, nil
+}
 
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
+// startMtree gives task to the server. run does the work of the task.
+func startMtree(task *mtree.MerkleTreeTask, run func() error) *apiTask {
+	return &apiTask{id: task.TaskID, run: func(ctx context.Context) error {
+		task.Ctx = ctx
+		return run()
+	}}
+}
+
+// startMtreeWithHold takes the tables of task before the API answers, so
+// that a table that another ACE process works with gets 409 Conflict at once.
+// The task releases the tables when it ends.
+func startMtreeWithHold(task *mtree.MerkleTreeTask, run func() error) (*apiTask, error) {
+	if err := task.HoldTables(); err != nil {
+		if errors.Is(err, mtree.ErrInvalidTask) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", errHold, err)
 	}
+	started := startMtree(task, func() error {
+		defer task.ReleaseTables()
+		return run()
+	})
+	started.release = task.ReleaseTables
+	return started, nil
+}
 
-	task := mtree.NewMerkleTreeTask()
-	task.ClusterName = cluster
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.QuietMode = req.Quiet
-	task.Mode = "teardown"
+// prepareMtreeInit returns the task that prepares the nodes for mtree.
+func prepareMtreeInit(env taskEnv, req *mtreeClusterRequest) (*apiTask, error) {
+	task := newMtreeTask(env, "init", req)
+	return startMtree(task, task.MtreeInit), nil
+}
+
+// prepareMtreeTeardown returns the task that removes everything that mtree has
+// on the nodes. With force it does not look for other mtree commands, so a
+// request with force never gets 409 Conflict.
+func prepareMtreeTeardown(env taskEnv, req *mtreeTeardownRequest) (*apiTask, error) {
+	task := newMtreeTask(env, "teardown", &req.mtreeClusterRequest)
 	task.Force = req.Force
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if !task.Force && !holdMtreeTables(w, task) {
-		return
+	if task.Force {
+		return startMtree(task, task.MtreeTeardown), nil
 	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		defer task.ReleaseTables()
-		task.Ctx = ctx
-		return task.MtreeTeardown()
-	}); err != nil {
-		task.ReleaseTables()
-		logger.Error("failed to enqueue mtree teardown task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	return startMtreeWithHold(task, task.MtreeTeardown)
 }
 
-func (s *APIServer) handleMtreeTeardownTable(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req mtreeTableRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// prepareMtreeTeardownTable returns the task that removes the tree of a table.
+func prepareMtreeTeardownTable(env taskEnv, req *mtreeTableRequest) (*apiTask, error) {
+	task, err := newMtreeTableTask(env, "teardown-table", req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-	table := strings.TrimSpace(req.Table)
-	if table == "" {
-		writeError(w, http.StatusBadRequest, "table is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
-	task := mtree.NewMerkleTreeTask()
-	task.ClusterName = cluster
-	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.QuietMode = req.Quiet
-	task.Mode = "teardown-table"
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if !holdMtreeTables(w, task) {
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		defer task.ReleaseTables()
-		task.Ctx = ctx
-		return task.MtreeTeardownTable()
-	}); err != nil {
-		task.ReleaseTables()
-		logger.Error("failed to enqueue mtree teardown-table task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	return startMtreeWithHold(task, task.MtreeTeardownTable)
 }
 
-func (s *APIServer) handleMtreeBuild(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req mtreeBuildRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// prepareMtreeBuild returns the task that builds the tree of a table.
+func prepareMtreeBuild(env taskEnv, req *mtreeBuildRequest) (*apiTask, error) {
+	task, err := newMtreeTableTask(env, "build", &req.mtreeTableRequest)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-	table := strings.TrimSpace(req.Table)
-	if table == "" {
-		writeError(w, http.StatusBadRequest, "table is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
-	task := mtree.NewMerkleTreeTask()
-	task.ClusterName = cluster
-	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.QuietMode = req.Quiet
-	task.BlockSize = s.resolveMtreeBlockSize(req.BlockSize)
-	task.MaxCpuRatio = s.resolveMtreeMaxCPURatio(req.MaxCPURatio)
+	task.BlockSize = resolveMtreeBlockSize(req.BlockSize)
+	task.MaxCpuRatio = resolveMtreeMaxCPURatio(req.MaxCPURatio)
 	task.MaxConnections = req.MaxConnections
 	task.OverrideBlockSize = req.OverrideBlockSize
 	task.Analyse = req.Analyse
 	task.WriteRanges = req.WriteRanges
 	task.RangesFile = strings.TrimSpace(req.RangesFile)
-	task.Mode = "build"
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	if err := check(task); err != nil {
+		return nil, err
 	}
-	if err := task.RunChecks(true); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if !holdMtreeTables(w, task) {
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		defer task.ReleaseTables()
-		task.Ctx = ctx
-		return task.BuildMtree()
-	}); err != nil {
-		task.ReleaseTables()
-		logger.Error("failed to enqueue mtree build task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	return startMtreeWithHold(task, task.BuildMtree)
 }
 
-func (s *APIServer) handleMtreeUpdate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req mtreeUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// prepareMtreeUpdate returns the task that updates the tree of a table.
+func prepareMtreeUpdate(env taskEnv, req *mtreeUpdateRequest) (*apiTask, error) {
+	task, err := newMtreeTableTask(env, "update", &req.mtreeTableRequest)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-	table := strings.TrimSpace(req.Table)
-	if table == "" {
-		writeError(w, http.StatusBadRequest, "table is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
-	task := mtree.NewMerkleTreeTask()
-	task.ClusterName = cluster
-	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.QuietMode = req.Quiet
-	task.MaxCpuRatio = s.resolveMtreeMaxCPURatio(req.MaxCPURatio)
+	task.MaxCpuRatio = resolveMtreeMaxCPURatio(req.MaxCPURatio)
 	task.MaxConnections = req.MaxConnections
 	task.Rebalance = req.Rebalance
-	task.Mode = "update"
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	if err := check(task); err != nil {
+		return nil, err
 	}
-	if err := task.RunChecks(true); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if !holdMtreeTables(w, task) {
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		defer task.ReleaseTables()
-		task.Ctx = ctx
-		return task.UpdateMtree(true)
-	}); err != nil {
-		task.ReleaseTables()
-		logger.Error("failed to enqueue mtree update task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	return startMtreeWithHold(task, func() error { return task.UpdateMtree(true) })
 }
 
-func (s *APIServer) handleMtreeDiff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
-		return
-	}
-	if s.taskStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "task store unavailable")
-		return
-	}
-
-	var req mtreeDiffRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	defer r.Body.Close()
-
-	cluster, err := s.resolveClusterName(req.Cluster)
+// prepareMtreeDiff returns the task that compares a table by its trees.
+func prepareMtreeDiff(env taskEnv, req *mtreeDiffRequest) (*apiTask, error) {
+	task, err := newMtreeTableTask(env, "diff", &req.mtreeTableRequest)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-	table := strings.TrimSpace(req.Table)
-	if table == "" {
-		writeError(w, http.StatusBadRequest, "table is required")
-		return
-	}
-
-	clientInfo, ok := getClientInfo(r.Context())
-	if !ok || strings.TrimSpace(clientInfo.role) == "" {
-		writeError(w, http.StatusUnauthorized, "client identity unavailable")
-		return
-	}
-
-	task := mtree.NewMerkleTreeTask()
-	task.ClusterName = cluster
-	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = s.resolveNodes(req.Nodes)
-	task.QuietMode = req.Quiet
-	task.MaxCpuRatio = s.resolveMtreeMaxCPURatio(req.MaxCPURatio)
+	task.MaxCpuRatio = resolveMtreeMaxCPURatio(req.MaxCPURatio)
 	task.MaxConnections = req.MaxConnections
 	task.Output = strings.TrimSpace(req.Output)
 	task.NoCDC = req.SkipUpdate
-	task.Mode = "diff"
-	task.Ctx = r.Context()
-	task.ClientRole = clientInfo.role
-	task.SkipDBUpdate = false
-	task.TaskStore = s.taskStore
-	task.TaskStorePath = config.Get().Server.TaskStorePath
-
-	if err := task.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	if err := check(task); err != nil {
+		return nil, err
 	}
-	if err := task.RunChecks(true); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if !holdMtreeTables(w, task) {
-		return
-	}
-
-	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
-		defer task.ReleaseTables()
-		task.Ctx = ctx
-		return task.DiffMtree()
-	}); err != nil {
-		task.ReleaseTables()
-		logger.Error("failed to enqueue mtree diff task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, taskSubmissionResponse{
-		TaskID: task.TaskID,
-		Status: "QUEUED",
-	})
+	return startMtreeWithHold(task, task.DiffMtree)
 }
 
-// holdMtreeTables takes the tables of an mtree task before the API answers,
-// so that a table that another ACE process works with gets 409 Conflict at
-// once. It writes the answer and returns false if the task cannot start.
-// The task releases the tables when it ends.
-func holdMtreeTables(w http.ResponseWriter, task *mtree.MerkleTreeTask) bool {
-	err := task.HoldTables()
-	if err == nil {
-		return true
-	}
-	writeHoldError(w, err)
-	return false
-}
-
-// writeHoldError writes the answer for an error of the hold of the tables
-// of a task: 409 Conflict for a busy table, 400 Bad Request for options that
-// are not valid, and 500 Internal Server Error for any other failure, such
-// as a node that ACE cannot reach. The answer of a 500 has a fixed message:
-// the error can hold details of the connection, such as the host and the
-// user, so only the log has it.
-func writeHoldError(w http.ResponseWriter, err error) {
-	var busy *utils.TableBusyError
-	switch {
-	case errors.As(err, &busy):
-		writeJSON(w, http.StatusConflict, tableBusyResponse{
-			Error:   "table_busy",
-			Message: busy.Error(),
-			Node:    busy.Node,
-			Table:   busy.Table,
-			Holder:  busy.Holder,
-		})
-	case errors.Is(err, mtree.ErrInvalidTask):
-		writeError(w, http.StatusBadRequest, err.Error())
-	default:
-		logger.Error("failed to take the tables of an mtree task: %v", err)
-		writeError(w, http.StatusInternalServerError, "unable to take the tables of the mtree task")
-	}
-}
-
-func (s *APIServer) resolveMtreeBlockSize(requested int) int {
+// resolveMtreeBlockSize returns the requested block size, or the default if it
+// is not positive.
+func resolveMtreeBlockSize(requested int) int {
 	if requested > 0 {
 		return requested
 	}
 	return config.DefaultBlockSize
 }
 
-func (s *APIServer) resolveMtreeMaxCPURatio(requested float64) float64 {
+// resolveMtreeMaxCPURatio returns the requested share of the CPUs, or the
+// default if it is not positive.
+func resolveMtreeMaxCPURatio(requested float64) float64 {
 	if requested > 0 {
 		return requested
 	}

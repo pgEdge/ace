@@ -118,6 +118,9 @@ func newDiffCommand(taskType string) DiffCommand {
 	}
 }
 
+// Common returns the common part of the command that embeds c.
+func (c *DiffCommand) Common() *DiffCommand { return c }
+
 // inherit takes the cluster, the options and the task store of parent. The
 // task ID and everything that a run of parent found stay with parent.
 func (c *DiffCommand) inherit(ctx context.Context, parent *DiffCommand) {
