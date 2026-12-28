@@ -60,16 +60,7 @@ type SchemaDiffCmd struct {
 	RunSummary *utils.RunSummary
 
 	skipTablesList []string
-	// checksRun records that RunChecks already ran for this task, so
-	// SchemaTableDiff does not repeat the scope-resolution query and its
-	// logging.
-	//
-	// It memoises tableList/missingTables, which describe the cluster as it
-	// was when RunChecks ran, so it is scoped to one execution: every entry
-	// point that starts a run clears it first. Leaving it set across runs
-	// would silently compare a stale table list — the schema-diff scheduler
-	// hands the same command back for each fire.
-	checksRun     bool
+	// tableList and missingTables are what RunChecks found.
 	tableList     []string
 	missingTables []MissingTableInfo
 }
@@ -337,8 +328,6 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 	if len(tablePresence) == 0 && c.Compare != CompareStructure {
 		return fmt.Errorf("no tables found in schema %s", c.SchemaName)
 	}
-
-	c.checksRun = true
 	return nil
 }
 
@@ -753,21 +742,11 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 	return &utils.ExitCodeError{Code: worst, Err: errors.New(summary)}
 }
 
-// SchemaTableDiff runs a table-diff for each table of the schema and prints
-// a summary. It does not start the next table after the context of the task
-// is done, and then returns the cause of the stop.
-func (task *SchemaDiffCmd) SchemaTableDiff() error {
-	// The caller may already have run the checks - internal/cli does, to
-	// validate before committing to a run - so they are not repeated here.
-	// Whoever ran them, the resolved scope belongs to this run only, and is
-	// released with it: see checksRun.
-	if !task.checksRun {
-		if err := task.RunChecks(false); err != nil {
-			return err
-		}
-	}
-	defer func() { task.checksRun = false }()
-
+// ExecuteTask compares the schema in the way that the options select, prints
+// a summary and records the task in the task store. When it compares the rows
+// of the tables, it does not start the next table after the context of the
+// task is done, and then returns the cause of the stop.
+func (task *SchemaDiffCmd) ExecuteTask() error {
 	start := taskstore.Record{
 		SchemaName: task.SchemaName,
 		TaskContext: map[string]any{
@@ -845,22 +824,13 @@ func (task *SchemaDiffCmd) diffTables() (DiffSummary, error) {
 		tdTask.inherit(task.Ctx, &task.DiffCommand)
 		tdTask.QualifiedTableName = qualifiedTableName
 
-		if err := tdTask.Validate(); err != nil {
-			logger.Warn("validation for table %s failed: %v", qualifiedTableName, err)
-			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
-			continue
-		}
-
-		if err := tdTask.RunChecks(true); err != nil {
+		if err := Run(tdTask); err != nil {
+			// The report of a table has only the reason, not the step.
+			err = errors.Unwrap(err)
 			if summary.SkipIfUnreadable(qualifiedTableName, err, task.QuietMode) {
 				continue
 			}
-			logger.Warn("checks for table %s failed: %v", qualifiedTableName, err)
-			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
-			continue
-		}
-		if err := tdTask.ExecuteTask(); err != nil {
-			logger.Warn("error during comparison for table %s: %v", qualifiedTableName, err)
+			logger.Warn("table-diff of %s failed: %v", qualifiedTableName, err)
 			summary.FailedTables = append(summary.FailedTables, FailedTableInfo{Table: qualifiedTableName, Err: err})
 			continue
 		}

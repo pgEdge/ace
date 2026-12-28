@@ -133,17 +133,7 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 		Cron:       spec.cron,
 		RunOnStart: true,
 		Task: func(ctx context.Context) error {
-			runTask := base.CloneForSchedule(ctx)
-			if err := runTask.Validate(); err != nil {
-				return fmt.Errorf("validation failed: %w", err)
-			}
-			if err := runTask.RunChecks(true); err != nil {
-				return fmt.Errorf("checks failed: %w", err)
-			}
-			if err := runTask.ExecuteTask(); err != nil {
-				return fmt.Errorf("execution failed: %w", err)
-			}
-			return nil
+			return diff.Run(base.CloneForSchedule(ctx))
 		},
 	}, nil
 }
@@ -192,18 +182,7 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		Cron:       spec.cron,
 		RunOnStart: true,
 		Task: func(ctx context.Context) error {
-			runTask := base.CloneForSchedule(ctx)
-
-			if err := runTask.Validate(); err != nil {
-				return fmt.Errorf("validation failed: %w", err)
-			}
-			if err := runTask.RunChecks(true); err != nil {
-				return fmt.Errorf("checks failed: %w", err)
-			}
-			if err := runTask.SchemaTableDiff(); err != nil {
-				return fmt.Errorf("execution failed: %w", err)
-			}
-			return nil
+			return diff.Run(base.CloneForSchedule(ctx))
 		},
 	}, nil
 }
@@ -248,17 +227,7 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		Cron:       spec.cron,
 		RunOnStart: true,
 		Task: func(ctx context.Context) error {
-			runTask := base.CloneForSchedule(ctx)
-			if err := runTask.Validate(); err != nil {
-				return fmt.Errorf("validation failed: %w", err)
-			}
-			if err := runTask.RunChecks(true); err != nil {
-				return fmt.Errorf("checks failed: %w", err)
-			}
-			if err := diff.RepsetDiff(runTask); err != nil {
-				return fmt.Errorf("execution failed: %w", err)
-			}
-			return nil
+			return diff.Run(base.CloneForSchedule(ctx))
 		},
 	}, nil
 }

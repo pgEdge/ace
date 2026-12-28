@@ -81,13 +81,13 @@ func diffFilesForTable(t *testing.T, tableName string) []string {
 }
 
 // TestSchemaDiff_SkipTablesFlag verifies the core fix: a table listed in
-// --skip-tables is not diffed by SchemaTableDiff.
+// --skip-tables is not diffed by schema-diff.
 //
 // Strategy:
 //  1. Create a table that has a data difference between node1 and node2.
-//  2. Run SchemaTableDiff with that table in SkipTables → no diff file is
+//  2. Run schema-diff with that table in SkipTables → no diff file is
 //     created, proving the table was never handed to TableDiffTask.
-//  3. Run SchemaTableDiff WITHOUT SkipTables → a diff file IS created,
+//  3. Run schema-diff WITHOUT SkipTables → a diff file IS created,
 //     proving the table is diffed normally when not excluded.
 func TestSchemaDiff_SkipTablesFlag(t *testing.T) {
 	const skipTableName = "schema_diff_skip_test"
@@ -104,7 +104,7 @@ func TestSchemaDiff_SkipTablesFlag(t *testing.T) {
 		task := newTestSchemaDiffTask(testSchema, nodes)
 		task.SkipTables = skipTableName
 
-		err := task.SchemaTableDiff()
+		err := diff.Run(task)
 		require.NoError(t, err)
 
 		files := diffFilesForTable(t, skipTableName)
@@ -126,7 +126,7 @@ func TestSchemaDiff_SkipTablesFlag(t *testing.T) {
 		task := newTestSchemaDiffTask(testSchema, nodes)
 		// SkipTables intentionally not set.
 
-		err := task.SchemaTableDiff()
+		err := diff.Run(task)
 		require.NoError(t, err)
 
 		files := diffFilesForTable(t, skipTableName)
@@ -153,7 +153,7 @@ func TestSchemaDiff_SkipTablesFile(t *testing.T) {
 	task := newTestSchemaDiffTask(testSchema, nodes)
 	task.SkipFile = skipFile.Name()
 
-	err = task.SchemaTableDiff()
+	err = diff.Run(task)
 	require.NoError(t, err)
 
 	files := diffFilesForTable(t, skipTableName)
@@ -174,7 +174,7 @@ func TestSchemaDiffDDLOnlyNeedsTwoNodes(t *testing.T) {
 	task.ClusterName = clusterName
 	task.DDLOnly = true
 
-	err := task.SchemaTableDiff()
+	err := diff.Run(task)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "at least two nodes")
 }

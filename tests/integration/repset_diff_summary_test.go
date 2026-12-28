@@ -62,7 +62,7 @@ func TestRepsetDiff_UniDirectional(t *testing.T) {
 
 	task := newTestRepsetDiffTask(repsetName)
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = diff.RepsetDiff(task) })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	// Should succeed — the table exists on both nodes even though it's only
 	// in the repset on node1. Our code discovers it from node1's repset and
@@ -138,7 +138,7 @@ func TestRepsetDiff_Summary(t *testing.T) {
 	task.SkipTables = skippedQualified
 
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = diff.RepsetDiff(task) })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	// Should return error because nopk table failed.
 	require.Error(t, diffErr)
@@ -182,7 +182,7 @@ func TestSchemaDiff_SkippedTableNamesInSummary(t *testing.T) {
 	task.SkipTables = skipTableName
 
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = task.SchemaTableDiff() })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	require.NoError(t, diffErr)
 

@@ -644,7 +644,7 @@ func (s *APIServer) handleSchemaDiff(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
 		task.Ctx = ctx
-		return task.SchemaTableDiff()
+		return task.ExecuteTask()
 	}); err != nil {
 		logger.Error("failed to enqueue schema-diff task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")
@@ -726,7 +726,7 @@ func (s *APIServer) handleRepsetDiff(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.enqueueTask(task.TaskID, func(ctx context.Context) error {
 		task.Ctx = ctx
-		return diff.RepsetDiff(task)
+		return task.ExecuteTask()
 	}); err != nil {
 		logger.Error("failed to enqueue repset-diff task: %v", err)
 		writeError(w, http.StatusInternalServerError, "unable to enqueue task")

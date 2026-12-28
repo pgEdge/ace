@@ -194,7 +194,7 @@ func TestSchemaDiffSkipsUnreadableTables(t *testing.T) {
 	task := newTestSchemaDiffTask(catalogPrivsSchema, fmt.Sprintf("%s,%s", serviceN1, serviceN2))
 	task.ClusterName = clusterName
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = task.SchemaTableDiff() })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	require.NoError(t, diffErr)
 	assert.NotEqual(t, taskstore.StatusFailed, task.Task.TaskStatus)
@@ -224,7 +224,7 @@ func TestSchemaDiffFailsWithoutSchemaUsage(t *testing.T) {
 	task := newTestSchemaDiffTask(catalogNoUsageSchema, fmt.Sprintf("%s,%s", serviceN1, serviceN2))
 	task.ClusterName = clusterName
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = task.SchemaTableDiff() })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	require.Error(t, diffErr)
 	assert.Contains(t, diffErr.Error(), "failed during Schema diff")
@@ -243,7 +243,7 @@ func TestSchemaDiffFailsWhenNothingIsReadable(t *testing.T) {
 
 	task := newTestSchemaDiffTask(catalogUnreadableSchema, fmt.Sprintf("%s,%s", serviceN1, serviceN2))
 	task.ClusterName = clusterName
-	err := task.SchemaTableDiff()
+	err := diff.Run(task)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "compared no tables")
@@ -280,7 +280,7 @@ func TestRepsetDiffSkipsUnreadableTables(t *testing.T) {
 	task := newTestRepsetDiffTask(catalogPrivsRepset)
 	task.ClusterName = clusterName
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = diff.RepsetDiff(task) })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	require.NoError(t, diffErr)
 	summary := extractSummarySection(t, logOutput)

@@ -134,7 +134,7 @@ func TestRepsetDiff_IdenticalTables(t *testing.T) {
 	createRepsetDiffTable(t, tableName, "default", false)
 
 	task := newTestRepsetDiffTask("default")
-	err := diff.RepsetDiff(task)
+	err := diff.Run(task)
 	require.NoError(t, err)
 
 	files := repsetDiffFilesForTable(t, tableName)
@@ -149,7 +149,7 @@ func TestRepsetDiff_DivergentTable(t *testing.T) {
 	createRepsetDiffTable(t, tableName, "default", true)
 
 	task := newTestRepsetDiffTask("default")
-	err := diff.RepsetDiff(task)
+	err := diff.Run(task)
 	require.NoError(t, err)
 
 	files := repsetDiffFilesForTable(t, tableName)
@@ -196,7 +196,7 @@ func TestRepsetDiff_SkipTables(t *testing.T) {
 		task := newTestRepsetDiffTask("default")
 		task.SkipTables = qualifiedTableName
 
-		err := diff.RepsetDiff(task)
+		err := diff.Run(task)
 		require.NoError(t, err)
 
 		files := repsetDiffFilesForTable(t, tableName)
@@ -216,7 +216,7 @@ func TestRepsetDiff_SkipTables(t *testing.T) {
 
 		task := newTestRepsetDiffTask("default")
 
-		err := diff.RepsetDiff(task)
+		err := diff.Run(task)
 		require.NoError(t, err)
 
 		files := repsetDiffFilesForTable(t, tableName)
@@ -243,7 +243,7 @@ func TestRepsetDiff_SkipTablesFile(t *testing.T) {
 	task := newTestRepsetDiffTask("default")
 	task.SkipFile = skipFile.Name()
 
-	err = diff.RepsetDiff(task)
+	err = diff.Run(task)
 	require.NoError(t, err)
 
 	files := repsetDiffFilesForTable(t, tableName)
@@ -256,7 +256,7 @@ func TestRepsetDiff_SkipTablesFile(t *testing.T) {
 func TestRepsetDiff_NonExistentRepset(t *testing.T) {
 	task := newTestRepsetDiffTask("does_not_exist_repset")
 
-	err := diff.RepsetDiff(task)
+	err := diff.Run(task)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not found",
 		"error should indicate repset was not found")
@@ -273,7 +273,7 @@ func TestRepsetDiff_MultipleTables(t *testing.T) {
 	createRepsetDiffTable(t, divergentTable, "default", true)
 
 	task := newTestRepsetDiffTask("default")
-	err := diff.RepsetDiff(task)
+	err := diff.Run(task)
 	require.NoError(t, err)
 
 	identicalFiles := repsetDiffFilesForTable(t, identicalTable)
@@ -365,7 +365,7 @@ func TestRepsetDiff_SkipsForeignRelations(t *testing.T) {
 	control := createRepsetDiffTable(t, "rs_fdw_control", repsetName, true)
 
 	task := newTestRepsetDiffTask(repsetName)
-	require.NoError(t, diff.RepsetDiff(task), "repset-diff must not fail because the set contains a partitioned parent with a foreign partition")
+	require.NoError(t, diff.Run(task), "repset-diff must not fail because the set contains a partitioned parent with a foreign partition")
 
 	files := repsetDiffFilesForTable(t, "rs_fdw_control")
 	require.Len(t, files, 1, "the control table should still be diffed: %s", control)
@@ -420,7 +420,7 @@ func TestRepsetDiff_SkipsRelationUnsupportedOnOneNode(t *testing.T) {
 	control := createRepsetDiffTable(t, "rs_mixed_control", repsetName, true)
 
 	task := newTestRepsetDiffTask(repsetName)
-	require.NoError(t, diff.RepsetDiff(task), "a relation refused on one node must be left out, not fail the run")
+	require.NoError(t, diff.Run(task), "a relation refused on one node must be left out, not fail the run")
 
 	require.Len(t, repsetDiffFilesForTable(t, "rs_mixed_control"), 1, "the control table should still be diffed: %s", control)
 	assert.Empty(t, repsetDiffFilesForTable(t, "rs_mixed_parent"), "the parent must be skipped on every node")

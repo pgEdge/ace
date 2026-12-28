@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/pkg/taskstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -156,7 +157,7 @@ func TestSchemaDiff_Summary(t *testing.T) {
 	task.SkipTables = skipList
 
 	var diffErr error
-	logOutput := captureLog(t, func() { diffErr = task.SchemaTableDiff() })
+	logOutput := captureLog(t, func() { diffErr = diff.Run(task) })
 
 	// --- Assertions ---
 

@@ -156,7 +156,7 @@ func TestSchemaDiffStructure_IdenticalSchemaReportsNothing(t *testing.T) {
 	divs := compareStructureForTest(t)
 	require.Empty(t, divs, "identical structure must produce no divergences")
 
-	require.NoError(t, structureTaskForTest().SchemaTableDiff(),
+	require.NoError(t, diff.Run(structureTaskForTest()),
 		"identical structure must not produce an exit-code error")
 }
 
@@ -222,7 +222,7 @@ func TestSchemaDiffStructure_ColumnAndTypeDriftIsReported(t *testing.T) {
 	require.Equal(t, "bigint", addr.ValueOnB)
 
 	// The exit code the mode exists for.
-	err := structureTaskForTest().SchemaTableDiff()
+	err := diff.Run(structureTaskForTest())
 	var exitErr *utils.ExitCodeError
 	require.True(t, errors.As(err, &exitErr), "expected an ExitCodeError, got %v", err)
 	require.Equal(t, schema.ExitIncompatible, exitErr.Code)
@@ -312,7 +312,7 @@ func TestSchemaDiffStructure_SkipTablesExcludesTable(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("NotSkippedStillReportsTheDivergence", func(t *testing.T) {
-		err := structureTaskForTest().SchemaTableDiff()
+		err := diff.Run(structureTaskForTest())
 		var exitErr *utils.ExitCodeError
 		require.True(t, errors.As(err, &exitErr), "expected an ExitCodeError, got %v", err)
 		require.Equal(t, schema.ExitIncompatible, exitErr.Code)
@@ -321,7 +321,7 @@ func TestSchemaDiffStructure_SkipTablesExcludesTable(t *testing.T) {
 	t.Run("SkippedTableProducesNoDivergence", func(t *testing.T) {
 		task := structureTaskForTest()
 		task.SkipTables = structureTable
-		require.NoError(t, task.SchemaTableDiff(),
+		require.NoError(t, diff.Run(task),
 			"the only table in scope was named by --skip-tables, so nothing was left to compare")
 	})
 }
@@ -343,7 +343,7 @@ func TestSchemaDiffStructure_SkipTablesExcludesMissingTableFromReport(t *testing
 	require.NoError(t, err)
 
 	t.Run("NotSkippedStillReportsMissingTable", func(t *testing.T) {
-		err := structureTaskForTest().SchemaTableDiff()
+		err := diff.Run(structureTaskForTest())
 		var exitErr *utils.ExitCodeError
 		require.True(t, errors.As(err, &exitErr), "expected an ExitCodeError, got %v", err)
 		require.Equal(t, schema.ExitIncompatible, exitErr.Code)
@@ -352,7 +352,7 @@ func TestSchemaDiffStructure_SkipTablesExcludesMissingTableFromReport(t *testing
 	t.Run("SkippedMissingTableProducesNoFailure", func(t *testing.T) {
 		task := structureTaskForTest()
 		task.SkipTables = onlyOnNode1
-		require.NoError(t, task.SchemaTableDiff(),
+		require.NoError(t, diff.Run(task),
 			"the only asymmetric table was named by --skip-tables, so it must not be reported as missing or force a failure")
 	})
 }
@@ -389,7 +389,7 @@ func TestSchemaDiffStructure_JSONOutput(t *testing.T) {
 
 	var runErr error
 	stdout := captureStdout(t, func() {
-		runErr = task.SchemaTableDiff()
+		runErr = diff.Run(task)
 	})
 
 	var exitErr *utils.ExitCodeError
@@ -422,7 +422,7 @@ func TestSchemaDiffStructure_TextOutputWithoutExplicitFlag(t *testing.T) {
 	task.Output = "none"
 
 	stdout := captureStdout(t, func() {
-		assert.NoError(t, task.SchemaTableDiff())
+		assert.NoError(t, diff.Run(task))
 	})
 	require.True(t, strings.HasPrefix(strings.TrimSpace(stdout), "==="),
 		"default output must stay the prose report, not JSON: %s", stdout)
@@ -754,7 +754,7 @@ func TestSchemaDiffStructure_ConstraintCountMatchesTheReport(t *testing.T) {
 	task := structureTaskForTest()
 	var runErr error
 	captureStdout(t, func() {
-		runErr = task.SchemaTableDiff()
+		runErr = diff.Run(task)
 	})
 	require.Error(t, runErr)
 
