@@ -525,17 +525,10 @@ func (t *TableDiffTask) CheckOptions(cfg *config.Config) error {
 		return fmt.Errorf("table name is required")
 	}
 	parts := strings.Split(t.QualifiedTableName, ".")
-	if len(parts) != 2 {
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return fmt.Errorf("tableName %s must be of form 'schema.table_name'", t.QualifiedTableName)
 	}
-	schema, table := parts[0], parts[1]
-	if err := queries.SanitiseIdentifier(schema); err != nil {
-		return err
-	}
-	if err := queries.SanitiseIdentifier(table); err != nil {
-		return err
-	}
-	t.Schema, t.Table = schema, table
+	t.Schema, t.Table = parts[0], parts[1]
 
 	if t.MaxDiffRows < 0 {
 		return fmt.Errorf("max_diff_rows must be >= 0")

@@ -478,6 +478,10 @@ All notable changes to ACE will be captured in this document. This project follo
   `--insert-only` or `--upsert-only`, the rows that exist only on a target
   stay there. The report of a repair now lists them for each node as
   `skipped_deletes`. Before, only the report of a dry run had this list.
+- **`table-diff`, `schema-diff`, `repset-diff` and `blockmap` accept schema and
+  table names that need quotes in SQL**, such as `events-2026`. Before, they
+  refused a name with other characters than ASCII letters, digits and `_`. A
+  name with a dot is still refused.
 - **The diff commands work with `track_commit_timestamp` off.** Before,
   `table-diff`, `mtree table-diff` and `table-rerun` failed at the first
   row that differs when the setting was off on a node. Now they read the

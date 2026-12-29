@@ -49,13 +49,8 @@ type tableInfo struct {
 // splitTableName returns the schema and the table of "schema.table".
 func splitTableName(qualified string) (string, string, error) {
 	parts := strings.Split(qualified, ".")
-	if len(parts) != 2 {
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return "", "", fmt.Errorf("table name %s must be of form 'schema.table_name'", qualified)
-	}
-	for _, p := range parts {
-		if err := queries.SanitiseIdentifier(p); err != nil {
-			return "", "", err
-		}
 	}
 	return parts[0], parts[1], nil
 }

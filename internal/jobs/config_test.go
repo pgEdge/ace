@@ -108,8 +108,7 @@ func TestBuildJobsFromConfig(t *testing.T) {
 		{"one node", "table_name: s.t", "{nodes: n1}", "table-diff needs at least two nodes"},
 		{"one node of a set", "repset_name: r", "{nodes: n1}", "repset-diff needs at least two nodes"},
 		{"table without a schema", "table_name: t", "", "must be of form 'schema.table_name'"},
-		{"wrong table name", "table_name: s.t-1", "", "invalid identifier: t-1"},
-		{"wrong schema name", "schema_name: my-schema", "", "invalid identifier: my-schema"},
+		{"table with an empty schema", "table_name: .t", "", "must be of form 'schema.table_name'"},
 		{"skipped table of another schema", "schema_name: s", "{skip_tables: other.t}", `does not match target schema "s"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -515,12 +515,6 @@ func RowHashExpr(tableAlias string, cols []string, form HashForm) (string, error
 // where is the condition of the block on the key range and the filter; the
 // caller must make sure that it is safe.
 func BlockHashSQL(schema, table, mode, where string, allCols []string, form HashForm) (string, error) {
-	if err := SanitiseIdentifier(schema); err != nil {
-		return "", err
-	}
-	if err := SanitiseIdentifier(table); err != nil {
-		return "", err
-	}
 	if strings.TrimSpace(where) == "" {
 		where = "TRUE"
 	}
