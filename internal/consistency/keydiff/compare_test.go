@@ -331,6 +331,30 @@ func TestCompareKeyPrintedDifferently(t *testing.T) {
 	}
 }
 
+// TestCompareRepeatedKey checks a node with two rows of one key, as a broken
+// unique index can leave them. The comparison stops with an error that names
+// the node and the key, both when the node is the build side and when it is
+// the probe side.
+func TestCompareRepeatedKey(t *testing.T) {
+	for _, broken := range []string{"n1", "n2"} {
+		n1, n2, _ := twoNodes()
+		for _, n := range []*fakeNode{n1, n2} {
+			n.keys = [][][]byte{keyRaw("a", 1)}
+			n.stored = map[string][]fakeRow{"a": {{1, "x"}}}
+			if n.name == broken {
+				n.keys = append(n.keys, keyRaw("a", 2))
+				n.stored["a"] = append(n.stored["a"], fakeRow{2, "y"})
+			}
+		}
+		// The row counts are not known, so n1 is the build side.
+		_, err := Compare(context.Background(), fakeTable, Block{}, side(n1, 0, false), side(n2, 0, false), Options{}, discard)
+		want := `table "public"."t" on node ` + broken + ` has more than one row with the primary key (id) = (a)`
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want an error with %q", err, want)
+		}
+	}
+}
+
 // TestCompareSinkError checks that an error of the sink stops the comparison
 // after the first batch and is returned.
 func TestCompareSinkError(t *testing.T) {
@@ -393,7 +417,7 @@ func TestReadRowsKeepsMetadataApart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := json.Marshal(rows[0][0].row)
+		got, err := json.Marshal(rows[0].row)
 		if err != nil {
 			t.Fatal(err)
 		}

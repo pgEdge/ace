@@ -149,10 +149,9 @@ type TableDiffTask struct {
 	// time would wait for the pool and hold its slot all that time.
 	diffSem chan struct{}
 
-	// keyWidths and scanChildren are set before the mismatched blocks are
-	// compared and only read after that.
-	keyWidths    map[string]int64
-	scanChildren bool
+	// keyWidths is set before the mismatched blocks are compared and only
+	// read after that.
+	keyWidths map[string]int64
 
 	// castTypes holds, by node name as ColTypes, the types that a text
 	// value of each column is cast to: the type of the column without its
@@ -1471,7 +1470,7 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 
 	if len(mismatchedTasks) > 0 {
 		logger.Debug("Found %d initial mismatched ranges. Comparing their rows.", len(mismatchedTasks))
-		t.prepareKeyCompare(ctx, nodeNames)
+		t.readKeyWidths(ctx, nodeNames)
 
 		diffBar := p.AddBar(int64(len(mismatchedTasks)),
 			mpb.PrependDecorators(
@@ -1704,49 +1703,22 @@ func (t *TableDiffTask) keyMapMaxMemory() int64 {
 	return int64(mb) << 20
 }
 
-// prepareKeyCompare reads, once and before the mismatched blocks are
-// compared, what every comparison needs from the catalog: the average key
-// width on each node (only with a memory limit) and whether the table has
-// inheritance children on any node. The row read of all nodes uses one
-// plan, and the plan for a table without children reads a child once for
-// every key, so children on one node are enough to choose the plan for
-// children. A failure here is not an error: the width is then unknown, and
-// the children are assumed to exist, which is safe.
-func (t *TableDiffTask) prepareKeyCompare(ctx context.Context, nodeNames []string) {
+// readKeyWidths reads, once and before the mismatched blocks are compared, the
+// average key width on each node. Only the memory limit of a comparison needs
+// it. A failure here is not an error: the width is then unknown.
+func (t *TableDiffTask) readKeyWidths(ctx context.Context, nodeNames []string) {
 	t.keyWidths = make(map[string]int64, len(nodeNames))
-	if t.keyMapMaxMemory() > 0 {
-		for _, node := range nodeNames {
-			w, err := keydiff.KeyWidth(ctx, t.Pools[node], t.Schema, t.Table, t.Key)
-			if err != nil {
-				logger.Debug("[%s] no key statistics for %s: %v", node, t.QualifiedTableName, err)
-				w = 0
-			}
-			t.keyWidths[node] = w
-		}
+	if t.keyMapMaxMemory() <= 0 {
+		return
 	}
-	t.scanChildren = anyNode(nodeNames, func(node string) bool {
-		has, err := keydiff.HasInheritanceChildren(ctx, t.Pools[node], t.Schema, t.Table)
+	for _, node := range nodeNames {
+		w, err := keydiff.KeyWidth(ctx, t.Pools[node], t.Schema, t.Table, t.Key)
 		if err != nil {
-			logger.Debug("[%s] cannot check the inheritance children of %s: %v", node, t.QualifiedTableName, err)
-			return true
+			logger.Debug("[%s] no key statistics for %s: %v", node, t.QualifiedTableName, err)
+			w = 0
 		}
-		return has
-	})
-}
-
-// anyNode reports whether f is true for at least one of nodes. It stops at
-// the first such node. With no nodes it returns true, the safe answer for a
-// check that cannot be made.
-func anyNode(nodes []string, f func(node string) bool) bool {
-	if len(nodes) == 0 {
-		return true
+		t.keyWidths[node] = w
 	}
-	for _, node := range nodes {
-		if f(node) {
-			return true
-		}
-	}
-	return false
 }
 
 // compareMismatch finds the rows that differ on two nodes in one block whose
@@ -1792,12 +1764,11 @@ func (t *TableDiffTask) compareMismatch(ctx context.Context, task mismatchTask) 
 	s2.KeyWidth = t.keyWidths[task.node2]
 
 	tbl := keydiff.Table{
-		Schema:       t.Schema,
-		Name:         t.Table,
-		Key:          t.Key,
-		Cols:         t.Cols,
-		ScanChildren: t.scanChildren,
-		NoCommitTS:   !t.DiffResult.Summary.HasCommitTS(),
+		Schema:     t.Schema,
+		Name:       t.Table,
+		Key:        t.Key,
+		Cols:       t.Cols,
+		NoCommitTS: !t.DiffResult.Summary.HasCommitTS(),
 	}
 	block := keydiff.Block{
 		Range:      task.r,

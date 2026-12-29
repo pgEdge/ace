@@ -187,9 +187,8 @@ func readDiffPair(r *utils.StoredDiff, mp utils.DiffResultPair, key, columns []s
 			if swap {
 				e.row1, e.row2 = e.row2, e.row1
 			}
-			// The rows of one key are one entry. Two entries of one key
-			// come from a table whose key does not identify a row, such as
-			// an inheritance tree, and repair cannot tell them apart.
+			// The rows of one key are one entry. With two entries of one
+			// key, repair cannot tell which row an entry is about.
 			if seen[e.key] {
 				return fmt.Errorf("%s: pair %s has more than one entry for the key %s", file, mp.Pair, e.key)
 			}

@@ -54,12 +54,6 @@ type Table struct {
 	Key []string
 	// Cols is the list of all columns, in the order of the diff report.
 	Cols []string
-	// ScanChildren tells that the table has inheritance children that the
-	// primary key index of the parent does not cover. The row read then lets
-	// the planner join the list of keys with the table in one pass, instead
-	// of one lookup per key, which would scan such a child once for every
-	// key.
-	ScanChildren bool
 	// NoCommitTS makes the row read return NULL as the commit timestamp and
 	// the origin of every row. A server with track_commit_timestamp off
 	// raises an error when a query asks for them.
@@ -243,10 +237,9 @@ func Compare(ctx context.Context, t Table, b Block, s1, s2 Side, o Options, sink
 // CompareKeys reads the rows of the keys in texts on the nodes s1 and s2 and
 // gives the rows that differ to sink, in the same way as a comparison of a
 // block after its key queries. Each element of texts is the text of every
-// key column of one key. A key must be in texts only once: the row read
-// gives all rows of a key for each element, so a repeated key gives its
-// differences again. A key that neither node has gives nothing. filter, if
-// not empty, is added to the WHERE clause of the row read as it is.
+// key column of one key. A key must be in texts only once: a repeated key
+// gives its difference again. A key that neither node has gives nothing.
+// filter, if not empty, is added to the WHERE clause of the row read as it is.
 func CompareKeys(ctx context.Context, t Table, filter string, s1, s2 Side, texts [][]string, o Options, sink Sink) (Result, error) {
 	if o.BatchSize <= 0 {
 		o.BatchSize = defaultBatchSize
@@ -291,7 +284,7 @@ func compareKeys(ctx context.Context, t Table, filter string, s1, s2 Side, ids [
 		if err != nil {
 			return err
 		}
-		entries = classify(len(batch), rows1, rows2, entries[:0], res)
+		entries = classify(rows1, rows2, entries[:0], res)
 		if len(entries) == 0 {
 			continue
 		}
@@ -336,33 +329,6 @@ func KeyWidth(ctx context.Context, q Querier, schema, table string, key []string
 	return width, nil
 }
 
-// HasInheritanceChildren reports whether schema.table is a plain table with
-// inheritance children. The primary key index of such a table does not cover
-// its children, so Table.ScanChildren should be set. The partitions of a
-// partitioned table do not count: each of them has the index.
-func HasInheritanceChildren(ctx context.Context, q Querier, schema, table string) (bool, error) {
-	const query = `SELECT EXISTS (
-		SELECT 1 FROM pg_catalog.pg_inherits i
-		JOIN pg_catalog.pg_class p ON p.oid = i.inhparent
-		JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace
-		WHERE n.nspname = $1 AND p.relname = $2 AND p.relkind <> 'p')`
-	rows, err := q.Query(ctx, query, schema, table)
-	if err != nil {
-		return false, fmt.Errorf("failed to read the inheritance children of %s.%s: %w", schema, table, err)
-	}
-	defer rows.Close()
-	var has bool
-	if rows.Next() {
-		if err := rows.Scan(&has); err != nil {
-			return false, fmt.Errorf("failed to read the inheritance children of %s.%s: %w", schema, table, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("failed to read the inheritance children of %s.%s: %w", schema, table, err)
-	}
-	return has, nil
-}
-
 // checkEstimate stops the comparison before the build side is read if the
 // statistics say that its keys need more memory than the limit.
 func checkEstimate(t Table, build Side, o Options) error {
@@ -400,7 +366,12 @@ func runFindDiffKeys(ctx context.Context, t Table, b Block, build, probe Side, m
 	// A key query is sent on the first call of Next, so the probe query
 	// starts only when the whole build side is in the map, and its
 	// connection is not busy while the build side is read.
-	return findDiffKeys(buildSrc, probeSrc, mem)
+	ids, err := findDiffKeys(buildSrc, probeSrc, mem)
+	var repeated *repeatedKeyError
+	if errors.As(err, &repeated) {
+		return nil, repeated.describe(t, build.Name)
+	}
+	return ids, err
 }
 
 // keyRows reads the rows of a key query.
@@ -522,14 +493,14 @@ type readRow struct {
 
 // readRows reads the full rows for the keys ids on one node. The result is
 // indexed by the position of the key in ids. A key can have no row (the row
-// was deleted, or its key now prints in another way) or more than one row (an
-// inheritance tree).
+// was deleted, or its key now prints in another way): its element is then nil.
+// More than one row of a key is an error.
 //
 // The values are taken from the result as raw bytes: the columns of the
 // table come in the text format, so each value is the output of its type,
 // and the client keeps it as it is. A NULL is nil, which is not the same as
 // an empty string.
-func readRows(ctx context.Context, t Table, filter string, s Side, ids []string) ([][]readRow, error) {
+func readRows(ctx context.Context, t Table, filter string, s Side, ids []string) ([]*readRow, error) {
 	query, err := t.ReadQuery(s.CastTypes, filter, len(ids), s.HashForm)
 	if err != nil {
 		return nil, err
@@ -554,7 +525,7 @@ func readRows(ctx context.Context, t Table, filter string, s Side, ids []string)
 	defer rows.Close()
 
 	want := readServiceCols + len(t.Cols)
-	out := make([][]readRow, len(ids))
+	out := make([]*readRow, len(ids))
 	for rows.Next() {
 		raw := rows.RawValues()
 		if len(raw) != want {
@@ -579,7 +550,10 @@ func readRows(ctx context.Context, t Table, filter string, s Side, ids []string)
 			origin = string(raw[3])
 		}
 
-		var r readRow
+		if out[pos-1] != nil {
+			return nil, (&repeatedKeyError{id: ids[pos-1]}).describe(t, s.Name)
+		}
+		r := &readRow{}
 		copy(r.hash[:], raw[1])
 		r.row = make(types.OrderedMap, 0, len(t.Cols)+1)
 		for i, c := range t.Cols {
@@ -593,7 +567,7 @@ func readRows(ctx context.Context, t Table, filter string, s Side, ids []string)
 			"commit_ts":   commitTS,
 			"node_origin": utils.TranslateNodeOrigin(origin, s.OriginNames),
 		}})
-		out[pos-1] = append(out[pos-1], r)
+		out[pos-1] = r
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("row read by key failed on node %s: %w", s.Name, err)
@@ -624,57 +598,25 @@ func decodeCommitTS(raw []byte) (any, error) {
 }
 
 // classify appends the differing rows of one batch to entries and counts
-// them in res. For each key, the rows with the same hash on both nodes
-// cancel out. Of the rows left, as many as possible are paired as changed
-// rows, and the rest exist on one node only. A key whose rows all cancel out
-// (the row changed back, or was deleted on both nodes, during the
-// comparison) adds nothing.
-func classify(n int, rows1, rows2 [][]readRow, entries []Entry, res *Result) []Entry {
-	for i := 0; i < n; i++ {
-		left1, left2 := cancelEqual(rows1[i], rows2[i])
-		for len(left1) > 0 && len(left2) > 0 {
-			entries = append(entries, Entry{Kind: KindChanged, Row1: left1[0].row, Row2: left2[0].row,
-				Hash1: left1[0].hash, Hash2: left2[0].hash})
-			res.Changed++
-			left1, left2 = left1[1:], left2[1:]
-		}
-		for _, r := range left1 {
-			entries = append(entries, Entry{Kind: KindOnly1, Row1: r.row, Hash1: r.hash})
+// them in res. rows1 and rows2 have the row of each key on the two nodes, or
+// nil. A key whose rows are equal (the row changed back, or was deleted on
+// both nodes, during the comparison) adds nothing.
+func classify(rows1, rows2 []*readRow, entries []Entry, res *Result) []Entry {
+	for i, r1 := range rows1 {
+		r2 := rows2[i]
+		switch {
+		case r1 == nil && r2 == nil:
+		case r2 == nil:
+			entries = append(entries, Entry{Kind: KindOnly1, Row1: r1.row, Hash1: r1.hash})
 			res.Only1++
-		}
-		for _, r := range left2 {
-			entries = append(entries, Entry{Kind: KindOnly2, Row2: r.row, Hash2: r.hash})
+		case r1 == nil:
+			entries = append(entries, Entry{Kind: KindOnly2, Row2: r2.row, Hash2: r2.hash})
 			res.Only2++
+		case r1.hash != r2.hash:
+			entries = append(entries, Entry{Kind: KindChanged, Row1: r1.row, Row2: r2.row,
+				Hash1: r1.hash, Hash2: r2.hash})
+			res.Changed++
 		}
 	}
 	return entries
-}
-
-// cancelEqual removes the pairs of rows with the same hash from a and b.
-func cancelEqual(a, b []readRow) ([]readRow, []readRow) {
-	if len(a) == 0 || len(b) == 0 {
-		return a, b
-	}
-	used := make([]bool, len(b))
-	var left1 []readRow
-	for _, ra := range a {
-		matched := false
-		for j, rb := range b {
-			if !used[j] && rb.hash == ra.hash {
-				used[j] = true
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			left1 = append(left1, ra)
-		}
-	}
-	var left2 []readRow
-	for j, rb := range b {
-		if !used[j] {
-			left2 = append(left2, rb)
-		}
-	}
-	return left1, left2
 }

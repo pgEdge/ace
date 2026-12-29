@@ -83,10 +83,6 @@ func ParseMethod(s string) (string, error) {
 // Signals are the catalog values of the table on the anchor node that the
 // auto mode uses.
 type Signals struct {
-	// Partitioned is true for a partitioned table and for a parent of
-	// inheritance children. The catalog values of such a table do not
-	// describe the rows of its children.
-	Partitioned bool
 	// Pages and AllVisiblePages are pg_class.relpages and relallvisible.
 	// They are exact only right after VACUUM or ANALYZE.
 	Pages           int64
@@ -124,7 +120,6 @@ func (s *Signals) NotAllVisible() (share float64, fromMods bool) {
 
 const signalsSQL = `
 SELECT
-	c.relkind = 'p' OR c.relhassubclass,
 	c.relpages::bigint,
 	c.relallvisible::bigint,
 	c.reltuples::float8,
@@ -165,7 +160,7 @@ func readSignals(ctx context.Context, q Querier, cfg Config) (*Signals, error) {
 		withStat int
 		corr     *float64
 	)
-	if err := rows.Scan(&s.Partitioned, &s.Pages, &s.AllVisiblePages, &s.Tuples,
+	if err := rows.Scan(&s.Pages, &s.AllVisiblePages, &s.Tuples,
 		&s.ModsSinceAnalyze, &withStat, &corr); err != nil {
 		return nil, fmt.Errorf("slicer: read catalog of %s: %w", cfg.tableIdent(), err)
 	}
@@ -203,7 +198,7 @@ type Choice struct {
 	// the anchor node, as a share of it. A heap read of the cutter costs
 	// about as much as the hash of one row, so this is the share of pages
 	// that are not all-visible. It is 0 when the estimate means nothing:
-	// for the sample, a small table or a partitioned table.
+	// for the sample and for a small table.
 	cutShare float64
 	// SamePage is the share of sampled keys on the same heap page as the
 	// key before them, or nil when ACE did not read a sample.
@@ -237,13 +232,9 @@ func decide(cfg *Config, requested string, s *Signals) (*Choice, error) {
 	switch requested {
 	case MethodSample:
 		// A sample of the whole table gives too few bounds among the rows
-		// that match a selective filter, and the parts of a partitioned
-		// table are out of the scope of the sample.
+		// that match a selective filter.
 		if filtered {
 			return nil, errors.New("slicer: the sample cannot be used with a row filter (--table-filter, --against-origin or --until); use the cutter")
-		}
-		if s.Partitioned {
-			return nil, errors.New("slicer: the sample cannot be used with a partitioned table or a table with child tables; use the cutter")
 		}
 		c.useSample(cfg, "chosen by the user")
 		return c, nil
@@ -255,8 +246,6 @@ func decide(cfg *Config, requested string, s *Signals) (*Choice, error) {
 	switch {
 	case filtered:
 		c.useCutter(cfg, "a row filter is set (--table-filter, --against-origin or --until)")
-	case s.Partitioned:
-		c.useCutter(cfg, "the table is partitioned or has child tables")
 	case s.Tuples >= 0 && small(cfg, s):
 		c.useCutter(cfg, fmt.Sprintf("the table is small (about %.0f rows)", s.Tuples))
 	case s.Correlation == nil:
@@ -285,12 +274,11 @@ func small(cfg *Config, s *Signals) bool {
 
 // useCutter sets the cutter and estimates its cost. On a large table with
 // many pages that are not all-visible it also warns that the anchor node
-// will be slow. The parent of a partitioned table has no pages of its own,
-// so there is no estimate for it.
+// will be slow.
 func (c *Choice) useCutter(cfg *Config, reason string) {
 	c.Method = MethodCutter
 	c.Reason = reason
-	if c.Signals == nil || c.Signals.Partitioned || small(cfg, c.Signals) {
+	if c.Signals == nil || small(cfg, c.Signals) {
 		return
 	}
 	u, _ := c.Signals.NotAllVisible()
@@ -367,10 +355,7 @@ func percent(share float64) string {
 // signalText describes the catalog values for the log and for messages.
 func (c *Choice) signalText() string {
 	s := c.Signals
-	if s == nil || s.Partitioned {
-		// The parent of a partitioned table has no pages and no
-		// statistics of its own, and the values of an inheritance parent
-		// do not describe its children.
+	if s == nil {
 		return ""
 	}
 	corr := "unknown"
@@ -420,8 +405,7 @@ func (c *Choice) sampleRandomKey() bool {
 	if c.filtered {
 		return false
 	}
-	return c.Signals != nil && !c.Signals.Partitioned &&
-		c.Signals.Correlation != nil && *c.Signals.Correlation < maxSampleCorrelation &&
+	return c.Signals != nil && c.Signals.Correlation != nil && *c.Signals.Correlation < maxSampleCorrelation &&
 		(c.SamePage == nil || *c.SamePage <= maxSamePageShare)
 }
 

@@ -122,8 +122,7 @@ func (t Table) readFormats() pgx.QueryResultFormats {
 // one lookup for each key, however many keys there are. The lookup has an
 // equality on every primary key column, so the planner reads it from the
 // primary key index, unless the table is so small that a scan of it costs
-// less. With Table.ScanChildren the keys are joined with the table instead,
-// so that the planner may read a child without the index once for all keys.
+// less.
 //
 // The lookup also keeps only the rows whose key text is the text of the key
 // value: k::text = (key value)::text, compared byte by byte. Two keys that
@@ -193,23 +192,6 @@ func (t Table) ReadQuery(castTypes map[string]string, filter string, nKeys int, 
 		sel = append(sel, queries.ColExpr("", c))
 	}
 
-	if t.ScanChildren {
-		// A plain join: the planner can hash the list of keys and read each
-		// child once, or still look the keys up in an index where there
-		// is one.
-		return fmt.Sprintf(
-			"SELECT %[1]s.%[2]s::bigint, %[5]s "+
-				"FROM (VALUES %[3]s) AS %[1]s(%[4]s) "+
-				"JOIN ONLY %[6]s AS %[8]s ON %[7]s",
-			keysAlias, posCol,
-			keys.String(),
-			strings.Join(keyCols, ", "),
-			strings.Join(sel, ", "),
-			t.qualifiedName(),
-			strings.Join(conds, " AND "),
-			tableAlias,
-		), nil
-	}
 	return fmt.Sprintf(
 		"SELECT %[1]s.%[2]s::bigint, _ace_row.* "+
 			"FROM (VALUES %[3]s) AS %[1]s(%[4]s) "+

@@ -57,7 +57,7 @@ func slicerSummary(c *slicer.Choice) *types.SlicerSummary {
 		share := *c.SamePage
 		sum.SamplePageShare = &share
 	}
-	if s := c.Signals; s != nil && !s.Partitioned {
+	if s := c.Signals; s != nil {
 		if s.Correlation != nil {
 			corr := *s.Correlation
 			sum.KeyCorrelation = &corr

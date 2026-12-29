@@ -125,7 +125,8 @@ func sorted(ids []string) []string {
 }
 
 // TestFindDiffKeys checks the keys that the search returns for equal, changed
-// and missing rows, for empty sides, and for keys with more than one row.
+// and missing rows, for empty sides, and for a key that the probe side has
+// twice.
 func TestFindDiffKeys(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -141,9 +142,7 @@ func TestFindDiffKeys(t *testing.T) {
 		{"empty build", nil, src(kr("1", 1), kr("2", 2)), []string{"1", "2"}},
 		{"empty probe", src(kr("1", 1), kr("2", 2)), src(), []string{"1", "2"}},
 		{"both empty", src(), src(), nil},
-		{"duplicate key equal", src(kr("1", 1), kr("1", 2)), src(kr("1", 2), kr("1", 1)), nil},
-		{"duplicate key one missing", src(kr("1", 1), kr("1", 2)), src(kr("1", 2)), []string{"1"}},
-		{"duplicate key on probe", src(kr("1", 1)), src(kr("1", 1), kr("1", 1)), []string{"1"}},
+		{"repeated key on probe", src(kr("1", 1)), src(kr("1", 1), kr("1", 1)), []string{"1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -181,7 +180,7 @@ func TestFindDiffKeysOrder(t *testing.T) {
 // the memory count.
 func TestFindDiffKeysMemoryKeepsPeak(t *testing.T) {
 	mem := &memCounter{}
-	got, err := findDiffKeys(src(kr("1", 1), kr("2", 2), kr("2", 3)), src(kr("2", 3), kr("2", 2), kr("1", 1)), mem)
+	got, err := findDiffKeys(src(kr("1", 1), kr("2", 2), kr("3", 3)), src(kr("3", 3), kr("2", 2), kr("1", 1)), mem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +188,7 @@ func TestFindDiffKeysMemoryKeepsPeak(t *testing.T) {
 		t.Fatalf("got %q, want no keys", got)
 	}
 	// A Go map does not shrink, so matched rows do not give memory back.
-	want := keyCost("1") + keyCost("2") + rowHashSize + entryOverhead
+	want := keyCost("1") + keyCost("2") + keyCost("3")
 	if mem.used != want {
 		t.Fatalf("memory after all rows matched is %d, want the peak %d", mem.used, want)
 	}
@@ -252,67 +251,31 @@ func row(id string) types.OrderedMap {
 	return types.OrderedMap{{Key: "id", Value: id}}
 }
 
-func rr(id string, b byte) readRow { return readRow{hash: h(b), row: row(id)} }
+func rr(id string, b byte) *readRow { return &readRow{hash: h(b), row: row(id)} }
 
 // TestClassify checks the final result for the rows of one key: on one node
-// only, changed, changed back, deleted on both nodes, and keys with more than
-// one row.
+// only, changed, changed back, and deleted on both nodes.
 func TestClassify(t *testing.T) {
-	rows1 := [][]readRow{
-		{rr("only1", 1)},         // only on node 1
-		nil,                      // only on node 2
-		{rr("chg", 1)},           // changed
-		{rr("same", 5)},          // changed back during the run
-		nil,                      // deleted on both nodes
-		{rr("d", 1), rr("d", 2)}, // two rows, one matches
-		{rr("e", 1), rr("e", 2)}, // two rows, both changed
-		{rr("f", 1), rr("f", 2)}, // two rows on node 1, one on node 2
+	rows1 := []*readRow{
+		rr("only1", 1), // only on node 1
+		nil,            // only on node 2
+		rr("chg", 1),   // changed
+		rr("same", 5),  // changed back during the run
+		nil,            // deleted on both nodes
 	}
-	rows2 := [][]readRow{
-		nil,
-		{rr("only2", 1)},
-		{rr("chg", 2)},
-		{rr("same", 5)},
-		nil,
-		{rr("d", 2), rr("d", 3)},
-		{rr("e", 3), rr("e", 4)},
-		{rr("f", 2)},
-	}
+	rows2 := []*readRow{nil, rr("only2", 1), rr("chg", 2), rr("same", 5), nil}
 	var res Result
-	entries := classify(len(rows1), rows1, rows2, nil, &res)
-
-	id := func(row types.OrderedMap) string {
-		v, _ := row.Get("id")
-		return v.(string)
+	got := classify(rows1, rows2, nil, &res)
+	want := []Entry{
+		{Kind: KindOnly1, Row1: row("only1"), Hash1: h(1)},
+		{Kind: KindOnly2, Row2: row("only2"), Hash2: h(1)},
+		{Kind: KindChanged, Row1: row("chg"), Row2: row("chg"), Hash1: h(1), Hash2: h(2)},
 	}
-	var only1, only2, changed []string
-	for _, e := range entries {
-		switch e.Kind {
-		case KindOnly1:
-			only1 = append(only1, id(e.Row1))
-			if e.Row2 != nil || e.Hash1 == (RowHash{}) {
-				t.Fatalf("an entry only on node 1 has a row of node 2 or no hash: %+v", e)
-			}
-		case KindOnly2:
-			only2 = append(only2, id(e.Row2))
-		case KindChanged:
-			changed = append(changed, id(e.Row1))
-			if e.Hash1 == e.Hash2 {
-				t.Fatalf("a changed entry has equal hashes: %+v", e)
-			}
-		}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	if !reflect.DeepEqual(only1, []string{"only1", "f"}) {
-		t.Fatalf("Only1 = %q", only1)
-	}
-	if !reflect.DeepEqual(only2, []string{"only2"}) {
-		t.Fatalf("Only2 = %q", only2)
-	}
-	if !reflect.DeepEqual(changed, []string{"chg", "d", "e", "e"}) {
-		t.Fatalf("Changed = %q", changed)
-	}
-	if res.Count() != 7 || res.Only1 != 2 || res.Only2 != 1 || res.Changed != 4 {
-		t.Fatalf("Count = %d (%d/%d/%d), want 7", res.Count(), res.Only1, res.Only2, res.Changed)
+	if res.Count() != 3 || res.Only1 != 1 || res.Only2 != 1 || res.Changed != 1 {
+		t.Fatalf("Count = %d (%d/%d/%d), want 3", res.Count(), res.Only1, res.Only2, res.Changed)
 	}
 }
 
@@ -424,17 +387,6 @@ func TestReadQuery(t *testing.T) {
 	if !strings.Contains(q, `AND ("id" > 0) OFFSET 0`) {
 		t.Fatalf("read query does not add the filter: %q", q)
 	}
-
-	tbl.ScanChildren = true
-	q, err = tbl.ReadQuery(castTypes, "", 1, queries.HashFormBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(q, "LATERAL") || strings.Contains(q, "OFFSET 0") ||
-		!strings.Contains(q, `JOIN ONLY "public"."t" AS _ace_t ON "id" = _ace_keys._ace_k1`) {
-		t.Fatalf("read query with children is not a plain join: %q", q)
-	}
-	tbl.ScanChildren = false
 
 	if !strings.Contains(q, "pg_xact_commit_timestamp(") || !strings.Contains(q, "pg_xact_commit_timestamp_origin(") {
 		t.Fatalf("read query does not read the commit timestamp and the origin: %q", q)
