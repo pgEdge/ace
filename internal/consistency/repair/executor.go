@@ -20,8 +20,6 @@ import (
 
 	"github.com/pgedge/ace/internal/consistency/repair/plan"
 	"github.com/pgedge/ace/internal/consistency/repair/plan/parser"
-	utils "github.com/pgedge/ace/pkg/common"
-	"github.com/pgedge/ace/pkg/types"
 )
 
 type planDiffRow struct {
@@ -39,7 +37,7 @@ type planDiffRow struct {
 
 type staleActionSummary struct {
 	Type planner.RepairActionType `json:"type"`
-	From string                  `json:"from,omitempty"`
+	From string                   `json:"from,omitempty"`
 	Mode planner.RepairApplyMode  `json:"mode,omitempty"`
 }
 
@@ -129,15 +127,15 @@ func buildPlanDiffRows(task *TableRepairTask, p *diffPair) ([]planDiffRow, error
 		d := planDiffRow{pkStr: e.key, node1Name: p.node1, node2Name: p.node2}
 		for _, side := range []struct {
 			node string
-			raw  types.OrderedMap
+			raw  *diffRow
 			row  *map[string]any
 			meta *map[string]any
 		}{{p.node1, e.row1, &d.n1Row, &d.n1Meta}, {p.node2, e.row2, &d.n2Row, &d.n2Meta}} {
 			if side.raw == nil {
 				continue
 			}
-			*side.meta = rowMetadata(side.raw)
-			*side.row = utils.StripSpockMetadata(utils.OrderedMapToMap(side.raw))
+			*side.meta = side.raw.meta
+			*side.row = side.raw.columns
 			if d.pkMap == nil {
 				pkMap, err := extractPkMap(task.Key, *side.row)
 				if err != nil {
@@ -552,14 +550,6 @@ func copyMap(src map[string]any) map[string]any {
 		dst[k] = v
 	}
 	return dst
-}
-
-// rowMetadata returns the metadata of a row of the diff result: its commit
-// timestamp and its replication origin. It is nil if the row has none.
-func rowMetadata(row types.OrderedMap) map[string]any {
-	v, _ := row.Get(utils.RowMetadataKey)
-	meta, _ := v.(map[string]any)
-	return meta
 }
 
 // lookupValue returns the value of a column of the row of source ("n1" or

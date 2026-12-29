@@ -220,30 +220,22 @@ func fetchCommitTimestamps(ctx context.Context, tx pgx.Tx, task *TableRepairTask
 	return results, nil
 }
 
+// parseCommitTimestamp returns the commit timestamp of a row of the diff
+// result, or nil if the row has none. The diff writes it in the RFC 3339
+// format.
 func parseCommitTimestamp(raw any) (*time.Time, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	switch v := raw.(type) {
-	case time.Time:
-		return &v, nil
-	case string:
-		if strings.TrimSpace(v) == "" {
-			return nil, nil
-		}
-		if ts, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return &ts, nil
-		}
-		if ts, err := time.Parse(time.RFC3339, v); err == nil {
-			return &ts, nil
-		}
-		return nil, fmt.Errorf("parse commit timestamp %q", v)
-	case []byte:
-		str := string(v)
-		return parseCommitTimestamp(str)
-	default:
+	text, ok := raw.(string)
+	if !ok {
 		return nil, fmt.Errorf("unsupported commit timestamp type %T", raw)
 	}
+	ts, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return nil, fmt.Errorf("parse commit timestamp %q: %w", text, err)
+	}
+	return &ts, nil
 }
 
 func formatCommitTimestamp(ts *time.Time) string {

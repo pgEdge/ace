@@ -12,9 +12,12 @@
 package repair
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -310,7 +313,7 @@ func (t *TableRepairTask) keyOf(row map[string]any) map[string]any {
 // transaction setup, the replication origin) stops
 // applyRows: it returns the rows applied so far and the error, and does not
 // record the other rows as failed.
-func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]any, colTypes map[string]string, origins map[string]*rowOriginInfo) (applied []map[string]any, err error) {
+func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]any, colTypes map[string]string, origins map[string]rowOrigin) (applied []map[string]any, err error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -336,24 +339,20 @@ func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]
 		}
 	}()
 
-	groups := groupUpsertsByOrigin(rows, origins, len(origins) > 0)
-	for _, bk := range sortedOriginKeys(groups) {
-		group := groups[bk]
+	groups := groupUpsertsByOrigin(rows, origins)
+	for _, origin := range sortedOrigins(groups) {
+		group := groups[origin]
 		keys := sortedKeys(group)
-		useOrigin := len(origins) > 0 && bk.nodeOrigin != ""
-		if useOrigin && bk.nodeOrigin != sessionOrigin {
-			if err := t.setSessionOrigin(conn, &sessionOrigin, bk.nodeOrigin); err != nil {
+		// The rows without an origin come first, so the session has no origin
+		// for them.
+		if origin.node != sessionOrigin {
+			if err := t.setSessionOrigin(conn, &sessionOrigin, origin.node); err != nil {
 				return applied, fmt.Errorf("%s on %s: %w", op, node, err)
 			}
-		} else if !useOrigin && sessionOrigin != "" {
-			if err := queries.ResetReplicationOriginSession(t.Ctx, conn); err != nil {
-				return applied, fmt.Errorf("%s on %s: cannot reset the replication origin session: %w", op, node, err)
-			}
-			sessionOrigin = ""
 		}
 		for start := 0; start < len(keys); start += commandSize {
 			batch := keys[start:min(start+commandSize, len(keys))]
-			done, err := t.runCommand(conn, node, op, batch, group, colTypes, bk, useOrigin)
+			done, err := t.runCommand(conn, node, op, batch, group, colTypes, origin)
 			applied = append(applied, done...)
 			if err != nil {
 				return applied, err
@@ -396,7 +395,7 @@ func (t *TableRepairTask) setSessionOrigin(conn *pgxpool.Conn, current *string, 
 // from a row; runCommand returns it, and records no row. If COMMIT gets no
 // answer from the server, the command may or may not be committed: its rows
 // go to InDoubtOps, and runCommand returns an error.
-func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, op string, keys []string, rows map[string]map[string]any, colTypes map[string]string, bk originBatchKey, useOrigin bool) ([]map[string]any, error) {
+func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, op string, keys []string, rows map[string]map[string]any, colTypes map[string]string, origin rowOrigin) ([]map[string]any, error) {
 	t.commandSeq[node]++
 	cmd := t.commandSeq[node]
 	// setupErr wraps an error that does not come from a row; it stops the
@@ -425,17 +424,13 @@ func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, op string, keys [
 	if err != nil {
 		return setupErr(err)
 	}
-	if useOrigin {
-		commitTS, err := parseBatchKeyTimestamp(bk)
+	if !origin.commitTS.IsZero() {
+		lsn, err := t.resolveOriginLSN(origin, node)
 		if err != nil {
 			return setupErr(err)
 		}
-		lsn, ok, err := t.resolveOriginLSN(bk, node, commitTS)
-		if err != nil {
-			return setupErr(err)
-		}
-		if ok && lsn != nil && commitTS != nil {
-			if err := t.setupReplicationOriginXact(tx, lsn, commitTS); err != nil {
+		if lsn != nil {
+			if err := t.setupReplicationOriginXact(tx, *lsn, origin.commitTS); err != nil {
 				return setupErr(err)
 			}
 		}
@@ -585,22 +580,10 @@ func sortedKeys(rows map[string]map[string]any) []string {
 	return keys
 }
 
-// sortedOriginKeys returns the origin groups in a fixed order: by origin
+// sortedOrigins returns the origins of groups in a fixed order: by origin
 // node, then by commit timestamp.
-func sortedOriginKeys(groups map[originBatchKey]map[string]map[string]any) []originBatchKey {
-	keys := make([]originBatchKey, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.nodeOrigin != b.nodeOrigin {
-			return a.nodeOrigin < b.nodeOrigin
-		}
-		if a.timestamp != b.timestamp {
-			return a.timestamp < b.timestamp
-		}
-		return a.lsn < b.lsn
+func sortedOrigins(groups map[rowOrigin]map[string]map[string]any) []rowOrigin {
+	return slices.SortedFunc(maps.Keys(groups), func(a, b rowOrigin) int {
+		return cmp.Or(cmp.Compare(a.node, b.node), a.commitTS.Compare(b.commitTS))
 	})
-	return keys
 }
