@@ -15,6 +15,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/types"
@@ -45,12 +46,10 @@ func TestDiffRowColumnsNamedAsMetadata(t *testing.T) {
 	require.NoError(t, err)
 	row := in.pairs[0].entries[0].row1
 
-	require.Equal(t, map[string]any{"commit_ts": "1999-05-05", "id": "1", "node_origin": "site-7"},
-		utils.StripSpockMetadata(utils.OrderedMapToMap(row)))
-	require.Equal(t, map[string]any{"commit_ts": "2026-01-02T03:04:05Z", "node_origin": "n3"}, rowMetadata(row))
-	origin := extractOriginInfoFromRow(row)
-	require.Equal(t, "n3", origin.nodeOrigin)
-	require.Equal(t, 2026, origin.commitTS.Year())
+	require.Equal(t, map[string]any{"commit_ts": "1999-05-05", "id": "1", "node_origin": "site-7"}, row.columns)
+	origin, err := row.origin()
+	require.NoError(t, err)
+	require.Equal(t, rowOrigin{node: "n3", commitTS: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}, origin)
 }
 
 // TestReadDiffResultRefusesRowWithoutColumn checks that a row without a value

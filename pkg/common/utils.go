@@ -562,18 +562,6 @@ func TranslateNodeOrigin(raw any, nodeNames map[string]string) any {
 	return raw
 }
 
-// StripSpockMetadata returns a copy of a row of a diff result without its
-// metadata: the columns of the table.
-func StripSpockMetadata(row map[string]any) map[string]any {
-	newRow := make(map[string]any)
-	for k, v := range row {
-		if k != RowMetadataKey {
-			newRow[k] = v
-		}
-	}
-	return newRow
-}
-
 func DiffStringSlices(a, b []string) (missing, extra []string) {
 	sort.Strings(a)
 	sort.Strings(b)

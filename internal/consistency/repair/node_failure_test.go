@@ -21,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,8 +28,8 @@ import (
 // repair cannot start on any node. On n1/n2, n1 has keys 1 and 2, n2 has
 // keys 2 (with another value) and 3.
 func nodeFailureTask() *TableRepairTask {
-	row := func(id int, v string) types.OrderedMap {
-		return types.OrderedMap{{Key: "id", Value: id}, {Key: "v", Value: v}}
+	row := func(id int, v string) *diffRow {
+		return &diffRow{columns: map[string]any{"id": id, "v": v}}
 	}
 	task := NewTableRepairTask()
 	task.Schema, task.Table = "public", "t"
@@ -67,7 +66,7 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 		task := nodeFailureTask()
 		task.FixNulls = true
 		task.Cols = []string{"id", "v"}
-		task.diff.pairs[0].entries[1].row1 = types.OrderedMap{{Key: "id", Value: 2}, {Key: "v", Value: nil}}
+		task.diff.pairs[0].entries[1].row1 = &diffRow{columns: map[string]any{"id": 2, "v": nil}}
 		err := task.runFixNulls(time.Now())
 		require.ErrorContains(t, err, "no connection to node n1")
 		require.Empty(t, task.FailedOps)

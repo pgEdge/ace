@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/types"
@@ -26,8 +27,61 @@ import (
 // node has. key is the key text of the row.
 type diffEntry struct {
 	key  string
-	row1 types.OrderedMap
-	row2 types.OrderedMap
+	row1 *diffRow
+	row2 *diffRow
+}
+
+// diffRow is a row of a diff entry. The metadata of the row is not a part of
+// its columns, because a table can have columns with the same names.
+type diffRow struct {
+	// columns holds the values of the table columns by name.
+	columns map[string]any
+	// meta holds commit_ts and node_origin of the row. It is nil if the diff
+	// result has no metadata for the row.
+	meta map[string]any
+}
+
+// newDiffRow returns the row of a diff result with its metadata taken out of
+// the columns.
+func newDiffRow(row types.OrderedMap) *diffRow {
+	r := &diffRow{columns: make(map[string]any, len(row))}
+	for _, kv := range row {
+		if kv.Key == utils.RowMetadataKey {
+			r.meta, _ = kv.Value.(map[string]any)
+			continue
+		}
+		r.columns[kv.Key] = kv.Value
+	}
+	return r
+}
+
+// rowOrigin is the replication origin of a row and its commit timestamp, in
+// UTC, so that two equal origins are equal as map keys. The zero value is a row
+// without an origin.
+type rowOrigin struct {
+	node     string
+	commitTS time.Time
+}
+
+// origin returns the replication origin of r. A row that was written on its
+// node itself has no origin.
+func (r *diffRow) origin() (rowOrigin, error) {
+	v := r.meta["node_origin"]
+	if v == nil {
+		return rowOrigin{}, nil
+	}
+	node := strings.TrimSpace(fmt.Sprint(v))
+	if node == "" || node == "0" || node == "local" {
+		return rowOrigin{}, nil
+	}
+	ts, err := parseCommitTimestamp(r.meta["commit_ts"])
+	if err != nil {
+		return rowOrigin{}, err
+	}
+	if ts == nil {
+		return rowOrigin{node: node}, nil
+	}
+	return rowOrigin{node: node, commitTS: ts.UTC()}, nil
 }
 
 // diffPair holds the entries of one node pair. node1 and node2 are the nodes
@@ -39,8 +93,8 @@ type diffPair struct {
 }
 
 // rowsOf returns the rows that node has in the entries of p, by key.
-func (p *diffPair) rowsOf(node string) map[string]types.OrderedMap {
-	out := make(map[string]types.OrderedMap)
+func (p *diffPair) rowsOf(node string) map[string]*diffRow {
+	out := make(map[string]*diffRow)
 	for _, e := range p.entries {
 		row := e.row1
 		if node == p.node2 {
@@ -185,20 +239,17 @@ func checkColumns(row types.OrderedMap, columns []string) error {
 
 // entryOf decodes one line of a block file.
 func entryOf(line *utils.DiffEntryLine, key, columns []string) (diffEntry, error) {
-	var e diffEntry
-	for _, part := range []struct {
-		raw []byte
-		row *types.OrderedMap
-	}{{line.Row1, &e.row1}, {line.Row2, &e.row2}} {
-		if len(part.raw) == 0 {
-			continue
-		}
-		if err := part.row.UnmarshalJSON(part.raw); err != nil {
-			return diffEntry{}, err
-		}
-		if err := checkColumns(*part.row, columns); err != nil {
-			return diffEntry{}, err
-		}
+	row1, key1, err := entryRow(line.Row1, key, columns)
+	if err != nil {
+		return diffEntry{}, err
+	}
+	row2, key2, err := entryRow(line.Row2, key, columns)
+	if err != nil {
+		return diffEntry{}, err
+	}
+	e := diffEntry{key: key1, row1: row1, row2: row2}
+	if row1 == nil {
+		e.key = key2
 	}
 	switch line.Kind {
 	case utils.DiffKindNode1Only:
@@ -217,23 +268,28 @@ func entryOf(line *utils.DiffEntryLine, key, columns []string) (diffEntry, error
 		return diffEntry{}, fmt.Errorf("unknown kind of a diff entry %q", line.Kind)
 	}
 
-	row := e.row1
-	if row == nil {
-		row = e.row2
+	if row1 != nil && row2 != nil && key1 != key2 {
+		return diffEntry{}, fmt.Errorf("entry has the key %s on node 1 and %s on node 2", key1, key2)
+	}
+	return e, nil
+}
+
+// entryRow decodes one row of an entry and returns it with its key text. The
+// row is nil if raw is empty: the node does not have the row.
+func entryRow(raw []byte, key, columns []string) (*diffRow, string, error) {
+	if len(raw) == 0 {
+		return nil, "", nil
+	}
+	var row types.OrderedMap
+	if err := row.UnmarshalJSON(raw); err != nil {
+		return nil, "", err
+	}
+	if err := checkColumns(row, columns); err != nil {
+		return nil, "", err
 	}
 	k, err := utils.StringifyOrderedMapKey(row, key)
 	if err != nil {
-		return diffEntry{}, err
+		return nil, "", err
 	}
-	if e.row1 != nil && e.row2 != nil {
-		k2, err := utils.StringifyOrderedMapKey(e.row2, key)
-		if err != nil {
-			return diffEntry{}, err
-		}
-		if k2 != k {
-			return diffEntry{}, fmt.Errorf("entry has the key %s on node 1 and %s on node 2", k, k2)
-		}
-	}
-	e.key = k
-	return e, nil
+	return newDiffRow(row), k, nil
 }

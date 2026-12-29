@@ -894,7 +894,7 @@ type rowData struct {
 type nullUpdate struct {
 	pkMap     map[string]any
 	columns   map[string]any
-	sourceRow types.OrderedMap // Source row providing the non-null value (for origin tracking)
+	sourceRow *diffRow // Source row providing the non-null value (for origin tracking)
 }
 
 // runFixNulls fills, on each node, the columns that are NULL there and not
@@ -944,10 +944,7 @@ func (t *TableRepairTask) runFixNulls(startTime time.Time) error {
 
 		// One row operation for each row: the key and the columns to fill.
 		rows := make(map[string]map[string]any, len(updates))
-		var origins map[string]*rowOriginInfo
-		if t.PreserveOrigin {
-			origins = make(map[string]*rowOriginInfo)
-		}
+		origins := make(map[string]rowOrigin)
 		for pk, nu := range updates {
 			row := make(map[string]any, len(nu.pkMap)+len(nu.columns))
 			for k, v := range nu.pkMap {
@@ -957,9 +954,9 @@ func (t *TableRepairTask) runFixNulls(startTime time.Time) error {
 				row[c] = v
 			}
 			rows[pk] = row
-			if origins != nil && nu.sourceRow != nil {
-				if oi := extractOriginInfoFromRow(nu.sourceRow); oi != nil {
-					origins[pk] = oi
+			if t.PreserveOrigin {
+				if origins[pk], err = nu.sourceRow.origin(); err != nil {
+					return t.finishRepair(startTime, totalOps, []string{err.Error()})
 				}
 			}
 		}
@@ -1023,11 +1020,6 @@ func (t *TableRepairTask) buildNullUpdates() (map[string]map[string]*nullUpdate,
 			if err != nil {
 				return nil, fmt.Errorf("row of %s: %w", p.node2, err)
 			}
-			// The source row of a fix is needed only for its origin.
-			var src1, src2 types.OrderedMap
-			if t.PreserveOrigin {
-				src1, src2 = e.row1, e.row2
-			}
 
 			for _, col := range t.Cols {
 				if slices.Contains(t.Key, col) {
@@ -1036,9 +1028,9 @@ func (t *TableRepairTask) buildNullUpdates() (map[string]map[string]*nullUpdate,
 				val1 := row1.data[col]
 				val2 := row2.data[col]
 				if val1 == nil && val2 != nil {
-					addNullUpdate(updatesByNode, p.node1, row1, col, val2, src2)
+					addNullUpdate(updatesByNode, p.node1, row1, col, val2, e.row2)
 				} else if val2 == nil && val1 != nil {
-					addNullUpdate(updatesByNode, p.node2, row2, col, val1, src1)
+					addNullUpdate(updatesByNode, p.node2, row2, col, val1, e.row1)
 				}
 			}
 		}
@@ -1047,10 +1039,9 @@ func (t *TableRepairTask) buildNullUpdates() (map[string]map[string]*nullUpdate,
 	return updatesByNode, nil
 }
 
-// newRowData returns the row of a diff entry without its spock metadata,
-// with its key.
-func newRowData(key string, row types.OrderedMap, keyCols []string) (rowData, error) {
-	rowMap := utils.StripSpockMetadata(utils.OrderedMapToMap(row))
+// newRowData returns the columns of the row of a diff entry, with its key.
+func newRowData(key string, row *diffRow, keyCols []string) (rowData, error) {
+	rowMap := row.columns
 	pkMap := make(map[string]any, len(keyCols))
 	for _, col := range keyCols {
 		val, ok := rowMap[col]
@@ -1062,7 +1053,7 @@ func newRowData(key string, row types.OrderedMap, keyCols []string) (rowData, er
 	return rowData{data: rowMap, pkMap: pkMap, pkKey: key}, nil
 }
 
-func addNullUpdate(updates map[string]map[string]*nullUpdate, nodeName string, row rowData, col string, value any, sourceRow types.OrderedMap) {
+func addNullUpdate(updates map[string]map[string]*nullUpdate, nodeName string, row rowData, col string, value any, sourceRow *diffRow) {
 	if value == nil {
 		return
 	}
@@ -1084,11 +1075,6 @@ func addNullUpdate(updates map[string]map[string]*nullUpdate, nodeName string, r
 
 	if _, exists := nu.columns[col]; !exists {
 		nu.columns[col] = value
-	}
-
-	// Update source row if not set (retain first source)
-	if nu.sourceRow == nil {
-		nu.sourceRow = sourceRow
 	}
 }
 
@@ -1270,12 +1256,10 @@ func (t *TableRepairTask) runUnidirectionalRepair(startTime time.Time) error {
 		var inserted, updated, deleted []map[string]any
 		deleted, err = t.applyRows(nodeName, opDelete, sets.deletes[nodeName], colTypes, nil)
 		if err == nil {
-			updated, err = t.applyRows(nodeName, opUpdate, sets.updates[nodeName], colTypes,
-				t.extractOriginInfoForNode(nodeName, sets.updates[nodeName]))
+			updated, err = t.applyWithOrigins(nodeName, opUpdate, sets.updates[nodeName], colTypes)
 		}
 		if err == nil {
-			inserted, err = t.applyRows(nodeName, opInsert, sets.inserts[nodeName], colTypes,
-				t.extractOriginInfoForNode(nodeName, sets.inserts[nodeName]))
+			inserted, err = t.applyWithOrigins(nodeName, opInsert, sets.inserts[nodeName], colTypes)
 		}
 
 		totalOps[nodeName] = map[string]int{opInsert: len(inserted), opUpdate: len(updated), opDelete: len(deleted)}
@@ -1287,6 +1271,16 @@ func (t *TableRepairTask) runUnidirectionalRepair(startTime time.Time) error {
 	}
 
 	return t.finishRepair(startTime, totalOps, nil)
+}
+
+// applyWithOrigins applies the inserts or the updates of a node with the
+// origins that the diff has for their keys.
+func (t *TableRepairTask) applyWithOrigins(node, op string, rows map[string]map[string]any, colTypes map[string]string) ([]map[string]any, error) {
+	origins, err := t.extractOriginInfoForNode(node, rows)
+	if err != nil {
+		return nil, err
+	}
+	return t.applyRows(node, op, rows, colTypes, origins)
 }
 
 // inDoubtRowsOf returns the row operations of nodeName whose commit result is
@@ -1412,9 +1406,9 @@ pairs:
 		for _, e := range p.entries {
 			switch {
 			case e.row1 == nil:
-				insertsForNode1[e.key] = utils.StripSpockMetadata(utils.OrderedMapToMap(e.row2))
+				insertsForNode1[e.key] = e.row2.columns
 			case e.row2 == nil:
-				insertsForNode2[e.key] = utils.StripSpockMetadata(utils.OrderedMapToMap(e.row1))
+				insertsForNode2[e.key] = e.row1.columns
 			}
 		}
 
@@ -1472,9 +1466,8 @@ func (t *TableRepairTask) performBirectionalInserts(nodeName string, inserts map
 	}
 
 	// Extract origin information from source rows for bidirectional repair
-	var originInfoMap map[string]*rowOriginInfo
+	originInfoMap := make(map[string]rowOrigin)
 	if t.PreserveOrigin {
-		originInfoMap = make(map[string]*rowOriginInfo)
 		for _, p := range t.diff.pairs {
 			sourceNode, ok := p.other(nodeName)
 			if !ok {
@@ -1482,8 +1475,12 @@ func (t *TableRepairTask) performBirectionalInserts(nodeName string, inserts map
 			}
 			for pkeyStr, row := range p.rowsOf(sourceNode) {
 				if _, exists := inserts[pkeyStr]; exists {
-					if originInfo := extractOriginInfoFromRow(row); originInfo != nil {
-						originInfoMap[pkeyStr] = originInfo
+					origin, err := row.origin()
+					if err != nil {
+						return nil, err
+					}
+					if origin.node != "" {
+						originInfoMap[pkeyStr] = origin
 					}
 				}
 			}
@@ -1495,221 +1492,58 @@ func (t *TableRepairTask) performBirectionalInserts(nodeName string, inserts map
 	return applied, err
 }
 
-// rowOriginInfo holds origin metadata for a row
-type rowOriginInfo struct {
-	nodeOrigin string
-	commitTS   *time.Time
-	lsn        *uint64
-}
-
-// originBatchKey is used to group rows by their origin node, LSN, and timestamp
-// for per-row accurate preserve-origin tracking. Rows with identical keys are
-// batched together and processed with a single xact setup.
-type originBatchKey struct {
-	nodeOrigin string
-	lsn        uint64 // 0 if nil
-	timestamp  string // empty if nil, RFC3339Nano format for comparison
-}
-
-// makeOriginBatchKey creates a batch key from origin info for grouping rows.
-// Returns zero-value key for rows without origin information.
-func makeOriginBatchKey(originInfo *rowOriginInfo) originBatchKey {
-	if originInfo == nil || originInfo.nodeOrigin == "" {
-		return originBatchKey{} // zero value
+// groupUpsertsByOrigin groups upsert rows by their origin and commit
+// timestamp, so that the rows of one group can be written in one transaction.
+// Without origins all rows are one group.
+func groupUpsertsByOrigin(upserts map[string]map[string]any, origins map[string]rowOrigin) map[rowOrigin]map[string]map[string]any {
+	if len(origins) == 0 {
+		return map[rowOrigin]map[string]map[string]any{{}: upserts}
 	}
-
-	key := originBatchKey{nodeOrigin: originInfo.nodeOrigin}
-
-	if originInfo.lsn != nil {
-		key.lsn = *originInfo.lsn
-	}
-
-	if originInfo.commitTS != nil {
-		key.timestamp = originInfo.commitTS.Format(time.RFC3339Nano)
-	}
-
-	return key
-}
-
-// parseBatchKeyTimestamp parses the RFC3339Nano timestamp from an originBatchKey.
-// Returns nil if the timestamp is empty.
-func parseBatchKeyTimestamp(batchKey originBatchKey) (*time.Time, error) {
-	if batchKey.timestamp == "" {
-		return nil, nil
-	}
-	ts, err := time.Parse(time.RFC3339Nano, batchKey.timestamp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse timestamp from batch key: %w", err)
-	}
-	return &ts, nil
-}
-
-// parseNumericTimestamp converts a Unix timestamp (seconds, ms, µs, or ns) to time.Time.
-// Numeric timestamp support: handles Unix timestamps as seconds/ms/µs/ns based on magnitude.
-// Auto-detection prevents timestamp misinterpretation (e.g., treating milliseconds as seconds).
-// Supports diverse sources: JSON unmarshaling, PostgreSQL numeric types, external metadata.
-// All scales are normalized to time.Time for consistent origin batch key generation.
-func parseNumericTimestamp(n int64) time.Time {
-	switch {
-	case n >= 1e18, n <= -1e18:
-		return time.Unix(0, n)
-	case n >= 1e15, n <= -1e15:
-		return time.Unix(0, n*1000)
-	case n >= 1e12, n <= -1e12:
-		return time.Unix(0, n*1e6)
-	default:
-		return time.Unix(n, 0)
-	}
-}
-
-// extractOriginInfoFromRow extracts origin information from a row's metadata.
-// Returns nil if no origin information is available.
-func extractOriginInfoFromRow(row types.OrderedMap) *rowOriginInfo {
-	// Defensive NULL check: diff output may contain nil rows in edge cases.
-	// Returning nil means "no origin metadata available"; caller groups under zero-origin batch key.
-	// Rows without origin metadata are repaired without timestamp/origin preservation.
-	// Prevents panics while allowing repair to proceed.
-	if row == nil {
-		return nil
-	}
-	meta := rowMetadata(row)
-
-	var nodeOrigin string
-	var commitTS *time.Time
-
-	if originVal, ok := meta["node_origin"]; ok && originVal != nil {
-		originStr := strings.TrimSpace(fmt.Sprintf("%v", originVal))
-		if originStr != "" && originStr != "0" && originStr != "local" {
-			nodeOrigin = originStr
+	groups := make(map[rowOrigin]map[string]map[string]any)
+	for pkey, row := range upserts {
+		origin := origins[pkey]
+		if groups[origin] == nil {
+			groups[origin] = make(map[string]map[string]any)
 		}
+		groups[origin][pkey] = row
 	}
-
-	if tsVal, ok := meta["commit_ts"]; ok && tsVal != nil {
-		var ts time.Time
-		var err error
-		switch v := tsVal.(type) {
-		case time.Time:
-			ts = v
-		case string:
-			// Timestamp parsing priority: RFC3339Nano first (canonical format, preserves ns precision).
-			// Fallback to RFC3339 (standard ISO 8601) for external sources or legacy metadata.
-			// Final fallback to PostgreSQL text format for µs precision.
-			// Ensures backward compatibility while preserving maximum precision.
-			ts, err = time.Parse(time.RFC3339Nano, v)
-			if err != nil {
-				ts, err = time.Parse(time.RFC3339, v)
-			}
-			if err != nil {
-				ts, err = time.Parse("2006-01-02 15:04:05.999999-07", v)
-			}
-		case int64:
-			// Numeric timestamp types: metadata may contain timestamps as int64/int/uint64/float64.
-			// All delegated to parseNumericTimestamp for scale auto-detection (seconds/ms/µs/ns).
-			// JSON unmarshaling produces different types depending on value size and source.
-			// Unified handling ensures timestamp preservation regardless of metadata format.
-			ts = parseNumericTimestamp(v)
-		case int:
-			ts = parseNumericTimestamp(int64(v))
-		case uint64:
-			ts = parseNumericTimestamp(int64(v))
-		case float64:
-			ts = parseNumericTimestamp(int64(v))
-		case json.Number:
-			if i64, err := v.Int64(); err == nil {
-				ts = parseNumericTimestamp(i64)
-			} else {
-				logger.Warn("extractOriginInfoFromRow: failed to parse json.Number commit_ts %q: %v", v.String(), err)
-				return nil
-			}
-		default:
-			logger.Warn("extractOriginInfoFromRow: unhandled commit_ts type %T, skipping origin preservation", tsVal)
-			return nil
-		}
-		if err != nil {
-			logger.Warn("extractOriginInfoFromRow: failed to parse commit_ts %q: %v, skipping origin preservation", tsVal, err)
-			return nil
-		}
-		if ts.IsZero() {
-			return nil
-		}
-		commitTS = &ts
+	if n := len(groups[rowOrigin{}]); n > 0 {
+		logger.Warn("preserve-origin: %d rows have no replication origin in the diff and are repaired without it", n)
 	}
-
-	if nodeOrigin == "" {
-		return nil
-	}
-
-	return &rowOriginInfo{
-		nodeOrigin: nodeOrigin,
-		commitTS:   commitTS,
-	}
-}
-
-// groupUpsertsByOrigin groups upsert rows by origin batch key.
-// When preserve-origin is disabled or no origin info is available, all rows are
-// grouped under a single zero-value key.
-func groupUpsertsByOrigin(upserts map[string]map[string]any, originInfoMap map[string]*rowOriginInfo, preserveOrigin bool) map[originBatchKey]map[string]map[string]any {
-	if preserveOrigin && originInfoMap != nil && len(originInfoMap) > 0 {
-		groups := make(map[originBatchKey]map[string]map[string]any)
-		rowsWithoutOrigin := 0
-		for pkey, row := range upserts {
-			originInfo, hasOrigin := originInfoMap[pkey]
-			var batchKey originBatchKey
-			if hasOrigin && originInfo != nil {
-				batchKey = makeOriginBatchKey(originInfo)
-				if batchKey.nodeOrigin == "" {
-					rowsWithoutOrigin++
-				}
-			} else {
-				rowsWithoutOrigin++
-			}
-			if groups[batchKey] == nil {
-				groups[batchKey] = make(map[string]map[string]any)
-			}
-			groups[batchKey][pkey] = row
-		}
-		if rowsWithoutOrigin > 0 {
-			logger.Warn("preserve-origin enabled but %d rows missing origin metadata - these will be repaired without origin tracking", rowsWithoutOrigin)
-		}
-		return groups
-	}
-	return map[originBatchKey]map[string]map[string]any{
-		{}: upserts,
-	}
+	return groups
 }
 
 // extractOriginInfoForNode extracts origin metadata from diff rows for the
 // given node's upserts. Returns nil if preserve-origin is disabled.
-func (t *TableRepairTask) extractOriginInfoForNode(nodeName string, nodeUpserts map[string]map[string]any) map[string]*rowOriginInfo {
+func (t *TableRepairTask) extractOriginInfoForNode(nodeName string, nodeUpserts map[string]map[string]any) (map[string]rowOrigin, error) {
 	if !t.PreserveOrigin {
-		return nil
+		return nil, nil
 	}
-	originInfoMap := make(map[string]*rowOriginInfo)
-	logger.Debug("preserve-origin: extracting origin info for %d upserts on %s (SoT=%s)", len(nodeUpserts), nodeName, t.SourceOfTruth)
+	origins := make(map[string]rowOrigin)
 	for _, p := range t.diff.pairs {
 		for _, sourceNode := range []string{p.node1, p.node2} {
+			if t.RepairPlan == nil && sourceNode != t.SourceOfTruth {
+				continue
+			}
 			for pkeyStr, row := range p.rowsOf(sourceNode) {
 				if _, isBeingUpserted := nodeUpserts[pkeyStr]; !isBeingUpserted {
 					continue
 				}
-				originInfo := extractOriginInfoFromRow(row)
-				if originInfo == nil {
+				origin, err := row.origin()
+				if err != nil {
+					return nil, err
+				}
+				if origin.node == "" {
 					continue
 				}
-				if t.RepairPlan == nil {
-					if sourceNode == t.SourceOfTruth {
-						originInfoMap[pkeyStr] = originInfo
-					}
-				} else {
-					if _, exists := originInfoMap[pkeyStr]; !exists {
-						originInfoMap[pkeyStr] = originInfo
-					}
+				if _, exists := origins[pkeyStr]; !exists || t.RepairPlan == nil {
+					origins[pkeyStr] = origin
 				}
 			}
 		}
 	}
-	logger.Debug("preserve-origin: origin info map has %d entries for %d upserts", len(originInfoMap), len(nodeUpserts))
-	return originInfoMap
+	logger.Debug("preserve-origin: %d of %d rows for %s have an origin", len(origins), len(nodeUpserts), nodeName)
+	return origins, nil
 }
 
 // getDryRunOutput generates the dry run message string.
@@ -1723,8 +1557,8 @@ func getDryRunOutput(task *TableRepairTask) (string, error) {
 		anyInserts := false
 		for _, p := range task.diff.pairs {
 			nodePairKey, node1Name, node2Name := p.name, p.node1, p.node2
-			insertsForNode1 := make(map[string]types.OrderedMap)
-			insertsForNode2 := make(map[string]types.OrderedMap)
+			insertsForNode1 := make(map[string]*diffRow)
+			insertsForNode2 := make(map[string]*diffRow)
 			for _, e := range p.entries {
 				switch {
 				case e.row1 == nil:
@@ -1749,14 +1583,14 @@ func getDryRunOutput(task *TableRepairTask) (string, error) {
 					if len(insertsForNode2) > 0 {
 						rows := make([]map[string]any, 0, len(insertsForNode2))
 						for _, row := range insertsForNode2 {
-							rows = append(rows, utils.OrderedMapToMap(row))
+							rows = append(rows, row.columns)
 						}
 						reportChanges[fmt.Sprintf("would_insert_into_%s", node2Name)] = rows
 					}
 					if len(insertsForNode1) > 0 {
 						rows := make([]map[string]any, 0, len(insertsForNode1))
 						for _, row := range insertsForNode1 {
-							rows = append(rows, utils.OrderedMapToMap(row))
+							rows = append(rows, row.columns)
 						}
 						reportChanges[fmt.Sprintf("would_insert_into_%s", node1Name)] = rows
 					}
@@ -1904,9 +1738,9 @@ func calculateRepairSetsWithSourceOfTruth(task *TableRepairTask) (*repairSets, e
 				source, target = e.row2, e.row1
 			}
 			if source != nil {
-				sets.write(targetNode, e.key, utils.StripSpockMetadata(utils.OrderedMapToMap(source)), target != nil)
+				sets.write(targetNode, e.key, source.columns, target != nil)
 			} else {
-				sets.remove(targetNode, e.key, utils.StripSpockMetadata(utils.OrderedMapToMap(target)))
+				sets.remove(targetNode, e.key, target.columns)
 			}
 		}
 	}
@@ -2062,68 +1896,49 @@ func (t *TableRepairTask) getOriginLSNForNode(originNodeName, survivorNodeName s
 	return originLSN, nil
 }
 
-// resolveOriginLSN finds the LSN for an origin batch key. If the batch key
-// contains an LSN from metadata it is used directly; otherwise the LSN is
-// fetched from a survivor node and offset by the commit timestamp for
-// uniqueness. Returns (nil, false, nil) when the LSN is unavailable for
-// graceful fallback.
-func (t *TableRepairTask) resolveOriginLSN(batchKey originBatchKey, nodeName string, commitTS *time.Time) (*uint64, bool, error) {
-	if batchKey.lsn != 0 {
-		lsnCopy := batchKey.lsn
-		return &lsnCopy, true, nil
-	}
-
+// resolveOriginLSN returns the LSN for the transactions of the rows of
+// origin: the LSN that a survivor node has for the origin node, moved by the
+// commit timestamp so that the transactions get different ones. It returns
+// nil when the LSN is not available, and the rows are then written without
+// their commit timestamp.
+func (t *TableRepairTask) resolveOriginLSN(origin rowOrigin, nodeName string) (*uint64, error) {
 	// Find a survivor node to fetch LSN from
 	var survivorNode string
 	for poolNode := range t.conns {
-		if poolNode != batchKey.nodeOrigin && poolNode != nodeName {
+		if poolNode != origin.node && poolNode != nodeName {
 			survivorNode = poolNode
 			break
 		}
 	}
-	if survivorNode == "" && t.SourceOfTruth != "" && t.SourceOfTruth != batchKey.nodeOrigin {
+	if survivorNode == "" && t.SourceOfTruth != "" && t.SourceOfTruth != origin.node {
 		survivorNode = t.SourceOfTruth
 	}
 
 	if survivorNode == "" {
-		logger.Warn("preserve-origin: no survivor node available to fetch LSN for origin %s, falling back to regular repair", batchKey.nodeOrigin)
-		return nil, false, nil
+		logger.Warn("preserve-origin: no survivor node available to fetch LSN for origin %s, falling back to regular repair", origin.node)
+		return nil, nil
 	}
 
-	fetchedLSN, err := t.getOriginLSNForNode(batchKey.nodeOrigin, survivorNode)
+	fetchedLSN, err := t.getOriginLSNForNode(origin.node, survivorNode)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to get origin LSN for node %s: %w", batchKey.nodeOrigin, err)
+		return nil, fmt.Errorf("failed to get origin LSN for node %s: %w", origin.node, err)
 	}
 	if fetchedLSN == nil {
-		return nil, false, nil
+		return nil, nil
 	}
 
 	baseLSN := *fetchedLSN
-	offset := uint64(0)
-	if commitTS != nil {
-		offset = uint64(commitTS.UnixMicro() % 1000000)
-	}
-	uniqueLSN := baseLSN + offset
-	return &uniqueLSN, true, nil
+	uniqueLSN := baseLSN + uint64(origin.commitTS.UnixMicro()%1000000)
+	return &uniqueLSN, nil
 }
 
-// setupReplicationOriginXact sets up the transaction-level LSN and timestamp.
-// This must be called within the transaction, before any DML operations.
-func (t *TableRepairTask) setupReplicationOriginXact(tx pgx.Tx, originLSN *uint64, originTimestamp *time.Time) error {
-	if originLSN == nil {
-		return fmt.Errorf("origin LSN is required for xact setup")
+// setupReplicationOriginXact sets the origin LSN and the commit timestamp of
+// tx. It must run before the row statements of tx.
+func (t *TableRepairTask) setupReplicationOriginXact(tx pgx.Tx, originLSN uint64, commitTS time.Time) error {
+	lsn := pglogrepl.LSN(originLSN).String()
+	if err := queries.SetupReplicationOriginXact(t.Ctx, tx, lsn, &commitTS); err != nil {
+		return fmt.Errorf("failed to setup replication origin xact with LSN %s: %w", lsn, err)
 	}
-
-	lsnStr := pglogrepl.LSN(*originLSN).String()
-
-	if err := queries.SetupReplicationOriginXact(t.Ctx, tx, lsnStr, originTimestamp); err != nil {
-		return fmt.Errorf("failed to setup replication origin xact with LSN %s: %w", lsnStr, err)
-	}
-
-	logger.Debug("Set replication origin xact LSN to %s", lsnStr)
-	if originTimestamp != nil {
-		logger.Debug("Set replication origin xact timestamp to %s", originTimestamp.Format(time.RFC3339Nano))
-	}
-
+	logger.Debug("Set the replication origin of the transaction to LSN %s and commit timestamp %s", lsn, commitTS.Format(time.RFC3339Nano))
 	return nil
 }
