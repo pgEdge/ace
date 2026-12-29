@@ -202,3 +202,27 @@ func TestTableRepairOriginOfReplicatedRow(t *testing.T) {
 	require.Equal(t, []string{"1:a:-"}, abRows(t, env.N1Pool, table))
 	require.Equal(t, "node_n2", getReplicationOrigin(t, ctx, env.N1Pool, table, 1))
 }
+
+// TestTableRepairFixNullsThreeNodes checks --fix-nulls on a diff of three
+// nodes. Row 1 of n1 has two NULLs, and n2 and n3 each have the value of one
+// of them: one update sets both. Row 2 of n1 has a NULL for which n2 and n3
+// have different values, so it stays as it is and is reported.
+func TestTableRepairFixNullsThreeNodes(t *testing.T) {
+	env := newThreeNodeEnv(t)
+	table := threeNodeTable(t, env, "ace_fix_nulls3",
+		[]string{"(1, NULL, NULL)", "(2, NULL, 'q')"},
+		[]string{"(1, 'a', NULL)", "(2, 'x', 'q')"},
+		[]string{"(1, NULL, 'b')", "(2, 'y', 'q')"})
+	diffFile := env.runTableDiff(t, table, []string{env.ServiceN1, env.ServiceN2, env.ServiceN3})
+
+	task := env.newTableRepairTask("", table, diffFile)
+	task.FixNulls = true
+	changes, err := changesOfReport(t, task)
+	require.Error(t, err)
+	require.Equal(t, []string{env.ServiceN1 + ":conflict:2"}, failedOps(task))
+	require.Equal(t, []string{"1:a:b", "2:-:q"}, abRows(t, env.N1Pool, table))
+	require.Equal(t, []string{"1:a:b", "2:x:q"}, abRows(t, env.N2Pool, table))
+	require.Equal(t, []string{"1:a:b", "2:y:q"}, abRows(t, env.N3Pool, table))
+	require.Equal(t, []any{map[string]any{"id": "1", "a": "a", "b": "b"}}, changes[env.ServiceN1]["updated_rows"])
+	require.Len(t, changes[env.ServiceN1]["failed_rows"], 1)
+}

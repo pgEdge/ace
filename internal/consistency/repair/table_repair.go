@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -863,285 +862,19 @@ func (t *TableRepairTask) repair() error {
 		}
 	}()
 
-	if t.FixNulls {
-		return t.runFixNulls(t.StartedAt)
-	}
-
-	if t.DryRun {
-		output, err := getDryRunOutput(t)
-		if err != nil {
-			return fmt.Errorf("failed to generate dry run output: %w", err)
-		}
-		fmt.Print(output)
-		return nil
-	}
-
-	return t.runRepair(t.StartedAt)
-}
-
-type rowData struct {
-	data  map[string]any
-	pkMap map[string]any
-	pkKey string
-}
-
-type nullUpdate struct {
-	pkMap     map[string]any
-	columns   map[string]any
-	sourceRow *diffRow // Source row providing the non-null value (for origin tracking)
-}
-
-// runFixNulls fills, on each node, the columns that are NULL there and not
-// NULL on the other node of a pair. Each such row is one row operation that
-// sets only the columns that are still NULL, so a value that appeared after
-// the diff is never overwritten.
-func (t *TableRepairTask) runFixNulls(startTime time.Time) error {
-	logger.Info("Starting fix-nulls repair for %s on cluster %s", t.QualifiedTableName, t.ClusterName)
-	defer t.closePools()
-
-	nullUpdates, err := t.buildNullUpdates()
+	list, err := buildOps(t)
 	if err != nil {
-		return fmt.Errorf("failed to prepare null updates: %w", err)
+		return fmt.Errorf("failed to calculate the row operations: %w", err)
 	}
-
 	if t.DryRun {
-		output, err := t.getFixNullsDryRunOutput(nullUpdates)
-		if err != nil {
-			return fmt.Errorf("failed to generate fix-nulls dry run output: %w", err)
-		}
-		fmt.Print(output)
-		return nil
+		fmt.Print(t.dryRunOutput(list))
+	} else {
+		err = t.runRepair(list)
 	}
-
-	t.FailedOps = nil
-	t.InDoubtOps = nil
-	t.commandSeq = make(map[string]int)
-	totalOps := make(map[string]map[string]int)
-
-	nodeNames := make([]string, 0, len(nullUpdates))
-	for nodeName := range nullUpdates {
-		nodeNames = append(nodeNames, nodeName)
+	for _, node := range list.nodes() {
+		t.reportNode(node, list)
 	}
-	sort.Strings(nodeNames)
-
-	for _, nodeName := range nodeNames {
-		updates := nullUpdates[nodeName]
-		if len(updates) == 0 {
-			continue
-		}
-		if _, err := t.connOf(nodeName); err != nil {
-			return t.finishRepair(startTime, totalOps, []string{err.Error()})
-		}
-		colTypes, err := t.castTypesOf(nodeName)
-		if err != nil {
-			return t.finishRepair(startTime, totalOps, []string{err.Error()})
-		}
-
-		// One row operation for each row: the key and the columns to fill.
-		ops := make([]*rowOp, 0, len(updates))
-		for _, pk := range slices.Sorted(maps.Keys(updates)) {
-			nu := updates[pk]
-			row := maps.Clone(nu.pkMap)
-			maps.Copy(row, nu.columns)
-			origin, err := t.originOf(nu.sourceRow)
-			if err != nil {
-				return t.finishRepair(startTime, totalOps, []string{err.Error()})
-			}
-			ops = append(ops, &rowOp{node: nodeName, kind: opFixNulls, key: pk, row: row, origin: origin})
-		}
-
-		err = t.applyRows(nodeName, opFixNulls, ops, colTypes)
-		done := applied(ops)
-		cells := 0
-		for _, op := range done {
-			cells += len(op.row) - len(t.Key)
-		}
-		totalOps[nodeName] = map[string]int{opUpdate: len(done)}
-		logger.Info("Updated %d column values in %d rows on %s", cells, len(done), nodeName)
-
-		if t.report != nil {
-			appliedUpdates := make(map[string]*nullUpdate, len(done))
-			for _, op := range done {
-				appliedUpdates[op.key] = updates[op.key]
-			}
-			t.populateFixNullsReport(nodeName, appliedUpdates, "updated_rows")
-			failed, doubt := t.failedRowsOf(nodeName), t.inDoubtRowsOf(nodeName)
-			if len(failed) > 0 || len(doubt) > 0 {
-				changes, ok := t.report.Changes[nodeName].(map[string]any)
-				if !ok {
-					changes = make(map[string]any)
-					t.report.Changes[nodeName] = changes
-				}
-				if len(failed) > 0 {
-					changes["failed_rows"] = failed
-				}
-				if len(doubt) > 0 {
-					changes["in_doubt_rows"] = doubt
-				}
-			}
-		}
-		if err != nil {
-			return t.finishRepair(startTime, totalOps, []string{err.Error()})
-		}
-	}
-
-	return t.finishRepair(startTime, totalOps, nil)
-}
-
-func (t *TableRepairTask) buildNullUpdates() (map[string]map[string]*nullUpdate, error) {
-	updatesByNode := make(map[string]map[string]*nullUpdate)
-
-	for _, p := range t.diff.pairs {
-		for _, e := range p.entries {
-			// Only a row that both nodes have can have a NULL on one node
-			// and a value on the other.
-			if e.row1 == nil || e.row2 == nil {
-				continue
-			}
-			row1, err := newRowData(e.key, e.row1, t.Key)
-			if err != nil {
-				return nil, fmt.Errorf("row of %s: %w", p.node1, err)
-			}
-			row2, err := newRowData(e.key, e.row2, t.Key)
-			if err != nil {
-				return nil, fmt.Errorf("row of %s: %w", p.node2, err)
-			}
-
-			for _, col := range t.Cols {
-				if slices.Contains(t.Key, col) {
-					continue
-				}
-				val1 := row1.data[col]
-				val2 := row2.data[col]
-				if val1 == nil && val2 != nil {
-					addNullUpdate(updatesByNode, p.node1, row1, col, val2, e.row2)
-				} else if val2 == nil && val1 != nil {
-					addNullUpdate(updatesByNode, p.node2, row2, col, val1, e.row1)
-				}
-			}
-		}
-	}
-
-	return updatesByNode, nil
-}
-
-// newRowData returns the columns of the row of a diff entry, with its key.
-func newRowData(key string, row *diffRow, keyCols []string) (rowData, error) {
-	rowMap := row.columns
-	pkMap := make(map[string]any, len(keyCols))
-	for _, col := range keyCols {
-		val, ok := rowMap[col]
-		if !ok {
-			return rowData{}, fmt.Errorf("primary key column %s not found in row", col)
-		}
-		pkMap[col] = val
-	}
-	return rowData{data: rowMap, pkMap: pkMap, pkKey: key}, nil
-}
-
-func addNullUpdate(updates map[string]map[string]*nullUpdate, nodeName string, row rowData, col string, value any, sourceRow *diffRow) {
-	if value == nil {
-		return
-	}
-
-	if _, ok := updates[nodeName]; !ok {
-		updates[nodeName] = make(map[string]*nullUpdate)
-	}
-
-	nodeUpdates := updates[nodeName]
-	nu, ok := nodeUpdates[row.pkKey]
-	if !ok {
-		nu = &nullUpdate{
-			pkMap:     row.pkMap,
-			columns:   make(map[string]any),
-			sourceRow: sourceRow,
-		}
-		nodeUpdates[row.pkKey] = nu
-	}
-
-	if _, exists := nu.columns[col]; !exists {
-		nu.columns[col] = value
-	}
-}
-
-func (t *TableRepairTask) getFixNullsDryRunOutput(updates map[string]map[string]*nullUpdate) (string, error) {
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("\n######## DRY RUN for table %s (fix-nulls) ########\n\n", t.QualifiedTableName))
-
-	if len(updates) == 0 {
-		sb.WriteString("  No null differences found. No repairs needed.\n")
-		sb.WriteString("\n######## END DRY RUN ########\n")
-		return sb.String(), nil
-	}
-
-	var nodeNames []string
-	for nodeName := range updates {
-		nodeNames = append(nodeNames, nodeName)
-	}
-	sort.Strings(nodeNames)
-
-	for _, nodeName := range nodeNames {
-		nodeUpdates := updates[nodeName]
-		if len(nodeUpdates) == 0 {
-			continue
-		}
-
-		columnSet := make(map[string]struct{})
-		cellCount := 0
-		for _, nu := range nodeUpdates {
-			cellCount += len(nu.columns)
-			for col := range nu.columns {
-				columnSet[col] = struct{}{}
-			}
-		}
-
-		var columns []string
-		for col := range columnSet {
-			columns = append(columns, col)
-		}
-		sort.Strings(columns)
-
-		sb.WriteString(fmt.Sprintf("  Node %s: Would update %d rows (%d column values) across columns [%s].\n",
-			nodeName,
-			len(nodeUpdates),
-			cellCount,
-			strings.Join(columns, ", "),
-		))
-
-		if t.report != nil && cellCount > 0 {
-			t.populateFixNullsReport(nodeName, nodeUpdates, "would_update_rows")
-		}
-	}
-
-	sb.WriteString("\n######## END DRY RUN ########\n")
-	return sb.String(), nil
-}
-
-// populateFixNullsReport adds the NULL fixes of nodeName to the repair report
-// under field.
-func (t *TableRepairTask) populateFixNullsReport(nodeName string, nodeUpdates map[string]*nullUpdate, field string) {
-	if t.report == nil || len(nodeUpdates) == 0 {
-		return
-	}
-
-	rows := make([]map[string]any, 0, len(nodeUpdates))
-	for _, nu := range nodeUpdates {
-		rowEntry := make(map[string]any, len(nu.pkMap)+1)
-		for k, v := range nu.pkMap {
-			rowEntry[k] = v
-		}
-		updatesCopy := make(map[string]any, len(nu.columns))
-		for col, val := range nu.columns {
-			updatesCopy[col] = val
-		}
-		rowEntry["updates"] = updatesCopy
-		rows = append(rows, rowEntry)
-	}
-
-	if _, ok := t.report.Changes[nodeName]; !ok {
-		t.report.Changes[nodeName] = make(map[string]any)
-	}
-	t.report.Changes[nodeName].(map[string]any)[field] = rows
+	return err
 }
 
 // castTypesOf returns the cast types of the columns of the table on
@@ -1204,240 +937,202 @@ func (t *TableRepairTask) runComparisonsAsClient(node string, cmps []textCompari
 	return runComparisons(t.Ctx, tx, cmps)
 }
 
-// runRepair applies the row operations of the repair on each node: first the
-// deletes, then the updates, then the inserts. A failed command does not stop
-// the other commands.
-func (t *TableRepairTask) runRepair(startTime time.Time) error {
+// runRepair applies the row operations of list on each node. A failed command
+// does not stop the other commands; an error that does not come from a row
+// stops the repair.
+func (t *TableRepairTask) runRepair(list *repairOps) error {
 	logger.Info("Starting table repair for %s on cluster %s", t.QualifiedTableName, t.ClusterName)
 	t.FailedOps = nil
 	t.InDoubtOps = nil
 	t.commandSeq = make(map[string]int)
-
-	list, err := buildOps(t)
-	if err != nil {
-		return fmt.Errorf("failed to calculate the row operations: %w", err)
-	}
 	t.recordConflicts(list)
-
-	totalOps := make(map[string]map[string]int) // node -> operation -> applied rows
-
-	for _, nodeName := range list.nodes() {
-		logger.Info("Processing repairs for divergent node: %s", nodeName)
-		if n := len(list.of(nodeName, opSkippedDelete)); n > 0 {
-			logger.Info("%d rows exist only on %s; deletes are skipped", n, nodeName)
-		}
-		if _, err := t.connOf(nodeName); err != nil {
-			return t.finishRepair(startTime, totalOps, []string{err.Error()})
-		}
-		colTypes, err := t.castTypesOf(nodeName)
-		if err != nil {
-			return t.finishRepair(startTime, totalOps, []string{err.Error()})
-		}
-
-		// The deletes run first, then the updates, then the inserts. A
-		// delete or an update can free a value of a unique key that a later
-		// row needs, for example a key that prints in another way but is
-		// equal for the index: -0 and 0, or 1.5 and 1.50.
-		ops := make(map[string]int)
-		for _, kind := range []string{opDelete, opUpdate, opInsert} {
-			kindOps := list.of(nodeName, kind)
-			err = t.applyRows(nodeName, kind, kindOps, colTypes)
-			ops[kind] = len(applied(kindOps))
-			if err != nil {
-				break
-			}
-		}
-		totalOps[nodeName] = ops
-		logger.Info("Applied on %s: %d inserted, %d updated, %d deleted", nodeName, ops[opInsert], ops[opUpdate], ops[opDelete])
-		t.reportNodeChanges(nodeName, list)
-		if err != nil {
-			return t.finishRepair(startTime, totalOps, []string{err.Error()})
+	for _, node := range list.nodes() {
+		if err := t.repairNode(node, list); err != nil {
+			return t.finishRepair(list, err)
 		}
 	}
-
-	return t.finishRepair(startTime, totalOps, nil)
+	return t.finishRepair(list, nil)
 }
 
-// inDoubtRowsOf returns the row operations of nodeName whose commit result is
-// unknown.
-func (t *TableRepairTask) inDoubtRowsOf(nodeName string) []FailedRowOp {
+// repairNode applies the row operations of node: first the deletes, then the
+// updates, then the inserts. A delete or an update can free a value of a
+// unique key that a later row needs, for example a key that prints in another
+// way but is equal for the index: -0 and 0, or 1.5 and 1.50.
+func (t *TableRepairTask) repairNode(node string, list *repairOps) error {
+	logger.Info("Processing repairs for divergent node: %s", node)
+	if n := len(list.of(node, opSkippedDelete)); n > 0 {
+		logger.Info("%d rows exist only on %s; deletes are skipped", n, node)
+	}
+	conn, err := t.connOf(node)
+	if err != nil {
+		return err
+	}
+	colTypes, err := t.castTypesOf(node)
+	if err != nil {
+		return err
+	}
+	for _, kind := range []string{opDelete, opUpdate, opFixNulls, opInsert} {
+		if err = t.applyRows(conn, node, kind, list.of(node, kind), colTypes); err != nil {
+			break
+		}
+	}
+	c := list.appliedOn(node)
+	logger.Info("Applied on %s: %d inserted, %d updated, %d deleted", node, c.inserted, c.updated, c.deleted)
+	return err
+}
+
+// rowsOfNode returns the entries of rows for node.
+func rowsOfNode(rows []FailedRowOp, node string) []FailedRowOp {
 	var out []FailedRowOp
-	for _, f := range t.InDoubtOps {
-		if f.Node == nodeName {
-			out = append(out, f)
+	for _, r := range rows {
+		if r.Node == node {
+			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// failedRowsOf returns the failed row operations of nodeName.
-func (t *TableRepairTask) failedRowsOf(nodeName string) []FailedRowOp {
-	var out []FailedRowOp
-	for _, f := range t.FailedOps {
-		if f.Node == nodeName {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// reportNodeChanges adds the applied and the failed row operations of
-// nodeName to the repair report.
-func (t *TableRepairTask) reportNodeChanges(nodeName string, list *repairOps) {
+// reportNode adds the row operations of node to the repair report: the applied
+// and the failed ones, or, in a dry run, the ones that a repair would do.
+func (t *TableRepairTask) reportNode(node string, list *repairOps) {
 	if t.report == nil {
 		return
 	}
-	changes, ok := t.report.Changes[nodeName].(map[string]any)
-	if !ok {
-		changes = make(map[string]any)
-		t.report.Changes[nodeName] = changes
-	}
-	for field, kind := range map[string]string{"inserted_rows": opInsert, "updated_rows": opUpdate, "deleted_rows": opDelete} {
-		if done := applied(list.of(nodeName, kind)); len(done) > 0 {
-			changes[field] = rowsOf(done)
+	changes := make(map[string]any)
+	for _, f := range []struct {
+		applied, dryRun string
+		kinds           []string
+	}{
+		{"inserted_rows", "would_insert", []string{opInsert}},
+		{"updated_rows", "would_update", []string{opUpdate, opFixNulls}},
+		{"deleted_rows", "would_delete", []string{opDelete}},
+	} {
+		field, ops := f.dryRun, list.of(node, f.kinds...)
+		if !t.DryRun {
+			field, ops = f.applied, applied(ops)
+		}
+		if len(ops) > 0 {
+			changes[field] = rowsOf(ops)
 		}
 	}
-	if failed := t.failedRowsOf(nodeName); len(failed) > 0 {
+	if skipped := list.of(node, opSkippedDelete); len(skipped) > 0 {
+		changes["skipped_deletes"] = rowsOf(skipped)
+	}
+	if t.DryRun {
+		var conflicts []map[string]any
+		for _, op := range list.of(node, opConflict) {
+			conflicts = append(conflicts, map[string]any{"key": t.keyOf(op.row), "reason": op.reason})
+		}
+		if len(conflicts) > 0 {
+			changes["conflicts"] = conflicts
+		}
+	}
+	if failed := rowsOfNode(t.FailedOps, node); len(failed) > 0 {
 		changes["failed_rows"] = failed
 	}
-	if doubt := t.inDoubtRowsOf(nodeName); len(doubt) > 0 {
+	if doubt := rowsOfNode(t.InDoubtOps, node); len(doubt) > 0 {
 		changes["in_doubt_rows"] = doubt
 	}
-	if matches := list.ruleMatches(nodeName); len(matches) > 0 {
+	if matches := list.ruleMatches(node); len(matches) > 0 {
 		changes["rule_matches"] = matches
+	}
+	if len(changes) > 0 {
+		t.report.Changes[node] = changes
 	}
 }
 
-// finishRepair logs the result of a repair. It returns an error if a node
-// could not be repaired or a row operation failed: the status of the task
-// comes from this error.
-func (t *TableRepairTask) finishRepair(startTime time.Time, totalOps map[string]map[string]int, repairErrors []string) error {
-	runTimeStr := fmt.Sprintf("%.3fs", time.Since(startTime).Seconds())
+// finishRepair logs the result of a repair that applied list. It returns an
+// error if stopErr stopped the repair or a row operation failed: the status of
+// the task comes from this error.
+func (t *TableRepairTask) finishRepair(list *repairOps, stopErr error) error {
+	runTime := fmt.Sprintf("%.3fs", time.Since(t.StartedAt).Seconds())
 
-	nodes := make([]string, 0, len(totalOps))
-	for node := range totalOps {
-		nodes = append(nodes, node)
-	}
-	sort.Strings(nodes)
-
-	var summary strings.Builder
-	var repaired []string
-	sums := make(map[string]int)
-	for _, node := range nodes {
-		ops := totalOps[node]
-		failed := len(t.failedRowsOf(node))
-		summary.WriteString(fmt.Sprintf("Node %s: %d inserted, %d updated, %d deleted, %d failed. ",
-			node, ops[opInsert], ops[opUpdate], ops[opDelete], failed))
-		if ops[opInsert]+ops[opUpdate]+ops[opDelete] > 0 {
+	var summary, repaired []string
+	var sum opCounts
+	for _, node := range list.nodes() {
+		c := list.appliedOn(node)
+		failed := len(rowsOfNode(t.FailedOps, node))
+		if c != (opCounts{}) {
 			repaired = append(repaired, node)
+		} else if failed == 0 {
+			continue
 		}
-		for op, n := range ops {
-			sums[op] += n
-		}
+		summary = append(summary, fmt.Sprintf("Node %s: %d inserted, %d updated, %d deleted, %d failed.",
+			node, c.inserted, c.updated, c.deleted, failed))
+		sum.inserted += c.inserted
+		sum.updated += c.updated
+		sum.deleted += c.deleted
 	}
-	t.TaskContext = strings.TrimSpace(summary.String())
+	t.TaskContext = strings.Join(summary, " ")
 
+	var problems []string
+	if stopErr != nil {
+		problems = append(problems, stopErr.Error())
+	}
 	// XXX A repair that ran all its commands but could not apply some rows
 	// ends as FAILED, the same as a repair that could not run at all; a
 	// caller cannot tell the two cases apart by the status.
 	if len(t.FailedOps) > 0 {
-		repairErrors = append(repairErrors, fmt.Sprintf("%d row operations failed", len(t.FailedOps)))
+		problems = append(problems, fmt.Sprintf("%d row operations failed", len(t.FailedOps)))
 	}
-	if len(repairErrors) > 0 {
-		msg := strings.Join(repairErrors, "; ")
-		logger.Error("Repair of %s finished in %s with errors: %s. %s", t.QualifiedTableName, runTimeStr, msg, t.TaskContext)
+	if len(problems) > 0 {
+		msg := strings.Join(problems, "; ")
+		logger.Error("Repair of %s finished in %s with errors: %s. %s", t.QualifiedTableName, runTime, msg, t.TaskContext)
 		t.TaskContext = strings.TrimSpace(msg + ". " + t.TaskContext)
 		return fmt.Errorf("repair of %s failed: %s", t.QualifiedTableName, msg)
 	}
 
 	if len(repaired) > 0 {
 		logger.Info("Repair of %s complete in %s. Nodes %s repaired (%d inserted, %d updated, %d deleted).",
-			t.QualifiedTableName, runTimeStr, strings.Join(repaired, ", "), sums[opInsert], sums[opUpdate], sums[opDelete])
+			t.QualifiedTableName, runTime, strings.Join(repaired, ", "), sum.inserted, sum.updated, sum.deleted)
 	} else {
-		logger.Info("Repair of %s complete in %s. No differences found.", t.QualifiedTableName, runTimeStr)
+		logger.Info("Repair of %s complete in %s. No differences found.", t.QualifiedTableName, runTime)
 	}
 	return nil
 }
 
-// getDryRunOutput generates the dry run message string.
-func getDryRunOutput(task *TableRepairTask) (string, error) {
+// dryRunOutput returns the text that a dry run prints for list.
+func (t *TableRepairTask) dryRunOutput(list *repairOps) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("\n######## DRY RUN for table %s ########\n\n", task.QualifiedTableName))
+	fmt.Fprintf(&sb, "\n######## DRY RUN for table %s ########\n\n", t.QualifiedTableName)
 
-	list, err := buildOps(task)
-	if err != nil {
-		sb.WriteString(fmt.Sprintf("Error calculating changes for dry run: %v\n", err))
-		return sb.String(), err
-	}
-
-	nodeNames := list.nodes()
-	if len(nodeNames) == 0 {
+	nodes := list.nodes()
+	if len(nodes) == 0 {
+		reason := "All nodes are in sync with the source of truth."
 		switch {
-		case task.RepairPlan != nil:
-			sb.WriteString("  All nodes are in sync according to the repair plan. No repairs needed.\n")
-		case task.Bidirectional:
-			sb.WriteString("  No node misses a row that another node has. No repairs needed.\n")
-		default:
-			sb.WriteString("  All nodes are in sync with the source of truth. No repairs needed.\n")
+		case t.FixNulls:
+			reason = "No node has a NULL where another node has a value."
+		case t.Bidirectional:
+			reason = "No node misses a row that another node has."
+		case t.RepairPlan != nil:
+			reason = "All nodes are in sync according to the repair plan."
 		}
+		fmt.Fprintf(&sb, "  %s No repairs needed.\n", reason)
 	}
 
-	for _, nodeName := range nodeNames {
-		inserts, updates, deletes := list.of(nodeName, opInsert), list.of(nodeName, opUpdate), list.of(nodeName, opDelete)
-		skipped := list.of(nodeName, opSkippedDelete)
-		conflicts := list.of(nodeName, opConflict)
-		matches := list.ruleMatches(nodeName)
-
-		if task.report != nil {
-			nodeChanges := make(map[string]any)
-			if len(conflicts) > 0 {
-				var keys []map[string]any
-				for _, op := range conflicts {
-					keys = append(keys, map[string]any{"key": task.keyOf(op.row), "reason": op.reason})
-				}
-				nodeChanges["conflicts"] = keys
-			}
-			if len(inserts) > 0 {
-				nodeChanges["would_insert"] = rowsOf(inserts)
-			}
-			if len(updates) > 0 {
-				nodeChanges["would_update"] = rowsOf(updates)
-			}
-			if len(deletes) > 0 {
-				nodeChanges["would_delete"] = rowsOf(deletes)
-			}
-			if len(skipped) > 0 {
-				nodeChanges["skipped_deletes"] = rowsOf(skipped)
-			}
-			if len(matches) > 0 {
-				nodeChanges["rule_matches"] = matches
-			}
-			task.report.Changes[nodeName] = nodeChanges
+	for _, node := range nodes {
+		fmt.Fprintf(&sb, "  Node %s: Would INSERT %d rows, UPDATE %d rows and DELETE %d rows.\n",
+			node, len(list.of(node, opInsert)), len(list.of(node, opUpdate, opFixNulls)), len(list.of(node, opDelete)))
+		if n := len(list.of(node, opSkippedDelete)); n > 0 {
+			fmt.Fprintf(&sb, "    Additionally, %d rows exist on %s that are not on %s (deletes skipped).\n", n, node, t.SourceOfTruth)
 		}
-
-		sb.WriteString(fmt.Sprintf("  Node %s: Would INSERT %d rows, UPDATE %d rows and DELETE %d rows.\n",
-			nodeName, len(inserts), len(updates), len(deletes)))
-		if len(skipped) > 0 {
-			sb.WriteString(fmt.Sprintf("    Additionally, %d rows exist on %s that are not on %s (deletes skipped).\n", len(skipped), nodeName, task.SourceOfTruth))
+		if n := len(list.of(node, opConflict)); n > 0 {
+			fmt.Fprintf(&sb, "    %d keys get different row operations from different node pairs and would not be repaired.\n", n)
 		}
-		if len(conflicts) > 0 {
-			sb.WriteString(fmt.Sprintf("    %d keys get different row operations from different node pairs and would not be repaired.\n", len(conflicts)))
+		counts := make(map[string]int)
+		for _, rule := range list.ruleMatches(node) {
+			counts[rule]++
 		}
-		if len(matches) > 0 {
-			ruleCounts := make(map[string]int)
-			for _, ruleName := range matches {
-				ruleCounts[ruleName]++
-			}
-			var parts []string
-			for rule, count := range ruleCounts {
-				parts = append(parts, fmt.Sprintf("%s=%d", rule, count))
-			}
-			sort.Strings(parts)
-			sb.WriteString(fmt.Sprintf("    Rule usage: %s\n", strings.Join(parts, ", ")))
+		var usage []string
+		for _, rule := range slices.Sorted(maps.Keys(counts)) {
+			usage = append(usage, fmt.Sprintf("%s=%d", rule, counts[rule]))
+		}
+		if len(usage) > 0 {
+			fmt.Fprintf(&sb, "    Rule usage: %s\n", strings.Join(usage, ", "))
 		}
 	}
 	sb.WriteString("\n######## END DRY RUN ########\n")
-	return sb.String(), nil
+	return sb.String()
 }
 
 // buildOps returns the row operations of the repair in the mode that the
@@ -1445,6 +1140,8 @@ func getDryRunOutput(task *TableRepairTask) (string, error) {
 func buildOps(task *TableRepairTask) (*repairOps, error) {
 	build := sourceOfTruthOps
 	switch {
+	case task.FixNulls:
+		build = nullFixOps
 	case task.RepairPlan != nil:
 		build = planOps
 	case task.Bidirectional:
@@ -1513,6 +1210,40 @@ func missingRowOps(task *TableRepairTask) (*repairOps, error) {
 				return nil, fmt.Errorf("pair %s row %s: %w", p.name, e.key, err)
 			}
 			list.add(&rowOp{node: node, kind: opInsert, key: e.key, row: source.columns, pair: p.name, origin: origin})
+		}
+	}
+	return list, nil
+}
+
+// nullFixOps gives each node the values of the columns that are NULL there and
+// not NULL on the other node of a pair. A row operation sets only these
+// columns.
+func nullFixOps(task *TableRepairTask) (*repairOps, error) {
+	list := newRepairOps()
+	for _, p := range task.diff.pairs {
+		for _, e := range p.entries {
+			if e.row1 == nil || e.row2 == nil {
+				continue
+			}
+			for _, side := range []struct {
+				node           string
+				target, source *diffRow
+			}{{p.node1, e.row1, e.row2}, {p.node2, e.row2, e.row1}} {
+				row := task.keyOf(side.target.columns)
+				for _, col := range task.Cols {
+					if side.target.columns[col] == nil && side.source.columns[col] != nil {
+						row[col] = side.source.columns[col]
+					}
+				}
+				if len(row) == len(task.Key) {
+					continue
+				}
+				origin, err := task.originOf(side.source)
+				if err != nil {
+					return nil, fmt.Errorf("pair %s row %s: %w", p.name, e.key, err)
+				}
+				list.add(&rowOp{node: side.node, kind: opFixNulls, key: e.key, row: row, pair: p.name, origin: origin})
+			}
 		}
 	}
 	return list, nil

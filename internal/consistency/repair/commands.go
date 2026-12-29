@@ -165,13 +165,9 @@ func (t *TableRepairTask) keyOf(row map[string]any) map[string]any {
 // An error that does not come from a row (the connection, the session or
 // transaction setup, the replication origin) stops applyRows: it returns the
 // error and does not record the other rows as failed.
-func (t *TableRepairTask) applyRows(node, kind string, ops []*rowOp, colTypes map[string]string) (err error) {
+func (t *TableRepairTask) applyRows(conn *pgxpool.Conn, node, kind string, ops []*rowOp, colTypes map[string]string) (err error) {
 	if len(ops) == 0 {
 		return nil
-	}
-	conn, err := t.connOf(node)
-	if err != nil {
-		return err
 	}
 	sessionOrigin := ""
 	defer func() {
@@ -387,10 +383,9 @@ func logFailedCommand(node, kind string, ops []*rowOp, reason string) {
 		kind, len(ops), node, reason, strings.Join(keys, ", "), more)
 }
 
-// recordConflicts records the conflicts of the list in FailedOps, logs their
-// keys and adds them to the repair report. They are known before any command
-// runs, so the report has them even if a later setup error stops the repair
-// before it reaches their node.
+// recordConflicts records the conflicts of the list in FailedOps and logs
+// their keys. They are known before any command runs, so they are recorded
+// also if a later setup error stops the repair before it reaches their node.
 func (t *TableRepairTask) recordConflicts(list *repairOps) {
 	for _, node := range list.nodes() {
 		conflicts := list.of(node, opConflict)
@@ -401,6 +396,5 @@ func (t *TableRepairTask) recordConflicts(list *repairOps) {
 			t.FailedOps = append(t.FailedOps, FailedRowOp{Node: node, Operation: opConflict, Key: t.keyOf(op.row), Reason: op.reason})
 		}
 		logFailedCommand(node, opConflict, conflicts, "node pairs give different row operations")
-		t.reportNodeChanges(node, list)
 	}
 }

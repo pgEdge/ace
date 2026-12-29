@@ -142,6 +142,11 @@ func TestOneOperationPerKey(t *testing.T) {
 		{"delete and insert, then a third pair",
 			[]*rowOp{op("n1/n2", opDelete, a), op("n2/n3", opInsert, b), op("n2/n4", opInsert, b)},
 			opConflict, "node pairs n1/n2 and n2/n3 give different row operations for this key: delete and insert"},
+		{"two NULL fixes that merge, then a third with another value",
+			[]*rowOp{op("n1/n2", opFixNulls, map[string]any{"id": 1, "a": "x"}),
+				op("n2/n3", opFixNulls, map[string]any{"id": 1, "b": "y"}),
+				op("n2/n4", opFixNulls, map[string]any{"id": 1, "b": "z"})},
+			opConflict, "node pairs n1/n2, n2/n3 and n2/n4 give different values for the NULL in column b of this key"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +166,7 @@ func TestOneOperationPerKey(t *testing.T) {
 	list.add(op("n2/n3", opInsert, a))
 	task.report = &RepairReport{Changes: map[string]any{}}
 	task.recordConflicts(list)
+	task.reportNode("n2", list)
 	want := []FailedRowOp{{
 		Node:      "n2",
 		Operation: opConflict,
@@ -323,6 +329,82 @@ func TestBidirectionalOpsOfThreeNodes(t *testing.T) {
 	list, err = buildOps(task)
 	require.NoError(t, err)
 	require.Equal(t, []string{"n3 insert 1"}, opNames(list))
+}
+
+// TestNullFixesOfThreeNodes checks --fix-nulls for a row of n1 with NULLs that
+// n2 and n3 can fill.
+func TestNullFixesOfThreeNodes(t *testing.T) {
+	fix := func(n1, n2, n3 *diffRow) *rowOp {
+		task := threeNodeTask(n1, n2, n3)
+		task.FixNulls, task.PreserveOrigin = true, true
+		list, err := buildOps(task)
+		require.NoError(t, err)
+		return list.byNode["n1"]["1"]
+	}
+	null := testRow(nil, nil, "local")
+
+	// Both rows give the same values, and only one of them has an origin.
+	op := fix(null, testRow("x", nil, "local"), testRow("x", nil, "n2"))
+	require.Equal(t, opFixNulls, op.kind)
+	require.Equal(t, map[string]any{"id": "1", "a": "x"}, op.row)
+	require.Equal(t, "n2", op.origin.node)
+
+	// Each node gives one column: one update without an origin, because the
+	// origins differ.
+	op = fix(null, testRow("x", nil, "n2"), testRow(nil, "y", "n3"))
+	require.Equal(t, opFixNulls, op.kind)
+	require.Equal(t, map[string]any{"id": "1", "a": "x", "b": "y"}, op.row)
+	require.Equal(t, rowOrigin{}, op.origin)
+	op = fix(null, testRow("x", nil, "n3"), testRow(nil, "y", "n3"))
+	require.Equal(t, "n3", op.origin.node)
+
+	// Two values for one column: the row is not changed, also not in the
+	// column that has one value.
+	op = fix(null, testRow("x", nil, "local"), testRow("z", "y", "local"))
+	require.Equal(t, opConflict, op.kind)
+	require.Equal(t, "node pairs n1/n2 and n1/n3 give different values for the NULL in column a of this key", op.reason)
+
+	// A value that is not NULL is not changed.
+	require.Nil(t, fix(testRow("w", nil, "local"), testRow("x", nil, "local"), testRow("z", nil, "local")))
+}
+
+// TestDryRunOutputAndReport checks that a dry run prints and reports the row
+// operations by node in the same form in every mode, and that a dry run
+// without row operations says why.
+func TestDryRunOutputAndReport(t *testing.T) {
+	run := func(task *TableRepairTask) string {
+		task.DryRun = true
+		task.report = &RepairReport{Changes: map[string]any{}}
+		list, err := buildOps(task)
+		require.NoError(t, err)
+		for _, node := range list.nodes() {
+			task.reportNode(node, list)
+		}
+		return task.dryRunOutput(list)
+	}
+
+	task := threeNodeTask(testRow(nil, "b", "local"), testRow("x", nil, "local"), testRow("y", "b", "local"))
+	task.FixNulls = true
+	out := run(task)
+	require.Contains(t, out, "Node n1: Would INSERT 0 rows, UPDATE 0 rows and DELETE 0 rows.\n    1 keys get different row operations")
+	require.Contains(t, out, "Node n2: Would INSERT 0 rows, UPDATE 1 rows and DELETE 0 rows.")
+	require.Equal(t, map[string]any{
+		"n1": map[string]any{"conflicts": []map[string]any{{"key": map[string]any{"id": "1"},
+			"reason": "node pairs n1/n2 and n1/n3 give different values for the NULL in column a of this key"}}},
+		"n2": map[string]any{"would_update": []map[string]any{{"id": "1", "b": "b"}}},
+	}, task.report.Changes)
+
+	task = threeNodeTask(testRow("x", nil, "local"), nil, nil)
+	task.diff.pairs = task.diff.pairs[:1]
+	task.Bidirectional = true
+	require.Contains(t, run(task), "Node n2: Would INSERT 1 rows, UPDATE 0 rows and DELETE 0 rows.")
+	require.Equal(t, map[string]any{"n2": map[string]any{"would_insert": []map[string]any{{"id": "1", "a": "x", "b": nil}}}}, task.report.Changes)
+
+	task = threeNodeTask(testRow("x", nil, "local"), testRow("y", nil, "local"), nil)
+	task.diff.pairs = task.diff.pairs[:1]
+	task.Bidirectional = true
+	require.Contains(t, run(task), "No node misses a row that another node has. No repairs needed.")
+	require.Empty(t, task.report.Changes)
 }
 
 // TestSourceOfTruthIsNeeded checks which modes need a source of truth.
