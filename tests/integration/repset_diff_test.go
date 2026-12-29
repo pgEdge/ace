@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/consistency/diff"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -301,8 +302,8 @@ func TestRepsetDiff_MultipleTables(t *testing.T) {
 // file_fdw partition in the replication set. spock.repset_add_table on the
 // parent adds the parent and every partition, so the set holds a partitioned
 // parent whose tree contains a foreign relation, the foreign partition itself,
-// and a heap partition. repset-diff must skip the first two and diff the
-// rest, instead of failing the whole run on the parent.
+// and a heap partition. repset-diff must compare the heap partition and leave
+// the foreign one out, instead of failing the run on the parent.
 func TestRepsetDiff_SkipsForeignRelations(t *testing.T) {
 	ctx := context.Background()
 	// The default set replicates UPDATE and DELETE and so demands a replica
@@ -365,21 +366,21 @@ func TestRepsetDiff_SkipsForeignRelations(t *testing.T) {
 	control := createRepsetDiffTable(t, "rs_fdw_control", repsetName, true)
 
 	task := newTestRepsetDiffTask(repsetName)
+	task.RunSummary = &utils.RunSummary{}
 	require.NoError(t, diff.Run(task), "repset-diff must not fail because the set contains a partitioned parent with a foreign partition")
 
 	files := repsetDiffFilesForTable(t, "rs_fdw_control")
 	require.Len(t, files, 1, "the control table should still be diffed: %s", control)
+	assert.Equal(t, utils.RunCounts{Compared: 2, Identical: 1, Different: 1}, task.RunSummary.Counts, "the run must compare the heap partition and the control table")
 	assert.Empty(t, repsetDiffFilesForTable(t, "rs_part_parent"), "the parent must be skipped, not diffed")
 	assert.Empty(t, repsetDiffFilesForTable(t, "rs_part_fdw"), "the foreign partition must be skipped, not diffed")
 }
 
-// TestRepsetDiff_SkipsRelationUnsupportedOnOneNode covers a layout that
-// differs between nodes: the partitioned parent has a foreign partition on
-// node 1 only, and a heap partition alone on node 2. Discovery on node 2
-// sees an ordinary partitioned table; discovery on node 1 refuses it. The
-// relation must be left out everywhere, not diffed across both nodes and
-// failed by the pre-check on node 1.
-func TestRepsetDiff_SkipsRelationUnsupportedOnOneNode(t *testing.T) {
+// TestRepsetDiff_ForeignPartitionOnOneNode covers a layout that differs
+// between nodes: the partitioned parent has a foreign partition on node 1
+// only, and a heap partition alone on node 2. The heap partition, which both
+// nodes have, must be compared, and the foreign one left out.
+func TestRepsetDiff_ForeignPartitionOnOneNode(t *testing.T) {
 	ctx := context.Background()
 	const repsetName = "default_insert_only"
 	parent := fmt.Sprintf("%s.rs_mixed_parent", testSchema)
@@ -405,7 +406,9 @@ func TestRepsetDiff_SkipsRelationUnsupportedOnOneNode(t *testing.T) {
 			_, err := pool.Exec(ctx, s)
 			require.NoError(t, err, "statement: %s", s)
 		}
-		_, err := pool.Exec(ctx, fmt.Sprintf(`SELECT spock.repset_add_table('%s', '%s');`, repsetName, parent))
+		// The set gets the parent only, so the run finds the heap partition
+		// by the tree of the parent.
+		_, err := pool.Exec(ctx, fmt.Sprintf(`SELECT spock.repset_add_table('%s', '%s', include_partitions := false);`, repsetName, parent))
 		require.NoError(t, err, "add partitioned parent to repset")
 	}
 	t.Cleanup(func() {
@@ -420,8 +423,10 @@ func TestRepsetDiff_SkipsRelationUnsupportedOnOneNode(t *testing.T) {
 	control := createRepsetDiffTable(t, "rs_mixed_control", repsetName, true)
 
 	task := newTestRepsetDiffTask(repsetName)
-	require.NoError(t, diff.Run(task), "a relation refused on one node must be left out, not fail the run")
+	task.RunSummary = &utils.RunSummary{}
+	require.NoError(t, diff.Run(task), "a foreign partition on one node must not fail the run")
 
 	require.Len(t, repsetDiffFilesForTable(t, "rs_mixed_control"), 1, "the control table should still be diffed: %s", control)
+	assert.Equal(t, utils.RunCounts{Compared: 2, Identical: 1, Different: 1}, task.RunSummary.Counts, "the run must compare the heap partition and the control table")
 	assert.Empty(t, repsetDiffFilesForTable(t, "rs_mixed_parent"), "the parent must be skipped on every node")
 }

@@ -16,9 +16,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
+	"github.com/pgedge/ace/db/queries"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
@@ -47,11 +47,14 @@ type TableSetCommand struct {
 	// blockmap, if it has one. Otherwise the run reads the whole table.
 	UseBlockLists bool
 
+	// skipTablesList has the entries of SkipTables and SkipFile.
 	skipTablesList []string
 	// tableList has the tables that all nodes have, and missingTables the
-	// tables that only some of them have.
-	tableList     []string
+	// tables that only some of them have. skip has the tables of the list
+	// that the run leaves out.
+	tableList     []queries.QualifiedName
 	missingTables []MissingTableInfo
+	skip          map[queries.QualifiedName]bool
 }
 
 // newTableSetCommand returns a command of the given task type with a new task
@@ -95,12 +98,6 @@ func (c *TableSetCommand) parseSkipList() error {
 	return nil
 }
 
-// skipsTable reports whether the user asked to skip the table name. The name
-// has the same form as the names of tableList.
-func (c *TableSetCommand) skipsTable(name string) bool {
-	return slices.Contains(c.skipTablesList, name)
-}
-
 // newTableDiff returns the table-diff of one table with the options of c.
 // table is the full name of the table.
 func (c *TableSetCommand) newTableDiff(table string) *TableDiffTask {
@@ -138,12 +135,12 @@ func (c *TableSetCommand) checkTableDiff(cfg *config.Config, schema string) erro
 }
 
 // diffTables runs a table-diff for each table of tableList, prints a summary
-// and returns the outcome of the tables. prefix makes a full table name from
-// a name of the list. title names the command and target the set of tables in
-// the summary.
-func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary, error) {
+// and returns the outcome of the tables. title names the command and target
+// the set of tables in the summary.
+func (c *TableSetCommand) diffTables(title, target string) (DiffSummary, error) {
 	var skippedTables []string
 	var summary DiffSummary
+	filtered := false
 
 	for _, name := range c.tableList {
 		// When the context of the command is done, for example after a
@@ -152,8 +149,8 @@ func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary,
 			break
 		}
 
-		table := prefix + name
-		if c.skipsTable(name) {
+		table := name.String()
+		if c.skip[name] {
 			if !c.QuietMode {
 				logger.Info("Skipping table: %s", table)
 			}
@@ -165,6 +162,12 @@ func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary,
 		}
 
 		task := c.newTableDiff(table)
+		// The rows that a filter selects can be in a part of the tables only,
+		// so a filter with no rows in one table is not an error of this table.
+		task.FilterMayBeEmpty = true
+		// The comparison by block lists puts its own filter into the task, so
+		// the filter of the user is checked before it.
+		filtered = task.hasRowFilter()
 		err := c.diffTable(task)
 		// A table can be compared without some of the data it needs. The
 		// comparison then has a result, but it is not complete.
@@ -192,6 +195,12 @@ func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary,
 	summaryErr := summary.PrintAndFinalize(title, target)
 	if cause := stopCause(c.Ctx); cause != nil {
 		return summary, fmt.Errorf("%s stopped before all tables were compared: %w", strings.ToLower(title), cause)
+	}
+	// The rows that the filter selects can be in a table that the run did not
+	// compare, so nothing is known about the filter when there is one.
+	allCompared := len(summary.MissingTables) == 0 && len(summary.UnreadableTables) == 0
+	if summaryErr == nil && filtered && allCompared && len(summary.MatchedTables) > 0 && summary.rowsChecked+summary.RowsDifferent == 0 {
+		return summary, fmt.Errorf("table filter produced no rows in %s", target)
 	}
 	return summary, summaryErr
 }

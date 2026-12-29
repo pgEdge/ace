@@ -68,7 +68,8 @@ func (t *RelationTree) ForeignRelations() []string {
 
 // HeapLeaves lists the relations that actually store rows: the root if it is
 // a heap table, then every heap descendant. Partitioned relations hold no
-// rows and are skipped; foreign relations are skipped.
+// rows and are skipped; foreign relations are skipped. It is the one rule
+// that turns the name of a table into the tables that ACE reads.
 func (t *RelationTree) HeapLeaves() []RelationInfo {
 	var out []RelationInfo
 	if t.Root.RelKind == "r" {
@@ -87,45 +88,58 @@ func (t *RelationTree) IsInherited() bool {
 	return len(t.Descendants) > 0
 }
 
-// GetRelationTree runs the recursive pg_inherits query for schema.table.
-// It returns nil, nil when the table does not exist. A relation reachable
-// through more than one parent (multiple inheritance) is listed once.
+// GetRelationTree returns the tree of schema.table. It returns nil, nil when
+// the table does not exist.
 func GetRelationTree(ctx context.Context, db DBQuerier, schema, table string) (*RelationTree, error) {
-	sql, err := RenderSQL(SQLTemplates.GetRelationTree, nil)
+	trees, err := GetRelationTrees(ctx, db, []QualifiedName{{Schema: schema, Name: table}})
 	if err != nil {
-		return nil, fmt.Errorf("failed to render GetRelationTree SQL: %w", err)
+		return nil, err
 	}
-	// The query text is a fixed template; schema and table travel as bind
-	// parameters, so nothing from the caller is spliced into the SQL.
-	rows, err := db.Query(ctx, sql, schema, table) // nosemgrep
+	return trees[0], nil
+}
+
+// GetRelationTrees returns the tree of each of tables, in the same order, or
+// nil for a table that does not exist. A relation reachable through more than
+// one parent (multiple inheritance) is in a tree once.
+func GetRelationTrees(ctx context.Context, db DBQuerier, tables []QualifiedName) ([]*RelationTree, error) {
+	trees := make([]*RelationTree, len(tables))
+	if len(tables) == 0 {
+		return trees, nil
+	}
+	sql, err := RenderSQL(SQLTemplates.GetRelationTrees, nil)
 	if err != nil {
-		return nil, fmt.Errorf("query to get relation tree for %s.%s failed: %w", schema, table, err)
+		return nil, fmt.Errorf("failed to render GetRelationTrees SQL: %w", err)
+	}
+	schemas, names := make([]string, len(tables)), make([]string, len(tables))
+	for i, t := range tables {
+		schemas[i], names[i] = t.Schema, t.Name
+	}
+	// The query text is a fixed template; the names travel as bind
+	// parameters, so nothing from the caller is spliced into the SQL.
+	rows, err := db.Query(ctx, sql, schemas, names) // nosemgrep
+	if err != nil {
+		return nil, fmt.Errorf("query to get the relation trees of %d table(s) failed: %w", len(tables), err)
 	}
 	defer rows.Close()
 
-	var relations []RelationInfo
+	relations := make([][]RelationInfo, len(tables))
 	for rows.Next() {
+		var ord int64
 		var r RelationInfo
-		if err := rows.Scan(&r.Schema, &r.Name, &r.RelKind, &r.Depth, &r.Parent); err != nil {
+		if err := rows.Scan(&ord, &r.Schema, &r.Name, &r.RelKind, &r.Depth, &r.Parent); err != nil {
 			return nil, fmt.Errorf("failed to scan relation tree row: %w", err)
 		}
-		relations = append(relations, r)
+		relations[ord-1] = append(relations[ord-1], r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating relation tree rows: %w", err)
 	}
-	tree, err := buildRelationTree(relations)
-	if err != nil {
-		return nil, fmt.Errorf("relation tree for %s.%s: %w", schema, table, err)
+	for i := range tables {
+		if trees[i], err = buildRelationTree(relations[i]); err != nil {
+			return nil, fmt.Errorf("relation tree for %s: %w", tables[i], err)
+		}
 	}
-	return tree, nil
-}
-
-// relationKey identifies a relation by its separate schema and name so that
-// "a"."b.c" and "a.b"."c" never collide the way their dotted rendering does.
-type relationKey struct {
-	schema string
-	name   string
+	return trees, nil
 }
 
 // buildRelationTree folds the query's rows, ordered by depth with the root
@@ -133,9 +147,9 @@ type relationKey struct {
 // through several parents) is kept once. It returns nil, nil for no rows.
 func buildRelationTree(relations []RelationInfo) (*RelationTree, error) {
 	var tree *RelationTree
-	seen := make(map[relationKey]bool)
+	seen := make(map[QualifiedName]bool)
 	for _, r := range relations {
-		key := relationKey{schema: r.Schema, name: r.Name}
+		key := QualifiedName{Schema: r.Schema, Name: r.Name}
 		if r.Depth == 0 {
 			tree = &RelationTree{Root: r}
 			seen[key] = true

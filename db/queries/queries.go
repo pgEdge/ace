@@ -1015,7 +1015,7 @@ func getRelationsInSchema(ctx context.Context, db DBQuerier, schema, kind string
 }
 
 // GetTablesInSchema lists the heap and partitioned tables in a schema.
-// Partitions are heap tables, so they are listed too.
+// Partitions are tables too, so they are listed on their own.
 func GetTablesInSchema(ctx context.Context, db DBQuerier, schema string) ([]string, error) {
 	return getRelationsInSchema(ctx, db, schema, "tables", []string{"r", "p"})
 }

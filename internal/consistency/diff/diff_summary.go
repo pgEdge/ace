@@ -16,12 +16,15 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pgedge/ace/db/queries"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/logger"
 )
 
-// MissingTableInfo records a table that was not found on every node.
+// MissingTableInfo records a table that was not found on every node. Table is
+// name in the form for the report, with quotes where the name needs them.
 type MissingTableInfo struct {
+	name        queries.QualifiedName
 	Table       string   `json:"table"`        // schema-qualified table name
 	PresentOn   []string `json:"present_on"`   // node names where the table exists
 	MissingFrom []string `json:"missing_from"` // node names where the table does not exist
@@ -51,6 +54,8 @@ type DiffSummary struct {
 	// RowsDifferent the number of differing rows of all tables.
 	ResultDirs    []string
 	RowsDifferent int64
+	// rowsChecked is the number of rows that the comparisons read.
+	rowsChecked int64
 }
 
 // SkipIfUnreadable records table as skipped when err says the user cannot
@@ -80,6 +85,7 @@ func (s *DiffSummary) AddCompared(table string, td *TableDiffTask) {
 	if td.DiffResultDir != "" {
 		s.ResultDirs = append(s.ResultDirs, td.DiffResultDir)
 	}
+	s.rowsChecked += td.DiffResult.Summary.TotalRowsChecked
 	for _, n := range td.DiffResult.Summary.DiffRowsCount {
 		s.RowsDifferent += int64(n)
 	}

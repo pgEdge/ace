@@ -84,9 +84,9 @@ type TableDiffTask struct {
 	QualifiedTableName string
 	BaseTable          string
 
-	// FilterMayBeEmpty is set when ACE built TableFilter itself: a filter
-	// with no rows on a node then means that the rows are missing there,
-	// not that the filter is wrong.
+	// FilterMayBeEmpty is set when a filter with no rows does not mean that
+	// the filter is wrong: ACE built TableFilter itself, or the table is one
+	// of many tables that the run compares with the filter.
 	FilterMayBeEmpty bool
 
 	EffectiveFilter string
@@ -383,6 +383,12 @@ func (t *TableDiffTask) estimateRowCount(pool *pgxpool.Pool, nodeName string) (i
 	}
 
 	return extractPlanRowEstimate(planJSON)
+}
+
+// hasRowFilter reports whether an option of the user selects a part of the
+// rows.
+func (t *TableDiffTask) hasRowFilter() bool {
+	return strings.TrimSpace(t.TableFilter) != "" || t.AgainstOrigin != "" || t.Until != ""
 }
 
 func (t *TableDiffTask) ensureFilterHasRows(pool *pgxpool.Pool, nodeName string) error {
@@ -1141,7 +1147,8 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 		return fmt.Errorf("failed to build block-hash SQL: %w", err)
 	}
 
-	var maxCount int64
+	// The planner can estimate 0 rows for a filter that no row can match.
+	maxCount := int64(-1)
 	var maxNode string
 
 	for name, pool := range pools {
@@ -1155,9 +1162,6 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 			maxCount = count
 			maxNode = name
 		}
-	}
-	if maxNode == "" {
-		return fmt.Errorf("unable to determine node with highest row count (or any row counts)")
 	}
 	if err := t.ensureFilterHasRows(pools[maxNode], maxNode); err != nil {
 		return err
