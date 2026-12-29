@@ -51,14 +51,14 @@ func TestRepairStopsOnSetupError(t *testing.T) {
 	t.Run("source_of_truth", func(t *testing.T) {
 		task := nodeFailureTask()
 		task.SourceOfTruth = "n1"
-		err := task.runUnidirectionalRepair(time.Now())
+		err := task.runRepair(time.Now())
 		require.ErrorContains(t, err, "no connection to node n2")
 		require.Empty(t, task.FailedOps)
 	})
 	t.Run("bidirectional", func(t *testing.T) {
 		task := nodeFailureTask()
 		task.Bidirectional = true
-		err := task.runBidirectionalRepair()
+		err := task.runRepair(time.Now())
 		require.ErrorContains(t, err, "no connection to node n1")
 		require.Empty(t, task.FailedOps)
 	})

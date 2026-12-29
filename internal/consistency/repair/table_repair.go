@@ -343,7 +343,7 @@ func (tr *TableRepairTask) checkIfSourceOfTruthIsNeeded() bool {
 	}
 	casesNotNeeded := []bool{
 		tr.FixNulls,
-		tr.Bidirectional && tr.InsertOnly,
+		tr.Bidirectional,
 	}
 
 	for _, skip := range casesNotNeeded {
@@ -434,7 +434,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("diff file indicates an origin-scoped comparison (--against-origin); re-run table-repair with --recovery-mode (source_of_truth is then optional)")
 	}
 	if t.checkIfSourceOfTruthIsNeeded() && t.SourceOfTruth == "" {
-		return fmt.Errorf("source_of_truth is required unless --fix-nulls or --bidirectional is specified")
+		return fmt.Errorf("source_of_truth is required unless --fix-nulls, --bidirectional or --repair-plan is specified")
 	}
 
 	if strings.TrimSpace(t.RepairPlanPath) != "" {
@@ -876,11 +876,7 @@ func (t *TableRepairTask) repair() error {
 		return nil
 	}
 
-	if t.Bidirectional {
-		return t.runBidirectionalRepair()
-	}
-
-	return t.runUnidirectionalRepair(t.StartedAt)
+	return t.runRepair(t.StartedAt)
 }
 
 type rowData struct {
@@ -1208,10 +1204,10 @@ func (t *TableRepairTask) runComparisonsAsClient(node string, cmps []textCompari
 	return runComparisons(t.Ctx, tx, cmps)
 }
 
-// runUnidirectionalRepair applies on each node the row operations of the
-// source of truth or of the repair plan: first the deletes, then the updates,
-// then the inserts. A failed command does not stop the other commands.
-func (t *TableRepairTask) runUnidirectionalRepair(startTime time.Time) error {
+// runRepair applies the row operations of the repair on each node: first the
+// deletes, then the updates, then the inserts. A failed command does not stop
+// the other commands.
+func (t *TableRepairTask) runRepair(startTime time.Time) error {
 	logger.Info("Starting table repair for %s on cluster %s", t.QualifiedTableName, t.ClusterName)
 	t.FailedOps = nil
 	t.InDoubtOps = nil
@@ -1363,230 +1359,96 @@ func (t *TableRepairTask) finishRepair(startTime time.Time, totalOps map[string]
 	return nil
 }
 
-// runBidirectionalRepair inserts on each node of a pair the rows that only
-// the other node has. Rows that both nodes have are not changed.
-func (t *TableRepairTask) runBidirectionalRepair() error {
-	startTime := time.Now()
-	logger.Info("Starting bidirectional table repair for %s on cluster %s", t.QualifiedTableName, t.ClusterName)
-	t.FailedOps = nil
-	t.InDoubtOps = nil
-	t.commandSeq = make(map[string]int)
-
-	totalOps := make(map[string]int)
-	var repairErrors []string
-
-pairs:
-	for _, p := range t.diff.pairs {
-		nodePairKey, node1Name, node2Name := p.name, p.node1, p.node2
-		logger.Info("Processing node pair: %s/%s", node1Name, node2Name)
-
-		// A row that only one node has is inserted on the other node.
-		inserts := make(map[string][]*rowOp)
-		for _, e := range p.entries {
-			node, source := node1Name, e.row2
-			if e.row2 == nil {
-				node, source = node2Name, e.row1
-			} else if e.row1 != nil {
-				continue
-			}
-			origin, err := t.originOf(source)
-			if err != nil {
-				return fmt.Errorf("row %s: %w", e.key, err)
-			}
-			inserts[node] = append(inserts[node], &rowOp{node: node, kind: opInsert, key: e.key, row: source.columns, origin: origin})
-		}
-
-		for _, node := range []string{node1Name, node2Name} {
-			if len(inserts[node]) == 0 {
-				continue
-			}
-			// FailedOps holds the failures of all node pairs so far; this pair
-			// reports only the ones that its own inserts add.
-			before := len(t.FailedOps)
-			err := t.performBirectionalInserts(node, inserts[node])
-			done := applied(inserts[node])
-			totalOps[node] += len(done)
-			if t.report != nil {
-				if _, ok := t.report.Changes[nodePairKey]; !ok {
-					t.report.Changes[nodePairKey] = make(map[string]any)
-				}
-				changeMap := t.report.Changes[nodePairKey].(map[string]any)
-				nodeChanges := map[string]any{"inserted_rows": rowsOf(done)}
-				if failed := t.FailedOps[before:]; len(failed) > 0 {
-					nodeChanges["failed_rows"] = failed
-				}
-				if doubt := t.inDoubtRowsOf(node); len(doubt) > 0 {
-					nodeChanges["in_doubt_rows"] = doubt
-				}
-				changeMap[node] = nodeChanges
-			}
-			if err != nil {
-				repairErrors = append(repairErrors, fmt.Sprintf("inserts failed for %s: %v", node, err))
-				break pairs
-			}
-		}
-	}
-
-	ops := make(map[string]map[string]int, len(totalOps))
-	for node, n := range totalOps {
-		ops[node] = map[string]int{opInsert: n}
-	}
-	return t.finishRepair(startTime, ops, repairErrors)
-}
-
-// performBirectionalInserts runs the inserts of nodeName. It returns an error
-// if it cannot start or if applyRows stops.
-func (t *TableRepairTask) performBirectionalInserts(nodeName string, inserts []*rowOp) error {
-	if _, err := t.connOf(nodeName); err != nil {
-		return err
-	}
-	colTypes, err := t.castTypesOf(nodeName)
-	if err != nil {
-		return err
-	}
-	err = t.applyRows(nodeName, opInsert, inserts, colTypes)
-	logger.Info("Executed %d insert operations on %s", len(applied(inserts)), nodeName)
-	return err
-}
-
 // getDryRunOutput generates the dry run message string.
 func getDryRunOutput(task *TableRepairTask) (string, error) {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("\n######## DRY RUN for table %s ########\n\n", task.QualifiedTableName))
 
-	if task.Bidirectional {
-		// TODO: Need to ensure that no more than 2 nodes are specified for bidirectional repair
-		// Or we just leave it as a footgun, but warn in the docs.
-		anyInserts := false
-		for _, p := range task.diff.pairs {
-			nodePairKey, node1Name, node2Name := p.name, p.node1, p.node2
-			insertsForNode1 := make(map[string]*diffRow)
-			insertsForNode2 := make(map[string]*diffRow)
-			for _, e := range p.entries {
-				switch {
-				case e.row1 == nil:
-					insertsForNode1[e.key] = e.row2
-				case e.row2 == nil:
-					insertsForNode2[e.key] = e.row1
-				}
-			}
+	list, err := buildOps(task)
+	if err != nil {
+		sb.WriteString(fmt.Sprintf("Error calculating changes for dry run: %v\n", err))
+		return sb.String(), err
+	}
 
-			if len(insertsForNode1) > 0 || len(insertsForNode2) > 0 {
-				anyInserts = true
-				sb.WriteString(fmt.Sprintf("  Node Pair '%s/%s':\n", node1Name, node2Name))
-				if len(insertsForNode2) > 0 {
-					sb.WriteString(fmt.Sprintf("    - Would INSERT %d rows from %s into %s.\n", len(insertsForNode2), node1Name, node2Name))
-				}
-				if len(insertsForNode1) > 0 {
-					sb.WriteString(fmt.Sprintf("    - Would INSERT %d rows from %s into %s.\n", len(insertsForNode1), node2Name, node1Name))
-				}
-
-				if task.report != nil {
-					reportChanges := make(map[string]any)
-					if len(insertsForNode2) > 0 {
-						rows := make([]map[string]any, 0, len(insertsForNode2))
-						for _, row := range insertsForNode2 {
-							rows = append(rows, row.columns)
-						}
-						reportChanges[fmt.Sprintf("would_insert_into_%s", node2Name)] = rows
-					}
-					if len(insertsForNode1) > 0 {
-						rows := make([]map[string]any, 0, len(insertsForNode1))
-						for _, row := range insertsForNode1 {
-							rows = append(rows, row.columns)
-						}
-						reportChanges[fmt.Sprintf("would_insert_into_%s", node1Name)] = rows
-					}
-					task.report.Changes[nodePairKey] = reportChanges
-				}
-			}
+	nodeNames := list.nodes()
+	if len(nodeNames) == 0 {
+		switch {
+		case task.RepairPlan != nil:
+			sb.WriteString("  All nodes are in sync according to the repair plan. No repairs needed.\n")
+		case task.Bidirectional:
+			sb.WriteString("  No node misses a row that another node has. No repairs needed.\n")
+		default:
+			sb.WriteString("  All nodes are in sync with the source of truth. No repairs needed.\n")
 		}
+	}
 
-		if !anyInserts {
-			sb.WriteString("  All nodes are in sync. No repairs needed.\n")
-		}
+	for _, nodeName := range nodeNames {
+		inserts, updates, deletes := list.of(nodeName, opInsert), list.of(nodeName, opUpdate), list.of(nodeName, opDelete)
+		skipped := list.of(nodeName, opSkippedDelete)
+		conflicts := list.of(nodeName, opConflict)
+		matches := list.ruleMatches(nodeName)
 
-	} else {
-		list, err := buildOps(task)
-		if err != nil {
-			sb.WriteString(fmt.Sprintf("Error calculating changes for dry run: %v\n", err))
-			return sb.String(), err
-		}
-
-		nodeNames := list.nodes()
-		if len(nodeNames) == 0 {
-			if task.RepairPlan != nil {
-				sb.WriteString("  All nodes are in sync according to the repair plan. No repairs needed.\n")
-			} else {
-				sb.WriteString("  All nodes are in sync with the source of truth. No repairs needed.\n")
-			}
-		}
-
-		for _, nodeName := range nodeNames {
-			inserts, updates, deletes := list.of(nodeName, opInsert), list.of(nodeName, opUpdate), list.of(nodeName, opDelete)
-			skipped := list.of(nodeName, opSkippedDelete)
-			conflicts := list.of(nodeName, opConflict)
-			matches := list.ruleMatches(nodeName)
-
-			if task.report != nil {
-				nodeChanges := make(map[string]any)
-				if len(conflicts) > 0 {
-					var keys []map[string]any
-					for _, op := range conflicts {
-						keys = append(keys, map[string]any{"key": task.keyOf(op.row), "reason": op.reason})
-					}
-					nodeChanges["conflicts"] = keys
-				}
-				if len(inserts) > 0 {
-					nodeChanges["would_insert"] = rowsOf(inserts)
-				}
-				if len(updates) > 0 {
-					nodeChanges["would_update"] = rowsOf(updates)
-				}
-				if len(deletes) > 0 {
-					nodeChanges["would_delete"] = rowsOf(deletes)
-				}
-				if len(skipped) > 0 {
-					nodeChanges["skipped_deletes"] = rowsOf(skipped)
-				}
-				if len(matches) > 0 {
-					nodeChanges["rule_matches"] = matches
-				}
-				task.report.Changes[nodeName] = nodeChanges
-			}
-
-			sb.WriteString(fmt.Sprintf("  Node %s: Would INSERT %d rows, UPDATE %d rows and DELETE %d rows.\n",
-				nodeName, len(inserts), len(updates), len(deletes)))
-			if len(skipped) > 0 {
-				sb.WriteString(fmt.Sprintf("    Additionally, %d rows exist on %s that are not on %s (deletes skipped).\n", len(skipped), nodeName, task.SourceOfTruth))
-			}
+		if task.report != nil {
+			nodeChanges := make(map[string]any)
 			if len(conflicts) > 0 {
-				sb.WriteString(fmt.Sprintf("    %d keys get different row operations from different node pairs and would not be repaired.\n", len(conflicts)))
+				var keys []map[string]any
+				for _, op := range conflicts {
+					keys = append(keys, map[string]any{"key": task.keyOf(op.row), "reason": op.reason})
+				}
+				nodeChanges["conflicts"] = keys
+			}
+			if len(inserts) > 0 {
+				nodeChanges["would_insert"] = rowsOf(inserts)
+			}
+			if len(updates) > 0 {
+				nodeChanges["would_update"] = rowsOf(updates)
+			}
+			if len(deletes) > 0 {
+				nodeChanges["would_delete"] = rowsOf(deletes)
+			}
+			if len(skipped) > 0 {
+				nodeChanges["skipped_deletes"] = rowsOf(skipped)
 			}
 			if len(matches) > 0 {
-				ruleCounts := make(map[string]int)
-				for _, ruleName := range matches {
-					ruleCounts[ruleName]++
-				}
-				var parts []string
-				for rule, count := range ruleCounts {
-					parts = append(parts, fmt.Sprintf("%s=%d", rule, count))
-				}
-				sort.Strings(parts)
-				sb.WriteString(fmt.Sprintf("    Rule usage: %s\n", strings.Join(parts, ", ")))
+				nodeChanges["rule_matches"] = matches
 			}
+			task.report.Changes[nodeName] = nodeChanges
+		}
+
+		sb.WriteString(fmt.Sprintf("  Node %s: Would INSERT %d rows, UPDATE %d rows and DELETE %d rows.\n",
+			nodeName, len(inserts), len(updates), len(deletes)))
+		if len(skipped) > 0 {
+			sb.WriteString(fmt.Sprintf("    Additionally, %d rows exist on %s that are not on %s (deletes skipped).\n", len(skipped), nodeName, task.SourceOfTruth))
+		}
+		if len(conflicts) > 0 {
+			sb.WriteString(fmt.Sprintf("    %d keys get different row operations from different node pairs and would not be repaired.\n", len(conflicts)))
+		}
+		if len(matches) > 0 {
+			ruleCounts := make(map[string]int)
+			for _, ruleName := range matches {
+				ruleCounts[ruleName]++
+			}
+			var parts []string
+			for rule, count := range ruleCounts {
+				parts = append(parts, fmt.Sprintf("%s=%d", rule, count))
+			}
+			sort.Strings(parts)
+			sb.WriteString(fmt.Sprintf("    Rule usage: %s\n", strings.Join(parts, ", ")))
 		}
 	}
 	sb.WriteString("\n######## END DRY RUN ########\n")
 	return sb.String(), nil
 }
 
-// buildOps returns the row operations of the repair, from the repair plan or
-// from the source of truth, without the ones that its options exclude.
+// buildOps returns the row operations of the repair in the mode that the
+// options of the task select, without the ones that the options exclude.
 func buildOps(task *TableRepairTask) (*repairOps, error) {
 	build := sourceOfTruthOps
-	if task.RepairPlan != nil {
+	switch {
+	case task.RepairPlan != nil:
 		build = planOps
+	case task.Bidirectional:
+		build = missingRowOps
 	}
 	list, err := build(task)
 	if err != nil {
@@ -1629,6 +1491,28 @@ func sourceOfTruthOps(task *TableRepairTask) (*repairOps, error) {
 			}
 			op.kind, op.row, op.origin = writeKind(target != nil), source.columns, origin
 			list.add(op)
+		}
+	}
+	return list, nil
+}
+
+// missingRowOps gives each node the rows that only the other node of a pair
+// has. Rows that both nodes have are not changed.
+func missingRowOps(task *TableRepairTask) (*repairOps, error) {
+	list := newRepairOps()
+	for _, p := range task.diff.pairs {
+		for _, e := range p.entries {
+			node, source := p.node1, e.row2
+			if e.row2 == nil {
+				node, source = p.node2, e.row1
+			} else if e.row1 != nil {
+				continue
+			}
+			origin, err := task.originOf(source)
+			if err != nil {
+				return nil, fmt.Errorf("pair %s row %s: %w", p.name, e.key, err)
+			}
+			list.add(&rowOp{node: node, kind: opInsert, key: e.key, row: source.columns, pair: p.name, origin: origin})
 		}
 	}
 	return list, nil

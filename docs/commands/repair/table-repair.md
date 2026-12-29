@@ -9,7 +9,7 @@ Performs repairs on tables of divergent nodes based on the diff report generated
 ```
 
 - `--diff-file`: Path to the diff result directory that `table-diff` wrote, or to the JSON report next to it. Repair reads the rows from the block files of the directory; the JSON report only names the directory, and a change made in it by hand has no effect.
-- `--source-of-truth` (`-r`): Authoritative node for repairs. *Required* unless you run in bidirectional insert-only mode **or** `--fix-nulls`.
+- `--source-of-truth` (`-r`): Authoritative node for repairs. *Required*, except with `--fix-nulls`, `--bidirectional` or `--repair-plan`, or when ACE chooses the node in [recovery mode](#recovery-mode-behavior).
 - - `cluster_name`: Name of the cluster. Optional. Overrides `default_cluster` in `ace.yaml` if specified.
 - `schema.table_name`: Schema‑qualified table name to repair.
 
@@ -20,7 +20,7 @@ Performs repairs on tables of divergent nodes based on the diff report generated
 | `--diff-file <path>` | `-f` | Path to the diff result directory, or to the JSON report next to it (required) |  |
 | `--dbname <name>` | `-d` | Database name override |  |
 | `--nodes <list>` | `-n` | Nodes to include when resolving cluster metadata | `all` |
-| `--source-of-truth <node>` | `-r` | Authoritative node for repairs (required unless `--bidirectional`) |  |
+| `--source-of-truth <node>` | `-r` | Authoritative node for repairs; see [Syntax](#syntax) for when it is required |  |
 | `--dry-run` | `-y` | Emit a dry-run plan instead of executing changes | `false` |
 | `--generate-report` | `-g` | Write a JSON repair report to `reports/<YYYY-MM-DD>/repair_report_<HHMMSS.mmm>.json` | `false` |
 | `--insert-only` | `-i` | Only insert missing rows; skip updates/deletes | `false` |
@@ -76,8 +76,8 @@ Repair reads the entries of each node pair from the diff result. An entry is one
 - **Setup errors.** An error that does not come from a row stops repair at once: no connection to a node, missing column types, or a failure in the setup of a command (the client role, spock repair mode, `session_replication_role`, the replication origin), or a connection that breaks while a command runs. Repair returns this error, and the task ends with the status `FAILED`. The commands that were committed before stay committed; the rows that were not tried are not listed as failed rows.
 - **Unknown result of a commit.** If the connection breaks while repair waits for the answer to `COMMIT`, the server may or may not have committed the command. Repair stops, and the report lists the rows of this command as `in_doubt_rows`, not as failed rows. Run `table-diff` to see their state.
 - **Order.** On each node, repair runs the deletes first, then the updates, then the inserts.
-- **One row operation for each key and node.** With a repair plan and more than two nodes, two node pairs can give a row operation for the same key on the same node. The diffs of the pairs are taken at different times, so one pair can see the row on the node and the other pair not. If the two row operations are different (an insert and an update, a write and a delete, or two different rows), repair does not change this key on this node and reports it as a failed row with the operation `conflict`. An update that `--insert-only` excludes takes part in this check too.
-- **Result.** If a row was not applied, the task ends with the status `FAILED` and the command returns an error. The log names the keys of the failed rows, without the other values. With `--generate-report`, the report lists `inserted_rows`, `updated_rows`, `deleted_rows`, `failed_rows` and `in_doubt_rows` for each node; each failed row has the node, the key, the operation, the reason and the number of its command.
+- **One row operation for each key and node.** With more than two nodes, two node pairs can give a row operation for the same key on the same node. The diffs of the pairs are taken at different times, so the pairs can see different rows. If the two row operations are the same, repair does this operation once. If they are different (an insert and an update, a write and a delete, or two different rows), repair does not change this key on this node and reports it as a failed row with the operation `conflict`. An update that `--insert-only` excludes takes part in this check too.
+- **Result.** If a row was not applied, the task ends with the status `FAILED` and the command returns an error. The log names the keys of the failed rows, without the other values. With `--generate-report`, the report lists `inserted_rows`, `updated_rows`, `deleted_rows`, `failed_rows` and `in_doubt_rows` for each node; each failed row has the node, the key, the operation, the reason and the number of its command. The report of a dry run lists the planned row operations for each node.
 
 Run `table-diff` again after a failed repair. The new diff shows only the rows that are still different, with their current state. A failed row is not in it if the nodes became equal in another way, for example if the row that appeared on the target after the first diff has the same values as the source. For the full list of failed rows, use `failed_rows` in the report of `--generate-report`. The log lists at most 20 keys for each failed command.
 
