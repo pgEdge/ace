@@ -50,6 +50,14 @@ When `--ddl-only` is **not** set, every qualifying table invokes `table-diff` us
 
 `schema-diff` needs at least two selected nodes in every mode. When the node list selects fewer, for example `--nodes all` on a cluster with one active node, the command fails before it connects to any node.
 
+### Partitioned tables and inheritance
+
+The data mode compares the tables that store rows, by their names. A partitioned table of the schema stands for all its partitions, and a table with child tables for itself and all its descendants, also when they are in another schema. See [table-diff](table-diff.md#partitioned-tables-and-inheritance) for the rules.
+
+`--skip-tables` and `--skip-file` use the same rule: the name of a partitioned table excludes all its partitions, and the name of a table with child tables excludes the table and all its descendants. To exclude one partition, use its name.
+
+In the modes `--ddl-only` and `--compare=structure`, a partitioned table is an object of its own, and a name in `--skip-tables` or `--skip-file` excludes only the table with this name.
+
 ### Scheduling runs
 
 Use `--schedule --every=<duration>` to keep a schema comparison running on a loop. This mode is only supported when ACE can run per-table diffs (omit `--ddl-only` and `--compare=structure`):

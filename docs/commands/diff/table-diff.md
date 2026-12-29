@@ -9,7 +9,7 @@ This command compares the data in the specified table across nodes in a cluster 
 ```
 
 - `cluster_name`: The name of the pgEdge cluster in which the table resides.
-- `schema.table_name`: The schema‑qualified name of the table to compare across nodes.
+- `schema.table_name`: The schema‑qualified name of the table to compare across nodes. For a partitioned table or a table with child tables, see [Partitioned tables and inheritance](#partitioned-tables-and-inheritance).
 
 ## Options
 
@@ -30,7 +30,7 @@ This command compares the data in the specified table across nodes in a cluster 
 | `--max-connections <int>` | `-M` | Number of connections that ACE opens to each node for one `table-diff` task. A value that you set, here or in the `max_connections` section of `ace.yaml`, is a strict limit for the whole task. `0` takes the value from `ace.yaml`; if it sets none, ACE opens 8 connections for cutting and hashing, and comparing the blocks that differ can use more (see [Connections per node](../../configuration.md#connections-per-node)). Default: `0`. |
 | `--block-timeout <int>` |  | Time limit in seconds for one query on one block: the hash of a block, or a key query or a row read of a block that differs. The sample query of `--slicer` is under this limit too; the cutter is not. When a query hits the limit, ACE cancels it on the server and the diff fails with an error that names the node and the range. `0` means no limit. Default: `table_diff.block_timeout` from `ace.yaml`, or `60`. |
 | `--run-timeout <int>` |  | Time limit in seconds for the whole diff. When it is reached, ACE cancels all its queries on all nodes and the diff fails. `0` means no limit. Default: `table_diff.run_timeout` from `ace.yaml`, or `0`. |
-| `--slicer <auto\|cutter\|sample>` |  | How to cut the table into blocks on the anchor node: `cutter` (exact blocks from the primary-key index; slow when many pages of the table are not all-visible), `sample` (block bounds from a `TABLESAMPLE SYSTEM` sample of about 10 keys per block, so the share of pages depends on `--block-size`: 0.1% for the default `10000`, 1% for `1000`; blocks are about `--block-size` rows only when the key does not follow the physical row order), or `auto` (ACE chooses from `pg_stats` and the visibility map, and takes the cutter if the sample shows that rows with near keys share heap pages). The result of the diff does not depend on it. `sample` cannot be used with `--table-filter`, `--against-origin` or `--until`, or with a partitioned table or a table with child tables. Default: `table_diff.slicer` from `ace.yaml`, or `auto`. |
+| `--slicer <auto\|cutter\|sample>` |  | How to cut the table into blocks on the anchor node: `cutter` (exact blocks from the primary-key index; slow when many pages of the table are not all-visible), `sample` (block bounds from a `TABLESAMPLE SYSTEM` sample of about 10 keys per block, so the share of pages depends on `--block-size`: 0.1% for the default `10000`, 1% for `1000`; blocks are about `--block-size` rows only when the key does not follow the physical row order), or `auto` (ACE chooses from `pg_stats` and the visibility map, and takes the cutter if the sample shows that rows with near keys share heap pages). The result of the diff does not depend on it. `sample` cannot be used with `--table-filter`, `--against-origin` or `--until`. Default: `table_diff.slicer` from `ace.yaml`, or `auto`. |
 | `--override-block-size` | `-B` | Skip block-size safety checks defined in `ace.yaml`. |
 | `--quiet` | `-q` | Suppress progress output. Results still write to the diff file. |
 | `--debug` | `-v` | Enable verbose logging. |
@@ -87,14 +87,56 @@ ACE optimises comparisons with multiprocessing and block hashing:
 - It splits work into blocks (`--block-size`) and computes their hashes with several workers per node, one per connection (`--max-connections`). If hashes mismatch for a block, each node reads the key and a short hash of every row of the block once; the keys of the node with fewer rows go into a map, and the other node is checked against it. Only the rows that differ are then read in full, by primary key. The keys of one block may use at most `table_diff.key_map_max_memory_mb` of memory (default 512). `--concurrency-factor` sets how many such comparisons run at the same time.
 - Runtime factors include host resources (CPU/memory), allowed parallelism, table size and row width (e.g., large JSON/bytea/embedding columns can slow hashing), distribution of differences (widely scattered diffs trigger more block fetches), and network latency to database nodes.
 
+### Partitioned tables and inheritance
+
+ACE always compares a table with the table of the same name on the other
+nodes, and only the rows that this table stores itself. A row of a partition
+belongs to the partition, and a row of an inheritance child belongs to the
+child.
+
+`table-diff` with the name of a partitioned table compares all its partitions
+that store rows, on every level. With the name of a table that has child
+tables through `INHERITS` it compares this table and all its descendants. It
+compares them one after another, in the order of their names, and each table
+is an object of its own:
+
+- each table that differs has its own result directory,
+  `<schema>_<partition>_diffs-<timestamp>/`. Run `table-repair` for each of
+  them, with the name of the partition or the child;
+- the run ends with a list of the tables that match, differ, are missing or
+  failed, one [run summary](exit-codes.md) and one exit code;
+- an error in one table does not stop the comparison of the next one;
+- `--run-timeout`, `--max-diff-rows` and `--max-connections` count for each
+  table on its own;
+- with `--table-filter`, some of the tables can have no rows that the filter
+  selects. It is an error only when no table has such rows.
+
+The place of a row is a part of the data. When a row is in one partition on
+one node and in another partition on the other node, for example because the
+partition bounds differ, each of the two partitions has a difference. A
+partition that exists on some nodes only is reported as missing, and its rows
+are not compared. This includes a table that is partitioned on some nodes only.
+A partition that is detached on one node still exists there as a table: it is
+compared, and it is also reported as missing from the partitions of this node.
+[`schema-diff --compare=structure`](schema-diff.md) compares the partition
+bounds of the nodes.
+
+`table-diff` reads each partition and child by its own name, so the user of
+ACE needs the `SELECT` privilege on each of them: a privilege on the
+partitioned table only is not enough.
+
+Foreign tables of the tree are not compared. ACE writes their names to the
+log. A foreign table stores no rows on its node, so a table that stores rows on
+one node and is a foreign table on another is reported as missing there.
+
 ### Relations ACE does not compare
 
-ACE compares heap tables, including partitioned tables whose partitions are
-all heap tables. It refuses everything else in the pre-checks, with a message
-saying why:
+ACE compares heap tables. It refuses everything else in the pre-checks, with a
+message saying why:
 
 - **Foreign tables** (`file_fdw`, `postgres_fdw`, and so on) are refused.
-  `schema-diff` and `repset-diff` list the foreign tables they skip.
+  A command that finds tables by itself lists the foreign tables that it
+  skips.
 - **Views and materialized views** are refused. `schema-diff` compares views
   as DDL only and lists the ones it skipped for data comparison. When a table
   with the same name and a leading underscore exists next to the view (for
@@ -105,9 +147,6 @@ saying why:
   table. The cold tier behind a coldfront view is a shared Iceberg catalog, so
   it has no per-node copies to compare, and a coldfront decoupled table has no
   PostgreSQL data at all.
-- **Partitioned tables with foreign partitions**, and inheritance parents with
-  foreign children, are refused, naming the foreign relations. Comparing the
-  heap parts of such a table while skipping the foreign parts is future work.
 - **Sequences, indexes, composite types, and TOAST tables** are refused with a
   message naming what the relation is.
 

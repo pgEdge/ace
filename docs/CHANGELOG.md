@@ -26,6 +26,31 @@ All notable changes to ACE will be captured in this document. This project follo
   run, except a run with `--schedule`, writes a summary in JSON next to its
   result, `<base name>.summary.json`, with the same fields for every
   command. See "Exit Codes and the Run Summary" in the diff commands.
+- **A table is only the rows that it stores itself, and a partitioned table
+  is compared partition by partition.** The diff commands compare each table
+  with the table of the same name on the other nodes, without the rows of its
+  partitions or child tables. `table-diff` of a partitioned table, or of a
+  table with child tables through `INHERITS`, compares each table of the tree
+  that stores rows; `schema-diff` in data mode and `repset-diff` do the same
+  for the tables that they find. What changes for such tables:
+    - Each partition or child that differs has its own result directory, and
+      `table-repair` and `table-rerun` work with the name of the partition or
+      the child. `table-repair` and `table-rerun` refuse a partitioned table.
+    - The place of a row counts. A row that is in different partitions on two
+      nodes is now a difference; before, only the values of the row counted.
+    - A partition that some nodes do not have is reported as missing (exit
+      code `2`). This includes a table that is partitioned on some nodes only.
+    - The user of ACE needs the `SELECT` privilege on each partition and
+      child. A privilege on the partitioned table only is not enough.
+    - `--run-timeout`, `--max-diff-rows` and `--max-connections` count for
+      each partition or child on its own.
+    - `repset-diff` of a set with a partitioned table compares its partitions
+      also when they are not in the set themselves.
+    - The name of a partitioned table in `--skip-tables` or `--skip-file`
+      excludes its partitions too, in `repset-diff` and in the data mode of
+      `schema-diff`.
+    - A `table-diff` that finds two rows with one primary key on a node stops
+      with an error: the primary-key index of the table is damaged.
 - **A diff writes only its result directory by default.** `table-diff`,
   `table-rerun`, `mtree table-diff`, `repset-diff` and
   `schema-diff --compare=data` have the new default `--output none`: the
@@ -221,8 +246,7 @@ All notable changes to ACE will be captured in this document. This project follo
   the two nodes by key. A change made by hand in the JSON report has no
   effect, and a JSON report without its directory cannot be repaired: run
   the diff again. A result with more than one entry for a key of a node
-  pair, as a diff of an inheritance tree can give, is refused: repair
-  cannot tell such rows apart.
+  pair is refused: repair cannot tell such rows apart.
 - **A `numeric` value with other trailing zeros is a difference.** The
   row hash no longer wraps a `numeric` column in `trim_scale()`, so `1.5`
   and `1.50` give different hashes: the server prints them in a different
@@ -478,10 +502,20 @@ All notable changes to ACE will be captured in this document. This project follo
   `--insert-only` or `--upsert-only`, the rows that exist only on a target
   stay there. The report of a repair now lists them for each node as
   `skipped_deletes`. Before, only the report of a dry run had this list.
+- **Foreign partitions no longer stop the comparison of a table.**
+  `table-diff` compares the partitions and child tables that store rows and
+  writes the names of the foreign ones to the log. Before, it refused the
+  whole table.
+- **`schema-diff` and `repset-diff` use the block lists of blockmap**, as
+  `table-diff` does, for each table that has one. The HTTP API and scheduled
+  runs still read the whole tables.
 - **`table-diff`, `schema-diff`, `repset-diff` and `blockmap` accept schema and
   table names that need quotes in SQL**, such as `events-2026`. Before, they
   refused a name with other characters than ASCII letters, digits and `_`. A
   name with a dot is still refused.
+- The task context of `schema-diff` and `repset-diff` in the HTTP API has
+  `diff_result_dirs`, the result directories of the tables that differ, and
+  `tables_missing`.
 - **The diff commands work with `track_commit_timestamp` off.** Before,
   `table-diff`, `mtree table-diff` and `table-rerun` failed at the first
   row that differs when the setting was off on a node. Now they read the
@@ -633,8 +667,7 @@ All notable changes to ACE will be captured in this document. This project follo
   fewer rows go into a map, and the other node is checked against it.
   Only the differing rows are then read in full, by primary key, one index
   lookup per key. The key values are compared as text, so no key type
-  needs special code on the client. In an inheritance tree, rows with the
-  same key in the parent and in a child are now each compared.
+  needs special code on the client.
 - `mtree table-diff` uses the same row search. It no longer reads the
   keys and row hashes of both nodes into memory, and it no longer stops
   with an error when a mismatched block has a `numeric` or `time` primary

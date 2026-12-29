@@ -44,6 +44,12 @@ Runs `table-diff` on every table in a replication set and reports differences.
 
 Each table in the replication set is diffed with the same block size, concurrency factor, output format, and override behaviour you provide here.
 
+### Partitioned tables and inheritance
+
+The run compares the tables that store rows, by their names. A partitioned table of the set stands for all its partitions, and a table with child tables for itself and all its descendants, also when they are not in the set themselves. A table that is in the set in more than one way is compared once. See [table-diff](table-diff.md#partitioned-tables-and-inheritance) for the rules.
+
+`--skip-tables` and `--skip-file` use the same rule: the name of a partitioned table excludes all its partitions, and the name of a table with child tables excludes the table and all its descendants. To exclude one partition, use its name.
+
 ### Scheduling runs
 
 Combine `--schedule` with `--every=<duration>` to keep the replication-set sweep running until you cancel it:

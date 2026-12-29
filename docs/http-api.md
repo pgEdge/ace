@@ -94,14 +94,14 @@ Returns the current task status. Status values are: `PENDING`, `RUNNING`, `COMPL
 
 Notes:
 
-- `task_context` is task-specific and may include summaries, counts, or error details. For a `table-diff` or `table-rerun` that found differences it includes `diff_result_dir`, the path of the result directory on the server. An `mtree table-diff` also includes `diff_file`, with the same path. A `spock-diff` includes `diff_file`, the path of its own output file.
+- `task_context` is task-specific and may include summaries, counts, or error details. For a `table-diff` or `table-rerun` that found differences it includes `diff_result_dir`, the path of the result directory on the server. A task that compares many tables, such as `schema-diff`, `repset-diff` and a `table-diff` of a partitioned table, includes `diff_result_dirs`, the paths of the result directories of the tables that differ, and `tables_missing`, the number of tables that some nodes do not have. An `mtree table-diff` also includes `diff_file`, with the same path. A `spock-diff` includes `diff_file`, the path of its own output file.
 - Diff and report files are written on the server filesystem; the HTTP API does not expose file download endpoints.
 
 ## Endpoints
 
 ### POST /api/v1/table-diff
 
-Compares a table between nodes. If the tables differ, writes a diff result directory on the server; a JSON or HTML report is optional (`output`).
+Compares a table between nodes. If the tables differ, writes a diff result directory on the server; a JSON or HTML report is optional (`output`). For a partitioned table or a table with child tables, the task compares [each table of the tree](commands/diff/table-diff.md#partitioned-tables-and-inheritance), and each table that differs has its own result directory.
 
 Request body:
 
