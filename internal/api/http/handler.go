@@ -26,11 +26,7 @@ type tableDiffRequest struct {
 
 type tableRerunRequest struct {
 	target
-
-	DiffFile string `json:"diff_file"`
-	DBName   string `json:"dbname"`
-	Output   string `json:"output"`
-	Quiet    bool   `json:"quiet"`
+	diff.RerunOptions
 }
 
 type tableRepairRequest struct {
@@ -201,24 +197,18 @@ func prepareRepsetDiff(env taskEnv, req *repsetDiffRequest) (*apiTask, error) {
 // prepareTableRerun returns the task that compares the rows of an existing diff
 // again. The diff and the nodes are checked only when the task runs.
 func prepareTableRerun(env taskEnv, req *tableRerunRequest) (*apiTask, error) {
-	diffFile, err := required("diff_file", req.DiffFile)
-	if err != nil {
+	if _, err := required("diff_file", req.DiffFile); err != nil {
 		return nil, err
 	}
 
-	task := diff.NewTableDiffTask()
-	task.Mode = "rerun"
-	task.ClusterName = env.cluster
-	task.DiffFilePath = diffFile
-	task.Output = req.Output
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = env.nodes
-	task.QuietMode = req.Quiet
-	task.ClientRole = env.role
-	task.StoreOptions = env.store
+	task := diff.NewRerunTask(req.RerunOptions)
 	if err := task.CheckRerunOptions(config.Get()); err != nil {
 		return nil, err
 	}
+	task.ClusterName = env.cluster
+	task.Nodes = env.nodes
+	task.ClientRole = env.role
+	task.StoreOptions = env.store
 	return &apiTask{id: task.TaskID, run: func(ctx context.Context) error {
 		task.Ctx = ctx
 		return task.ExecuteTask()

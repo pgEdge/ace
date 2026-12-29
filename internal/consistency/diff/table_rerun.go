@@ -28,6 +28,38 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
+// RerunOptions are the options of table-rerun.
+//
+// The names in the tags are the names of the options in the HTTP API. The flag
+// of the command line is the same name with dashes.
+type RerunOptions struct {
+	DBName string `json:"dbname"`
+	// DiffFile is the result directory of the earlier diff, or the JSON report
+	// next to it.
+	DiffFile string `json:"diff_file"`
+	// RunTimeout limits the whole rerun, in seconds. nil means the value from
+	// ace.yaml; 0 means no limit.
+	RunTimeout *int `json:"run_timeout"`
+	// Output is the report to write next to the new result: none, json or
+	// html.
+	Output    string `json:"output"`
+	QuietMode bool   `json:"quiet"`
+}
+
+// NewRerunTask returns a task that checks the differences of an earlier diff
+// again, with a new task ID and the options opts. The table and the nodes come
+// from the result of that diff when the task runs.
+func NewRerunTask(opts RerunOptions) *TableDiffTask {
+	task := NewTableDiffTask()
+	task.Mode = "rerun"
+	task.DBName = strings.TrimSpace(opts.DBName)
+	task.DiffFilePath = strings.TrimSpace(opts.DiffFile)
+	task.RunTimeout = opts.RunTimeout
+	task.Output = opts.Output
+	task.QuietMode = opts.QuietMode
+	return task
+}
+
 // CheckRerunOptions checks the options of a rerun with the configuration cfg,
 // and takes the values that the task does not set from cfg. It does not read
 // a file or connect to a node.

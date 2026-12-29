@@ -155,6 +155,7 @@ Request body:
 | `dbname` | string | no | Overrides DB name from config. |
 | `nodes` | array[string] | no | Defaults to `"all"`. |
 | `output` | string | no | Report to write next to the new result directory: `none` (default), `json` or `html`. |
+| `run_timeout` | int | no | Seconds for the whole rerun. `0` means no limit. Defaults to `table_diff.run_timeout` or `0`. |
 | `quiet` | bool | no | Suppress output. |
 
 ### POST /api/v1/table-repair

@@ -116,6 +116,17 @@ func TestDebugCancelsQuiet(t *testing.T) {
 			require.Equal(t, os.Stderr, utils.ProgressOutput(opts.QuietMode), name)
 		})
 	}
+	readFlags(t, "table-rerun", []string{"--quiet", "--debug"}, func(cmd *cli.Command) {
+		require.False(t, rerunOptions(cmd).QuietMode)
+	})
+	readFlags(t, "table-repair", []string{"--quiet", "--debug"}, func(cmd *cli.Command) {
+		require.False(t, repairOptions(cmd).QuietMode)
+	})
+}
+
+// The command line has a flag for every option of table-rerun.
+func TestFlagsForAllRerunOptions(t *testing.T) {
+	checkFlags(t, "table-rerun", rerunOptions)
 }
 
 // The command line has a flag for every option of table-repair.

@@ -238,6 +238,7 @@ func TestDiffRequestsPassAllOptions(t *testing.T) {
 		{"/api/v1/table-diff", `{"table": "s.t", "nodes": ["n1", "n9"]}`, "n9"},
 		{"/api/v1/table-diff", `{"table": "s.t", "run_timeout": -1}`, "run_timeout must be >= 0"},
 		{"/api/v1/table-diff", `{"table": "s.t", "max_html_rows": -1}`, "max_html_rows must be >= 0"},
+		{"/api/v1/table-rerun", `{"diff_file": "d", "run_timeout": -1}`, "run_timeout must be >= 0"},
 		{"/api/v1/schema-diff", `{"schema": "s", "run_timeout": -1}`, "run_timeout must be >= 0"},
 		{"/api/v1/schema-diff", `{"schema": "s", "compare": "bogus"}`, "bogus"},
 		{"/api/v1/schema-diff", `{"schema": "s", "skip_file": "no-such-file"}`, "no-such-file"},

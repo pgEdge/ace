@@ -396,6 +396,8 @@ All notable changes to ACE will be captured in this document. This project follo
 - **`recovery_mode` in the HTTP API.** A `table-repair` request can repair
   the result of a diff with `against_origin`, as `--recovery-mode` does on
   the command line.
+- **`run_timeout` for `table-rerun` in the HTTP API**, as `--run-timeout` on
+  the command line.
 - `table-diff` has the flag `--max-diff-rows`, and `schema-diff` and
   `repset-diff` have `--table-filter` (`-F`). Before, these options were
   only in jobs and, for the first one, in the HTTP API and `ace.yaml`.

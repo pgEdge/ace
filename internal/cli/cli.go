@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/pgedge/ace/internal/api/http"
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/mtree"
@@ -737,6 +736,17 @@ func schemaDiffOptions(cmd *cli.Command) diff.SchemaDiffOptions {
 	}
 }
 
+// rerunOptions reads the options of table-rerun.
+func rerunOptions(cmd *cli.Command) diff.RerunOptions {
+	return diff.RerunOptions{
+		DBName:     cmd.String("dbname"),
+		DiffFile:   cmd.String("diff-file"),
+		RunTimeout: timeoutFlag(cmd, "run-timeout"),
+		Output:     cmd.String("output"),
+		QuietMode:  isQuiet(cmd),
+	}
+}
+
 // repairOptions reads the options of table-repair.
 func repairOptions(cmd *cli.Command) repair.RepairOptions {
 	return repair.RepairOptions{
@@ -1092,7 +1102,7 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	task := diff.NewTableDiffTask()
+	task := diff.NewRerunTask(rerunOptions(cmd))
 	// The table comes from the diff file, so the summary gets it at the end.
 	facts := tableFacts(task)
 	run := startRun(commandName(cmd), "", func(s *utils.RunSummary, err error) {
@@ -1100,15 +1110,8 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 		facts(s, err)
 	}, func(time.Time) string { return task.ResultBase() })
 	defer run.finish(&err)
-	task.TaskID = uuid.NewString()
-	task.Mode = "rerun"
 	task.ClusterName = clusterName
-	task.DiffFilePath = cmd.String("diff-file")
-	task.Output = cmd.String("output")
-	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = isQuiet(cmd)
-	task.RunTimeout = timeoutFlag(cmd, "run-timeout")
 	if err := task.CheckRerunOptions(config.Get()); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}

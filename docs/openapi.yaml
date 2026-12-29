@@ -574,6 +574,9 @@ components:
           type: string
           enum: [none, json, html]
           description: Report to write next to the new result directory. Defaults to none.
+        run_timeout:
+          type: integer
+          description: Seconds for the whole rerun, 0 means no limit. Defaults to table_diff.run_timeout or 0.
         quiet:
           type: boolean
     TableRepairRequest:
