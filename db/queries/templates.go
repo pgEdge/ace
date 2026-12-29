@@ -1485,15 +1485,16 @@ var SQLTemplates = Templates{
 		DELETE FROM {{aceSchema}}.ace_mtree_metadata WHERE schema_name = $1 AND table_name = $2
 	`)),
 	// The block hash is a multiset hash of the row hashes. The aggregate
-	// reads the row hash once for each row.
+	// reads the row hash once for each row. ONLY leaves out the rows of
+	// partitions and inheritance children: they are tables of their own.
 	TDBlockHashSQL: template.Must(template.New("tdBlockHashSQL").Parse(`
         SELECT encode({{.BlockHashExpr}}, 'hex'), count(*)
-        FROM {{.SchemaIdent}}.{{.TableIdent}} AS {{.TableAlias}}
+        FROM ONLY {{.SchemaIdent}}.{{.TableIdent}} AS {{.TableAlias}}
         WHERE {{.WhereClause}}
     `)),
 	MtreeLeafHashSQL: template.Must(template.New("mtreeLeafHashSQL").Parse(`
         SELECT {{.BlockHashExpr}}{{if .WithCount}}, count(*){{end}}
-        FROM {{.SchemaIdent}}.{{.TableIdent}} AS {{.TableAlias}}
+        FROM ONLY {{.SchemaIdent}}.{{.TableIdent}} AS {{.TableAlias}}
         WHERE {{.WhereClause}}
     `)),
 	UpdateLeafHashesBatch: template.Must(template.New("updateLeafHashesBatch").Parse(`

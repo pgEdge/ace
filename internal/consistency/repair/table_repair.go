@@ -510,7 +510,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 			if tree == nil {
 				return fmt.Errorf("table '%s.%s' not found on node %s", t.Schema, t.Table, nodeName)
 			}
-			if reason := tree.UnsupportedReason(); reason != "" {
+			if reason := tree.NoRowsReason(); reason != "" {
 				hint := ""
 				if tree.Root.RelKind == "v" || tree.Root.RelKind == "m" {
 					hint, err = queries.HotTableHint(t.Ctx, conn, t.Schema, t.Table)

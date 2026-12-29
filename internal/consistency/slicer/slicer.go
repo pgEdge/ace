@@ -282,6 +282,12 @@ func (c *Config) tableIdent() string {
 	return pgx.Identifier{c.Schema, c.Table}.Sanitize()
 }
 
+// from is the table in a FROM clause. ONLY leaves out the rows of inheritance
+// children: the key index of the table does not have them.
+func (c *Config) from() string {
+	return "ONLY " + c.tableIdent()
+}
+
 func (c *Config) keyList(alias string) string {
 	cols := make([]string, len(c.Key))
 	for i, k := range c.Key {
@@ -312,35 +318,29 @@ var textResult = pgx.QueryResultFormats{pgx.TextFormatCode}
 
 // tableStats is what ACE reads from the catalog of the anchor node.
 type tableStats struct {
-	// pages is the size of the table, with all its partitions, in pages.
+	// pages is the size of the table in pages.
 	pages int64
 	// bounds is pg_stats.histogram_bounds of the leading key column as text,
 	// or nil if there is no histogram.
 	bounds []string
 }
 
+// The statistics with inherited = true describe the rows of the table and of
+// its inheritance children together, so they are not used.
 const statsSQL = `
-WITH rel AS (
-	SELECT c.oid, c.relkind
-	FROM pg_catalog.pg_class c
-	JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-	WHERE n.nspname = $1 AND c.relname = $2
-), tree AS (
-	SELECT t.relid FROM rel, pg_catalog.pg_partition_tree(rel.oid) t WHERE t.isleaf
-	UNION
-	SELECT rel.oid FROM rel WHERE rel.relkind <> 'p'
-)
 SELECT
 	(SELECT pg_catalog.format_type(a.atttypid, a.atttypmod)
-	 FROM pg_catalog.pg_attribute a, rel
-	 WHERE a.attrelid = rel.oid AND a.attname = $3 AND NOT a.attisdropped),
-	(SELECT COALESCE(sum(pg_catalog.pg_relation_size(tree.relid)), 0) FROM tree)::bigint
+	 FROM pg_catalog.pg_attribute a
+	 WHERE a.attrelid = c.oid AND a.attname = $3 AND NOT a.attisdropped),
+	COALESCE(pg_catalog.pg_relation_size(c.oid), 0)::bigint
 		/ pg_catalog.current_setting('block_size')::bigint,
 	(SELECT s.histogram_bounds::text::text[]
 	 FROM pg_catalog.pg_stats s
 	 WHERE s.schemaname = $1 AND s.tablename = $2 AND s.attname = $3
-	 ORDER BY s.inherited DESC
-	 LIMIT 1)`
+	   AND NOT s.inherited)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2`
 
 // readStats reads the size and the histogram of the leading key column of the
 // table on the anchor node. A missing key column is an error.
@@ -437,7 +437,7 @@ CROSS JOIN LATERAL (
 	ORDER BY %[2]s
 	LIMIT 1
 ) _ace_p
-ORDER BY %[1]s`, outKeys, keys, cfg.tableIdent(), lead, cfg.CastTypes[cfg.Key[0]])
+ORDER BY %[1]s`, outKeys, keys, cfg.from(), lead, cfg.CastTypes[cfg.Key[0]])
 
 	// The table and column names are quoted with pgx.Identifier, and the
 	// type name comes from format_type(); the bounds are parameters.
@@ -478,7 +478,7 @@ FROM (
 	FROM %[3]s%[4]s%[5]s
 ) _ace_s
 WHERE _ace_bucket > 1
-ORDER BY _ace_bucket, %[1]s`, keys, parts, cfg.tableIdent(), sample, where)
+ORDER BY _ace_bucket, %[1]s`, keys, parts, cfg.from(), sample, where)
 
 	// The names are quoted with pgx.Identifier and the numbers are
 	// formatted by Go. The filter is SQL that the user gave on purpose
@@ -497,10 +497,7 @@ ORDER BY _ace_bucket, %[1]s`, keys, parts, cfg.tableIdent(), sample, where)
 // space.
 //
 // Two neighbours with the same text are one key: the server prints a value
-// in one way. They are merged into one bound. Such neighbours can come only
-// from a table whose key is not unique as a whole, as in an inheritance
-// tree; there two texts of one value, such as 1.0 and 1.00, can still give
-// an empty part, which costs one more block and nothing else.
+// in one way. They are merged into one bound.
 func partsFromKeys(keys [][]string) []Part {
 	parts := make([]Part, 0, len(keys)+1)
 	var lo []string
@@ -613,7 +610,7 @@ func firstSQL(cfg *Config, hasHi bool) string {
 	}
 	keys := cfg.keyList("")
 	return fmt.Sprintf(`SELECT %[1]s FROM %[2]s%[3]s ORDER BY %[1]s LIMIT 1`,
-		keys, cfg.tableIdent(), whereSQL(cutWhere(cfg, "", 0, hi)))
+		keys, cfg.from(), whereSQL(cutWhere(cfg, "", 0, hi)))
 }
 
 // chunkSQL returns the query that cuts one chunk of a part. It starts at
@@ -656,7 +653,7 @@ WITH RECURSIVE _ace_b(_ace_i, %[1]s) AS (
 	WHERE _ace_b._ace_i < $%[7]d
 )
 SELECT _ace_i, %[1]s FROM _ace_b ORDER BY _ace_i`,
-		keys, cfg.tableIdent(), whereSQL(startWhere), tKeys, whereSQL(stepWhere), next, next+1)
+		keys, cfg.from(), whereSQL(startWhere), tKeys, whereSQL(stepWhere), next, next+1)
 }
 
 // tailSQL counts the rows of the last block of a part, at most block size
@@ -669,7 +666,7 @@ func tailSQL(cfg *Config, hasHi bool) string {
 		next += nk
 	}
 	return fmt.Sprintf(`SELECT count(*) FROM (SELECT 1 FROM %s%s LIMIT $%d) _ace_s`,
-		cfg.tableIdent(), whereSQL(cutWhere(cfg, "", 1, hi)), next)
+		cfg.from(), whereSQL(cutWhere(cfg, "", 1, hi)), next)
 }
 
 func newCutQueries(cfg *Config) *cutQueries {

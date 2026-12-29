@@ -78,7 +78,7 @@ FROM (
 	) _ace_u
 ) _ace_s
 WHERE _ace_rn %% %[5]d = 0 OR _ace_rn = _ace_n
-ORDER BY _ace_rn`, keys, renamed, cfg.tableIdent(), sample, sampleKeysPerBlock)
+ORDER BY _ace_rn`, keys, renamed, cfg.from(), sample, sampleKeysPerBlock)
 }
 
 // minSampleKeys is the smallest sample that the auto mode uses. A smaller

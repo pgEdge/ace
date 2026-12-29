@@ -53,7 +53,8 @@ type FailedRowOp struct {
 // for all rows of a table, so the server prepares it once for each
 // connection. A NULL fix sets only the columns of row outside the key, and
 // only where they are still NULL, so that it never writes over a value that
-// appeared after the diff.
+// appeared after the diff. An update, a NULL fix and a delete use ONLY, so
+// they never change a row with the same key in an inheritance child.
 //
 // Every value is sent as text, the output of its type on the node of the
 // diff, in a parameter written as $n::type. The server then gives the
@@ -129,7 +130,7 @@ func (t *TableRepairTask) rowStatement(op string, row map[string]any, castTypes 
 			queries.KeyMatchCond("", k, params[i]))
 	}
 	if op == opDelete {
-		return fmt.Sprintf("DELETE FROM %s WHERE %s", table, strings.Join(where, " AND ")), args, nil
+		return fmt.Sprintf("DELETE FROM ONLY %s WHERE %s", table, strings.Join(where, " AND ")), args, nil
 	}
 	set := make([]string, 0, len(cols)-len(t.Key))
 	for i, c := range cols[len(t.Key):] {
@@ -142,7 +143,7 @@ func (t *TableRepairTask) rowStatement(op string, row map[string]any, castTypes 
 	if len(set) == 0 {
 		return "", nil, fmt.Errorf("table %s has no columns outside the primary key to update", table)
 	}
-	return fmt.Sprintf("UPDATE %s SET %s WHERE %s", table, strings.Join(set, ", "), strings.Join(where, " AND ")), args, nil
+	return fmt.Sprintf("UPDATE ONLY %s SET %s WHERE %s", table, strings.Join(set, ", "), strings.Join(where, " AND ")), args, nil
 }
 
 // keyOf returns the key columns of row.

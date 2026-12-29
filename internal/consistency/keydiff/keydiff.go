@@ -314,10 +314,8 @@ func compareKeys(ctx context.Context, t Table, filter string, s1, s2 Side, ids [
 // check before the build stops only a block that is clearly too large; the
 // memory counter during the comparison does not depend on it.
 func KeyWidth(ctx context.Context, q Querier, schema, table string, key []string) (int64, error) {
-	const query = `SELECT count(*), coalesce(sum(w), 0)::bigint FROM (
-		SELECT attname, max(avg_width) AS w FROM pg_catalog.pg_stats
-		WHERE schemaname = $1 AND tablename = $2 AND attname = ANY($3::text[])
-		GROUP BY attname) AS s`
+	const query = `SELECT count(*), coalesce(sum(avg_width), 0)::bigint FROM pg_catalog.pg_stats
+		WHERE schemaname = $1 AND tablename = $2 AND attname = ANY($3::text[]) AND NOT inherited`
 	rows, err := q.Query(ctx, query, schema, table, key)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read key statistics of %s.%s: %w", schema, table, err)

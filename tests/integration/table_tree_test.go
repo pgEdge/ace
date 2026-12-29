@@ -101,6 +101,39 @@ func repairFrom(t *testing.T, results []string, tables ...string) {
 	}
 }
 
+// TestPartitionedTableDiff checks that table-diff and schema-diff compare each
+// partition that stores rows once, on every level and in every schema, and
+// that a run on the partitioned table gives results that table-repair takes.
+func TestPartitionedTableDiff(t *testing.T) {
+	createTrees(t, partitionedTree...)
+	p := treeSchema + ".p"
+
+	code, s, _ := runACE(t, "table-diff", pgCluster.ClusterName, p, "--nodes", twoNodes())
+	assert.Equal(t, 0, code, "failures: %+v", s.Failures)
+	assert.Equal(t, p, s.Target)
+	assert.Equal(t, utils.RunCounts{Compared: 3, Identical: 3}, s.Counts)
+
+	onNode(t, pgCluster.Node1Pool, "INSERT INTO S1.p VALUES (0, 'only on n1')")
+	onNode(t, pgCluster.Node2Pool, "UPDATE S1.p SET val = 'changed on n2' WHERE id = 170")
+	for _, args := range [][]string{{"table-diff", pgCluster.ClusterName, p}, {"schema-diff", pgCluster.ClusterName, treeSchema}} {
+		code, s, _ = runACE(t, append(args, "--nodes", twoNodes())...)
+		assert.Equal(t, utils.ExitDifferences, code, "%s: failures: %+v", args[0], s.Failures)
+		assert.Equal(t, utils.RunCounts{Compared: 3, Identical: 1, Different: 2}, s.Counts, args[0])
+		assert.EqualValues(t, 2, *s.RowsDifferent, args[0])
+	}
+
+	// The comparison of one table refuses a table that stores no rows, and
+	// table-repair refuses the result of a partition for its parent.
+	env := newSpockEnv()
+	err := env.newTableDiffTask(t, p, []string{serviceN1, serviceN2}).RunChecks(false)
+	require.ErrorContains(t, err, "is a partitioned table and stores no rows")
+	require.ErrorContains(t, err, treeSchema2+".p_2b")
+	err = env.newTableRepairTask(serviceN1, p, s.Results[0]).Run(false)
+	require.ErrorContains(t, err, "but repair target is "+p)
+
+	repairFrom(t, s.Results, treeSchema+".p_1", treeSchema2+".p_2b")
+}
+
 // TestPartitionNamesWithQuotes checks partitions whose names need quotes in
 // SQL: they are compared, also by their block lists, and repaired.
 func TestPartitionNamesWithQuotes(t *testing.T) {
@@ -140,6 +173,38 @@ func TestPartitionedTableSkip(t *testing.T) {
 	}
 }
 
+// TestPartitionedTableFilter checks a row filter of a partitioned table: it can
+// select rows of one partition only, but must select some rows.
+func TestPartitionedTableFilter(t *testing.T) {
+	createTrees(t, partitionedTree...)
+	onNode(t, pgCluster.Node2Pool, "DELETE FROM S1.p WHERE id = 50")
+	diff := func(filter string) (int, utils.RunSummary) {
+		code, s, _ := runACE(t, "table-diff", pgCluster.ClusterName, treeSchema+".p", "--nodes", twoNodes(), "--table-filter", filter)
+		return code, s
+	}
+
+	code, s := diff("id BETWEEN 40 AND 60")
+	assert.Equal(t, utils.ExitDifferences, code, "failures: %+v", s.Failures)
+	assert.Equal(t, utils.RunCounts{Compared: 3, Identical: 2, Different: 1}, s.Counts)
+	code, s = diff("id BETWEEN 160 AND 170")
+	assert.Equal(t, 0, code, "failures: %+v", s.Failures)
+
+	for _, filter := range []string{"id > 1000", "false"} {
+		code, s = diff(filter)
+		assert.Equal(t, 1, code, filter)
+		require.Len(t, s.Failures, 1, filter)
+		assert.Contains(t, s.Failures[0].Message, "table filter produced no rows")
+	}
+
+	// The rows are in a partition that is not compared, so the filter is not
+	// wrong, and the result is the missing partition.
+	onNode(t, pgCluster.Node1Pool, "CREATE TABLE S1.p_3 PARTITION OF S1.p (PRIMARY KEY (id)) FOR VALUES FROM (300) TO (400)")
+	onNode(t, pgCluster.Node1Pool, "INSERT INTO S1.p VALUES (350, 'only on n1')")
+	code, s = diff("id >= 300")
+	assert.Equal(t, utils.ExitDifferences, code, "failures: %+v", s.Failures)
+	assert.Equal(t, utils.RunCounts{Compared: 3, Identical: 3, Missing: 1}, s.Counts)
+}
+
 // TestRowInAnotherPartition checks a row that each node stores in another
 // partition: both partitions report it, and the repair of both results makes
 // the nodes equal.
@@ -155,6 +220,36 @@ func TestRowInAnotherPartition(t *testing.T) {
 	assert.Equal(t, utils.ExitDifferences, code, "failures: %+v", s.Failures)
 	assert.Equal(t, utils.RunCounts{Compared: 2, Different: 2}, s.Counts)
 	repairFrom(t, s.Results, treeSchema+".m_1", treeSchema+".m_2")
+}
+
+// TestInheritanceDiffAndRepair checks an inheritance tree. A row that is in
+// the parent on one node and in the child on the other node is a difference,
+// and table-repair puts it into the right table. A repair of the parent does
+// not change the row of the child with the same key.
+func TestInheritanceDiffAndRepair(t *testing.T) {
+	createTrees(t,
+		"CREATE TABLE S1.parent (id int PRIMARY KEY, val text)",
+		"CREATE TABLE S1.child (PRIMARY KEY (id)) INHERITS (S1.parent)",
+		"INSERT INTO S1.parent VALUES (1, 'parent'), (2, 'parent')",
+		"INSERT INTO S1.child VALUES (1, 'child'), (2, 'child')")
+	onNode(t, pgCluster.Node1Pool, "INSERT INTO S1.child VALUES (5, 'moved')")
+	onNode(t, pgCluster.Node2Pool, "INSERT INTO S1.parent VALUES (5, 'moved')")
+	onNode(t, pgCluster.Node2Pool, "UPDATE ONLY S1.parent SET val = 'changed' WHERE id = 1")
+	onNode(t, pgCluster.Node2Pool, "INSERT INTO S1.parent VALUES (7, 'extra')")
+	for _, p := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+		onNode(t, p, "INSERT INTO S1.child VALUES (7, 'child')")
+	}
+
+	code, s, _ := runACE(t, "table-diff", pgCluster.ClusterName, treeSchema+".parent", "--nodes", twoNodes())
+	assert.Equal(t, utils.ExitDifferences, code, "failures: %+v", s.Failures)
+	assert.Equal(t, utils.RunCounts{Compared: 2, Different: 2}, s.Counts)
+	assert.EqualValues(t, 4, *s.RowsDifferent)
+	repairFrom(t, s.Results, treeSchema+".parent", treeSchema+".child")
+
+	var rows string
+	require.NoError(t, pgCluster.Node2Pool.QueryRow(context.Background(), treeSQL(
+		"SELECT string_agg(tableoid::regclass::text || ':' || id || ':' || val, ' ' ORDER BY id, val) FROM S1.parent")).Scan(&rows))
+	assert.Equal(t, treeSQL("S1.child:1:child S1.parent:1:parent S1.child:2:child S1.parent:2:parent S1.child:5:moved S1.child:7:child"), rows)
 }
 
 // TestTreesOfNodesDiffer checks tables that only one node has in its tree: a

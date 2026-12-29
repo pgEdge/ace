@@ -12,6 +12,7 @@
 package queries
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,16 +28,6 @@ func sampleTree() *RelationTree {
 			{Schema: "s", Name: "grandchild_heap", RelKind: "r", Depth: 2, Parent: "s.child_heap"},
 		},
 	}
-}
-
-func TestRelationTree_HasForeign(t *testing.T) {
-	assert.True(t, sampleTree().HasForeign())
-
-	plain := &RelationTree{Root: RelationInfo{Schema: "s", Name: "t", RelKind: "r"}}
-	assert.False(t, plain.HasForeign())
-
-	foreignRoot := &RelationTree{Root: RelationInfo{Schema: "s", Name: "t", RelKind: "f"}}
-	assert.True(t, foreignRoot.HasForeign())
 }
 
 func TestRelationTree_ForeignRelations(t *testing.T) {
@@ -90,15 +81,38 @@ func TestRelationTree_UnsupportedReason(t *testing.T) {
 		{"partitioned index", &RelationTree{Root: RelationInfo{Schema: "s", Name: "pix", RelKind: "I"}}, "is an index; ACE compares tables"},
 		{"toast table", &RelationTree{Root: RelationInfo{Schema: "s", Name: "pg_toast_1", RelKind: "t"}}, "is a TOAST table; ACE compares tables"},
 		{"unknown relkind", &RelationTree{Root: RelationInfo{Schema: "s", Name: "x", RelKind: "z"}}, `is not a table (relkind "z"); ACE compares tables`},
-		{"heap parent with foreign child", sampleTree(),
-			"has foreign relations in its inheritance tree (s.child_fdw); ACE does not yet compare tables with foreign children or partitions"},
+		{"heap parent with foreign child", sampleTree(), ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			assert.Equal(t, c.want, c.tree.UnsupportedReason())
+			if c.tree.Root.RelKind != "p" {
+				assert.Equal(t, c.want, c.tree.NoRowsReason())
+			}
 		})
 	}
 }
+
+// TestRelationTree_NoRowsReason checks the refusal of a partitioned table: it
+// names the partitions that store rows, but not all of them when there are
+// many.
+func TestRelationTree_NoRowsReason(t *testing.T) {
+	tree := &RelationTree{Root: RelationInfo{Schema: "s", Name: "p", RelKind: "p"}}
+	assert.Equal(t, "is a partitioned table with no partitions that store rows", tree.NoRowsReason())
+
+	add := func(n int, kind string) {
+		tree.Descendants = append(tree.Descendants, RelationInfo{Schema: "s", Name: fmt.Sprintf("p%d", n), RelKind: kind, Depth: 1})
+	}
+	add(1, "r")
+	add(2, "f")
+	add(3, "r")
+	assert.Equal(t, "is a partitioned table and stores no rows; its rows are in its partitions (s.p1, s.p3)", tree.NoRowsReason())
+	for i := 4; i <= 14; i++ {
+		add(i, "r")
+	}
+	assert.Contains(t, tree.NoRowsReason(), "s.p11, and 3 more)")
+}
+
 func TestBuildRelationTree_KeysBySchemaAndNameSeparately(t *testing.T) {
 	// "a"."b.c" and "a.b"."c" both render as a.b.c. They must stay two
 	// relations, so a foreign one among them is not dropped.
@@ -109,7 +123,7 @@ func TestBuildRelationTree_KeysBySchemaAndNameSeparately(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, tree.Descendants, 2)
-	assert.True(t, tree.HasForeign())
+	assert.Equal(t, []string{"a.b.c"}, tree.ForeignRelations())
 }
 
 func TestBuildRelationTree_DeduplicatesMultipleInheritance(t *testing.T) {
@@ -152,5 +166,5 @@ func TestHotTableHintText(t *testing.T) {
 		Root:        RelationInfo{Schema: "public", Name: "_events", RelKind: "r"},
 		Descendants: []RelationInfo{{Schema: "public", Name: "_events_cold", RelKind: "f", Depth: 1}},
 	}
-	assert.Equal(t, "", hotTableHintText("public", "events", withForeignChild), "ACE would refuse this table too")
+	assert.Contains(t, hotTableHintText("public", "events", withForeignChild), "public._events", "ACE compares the heap tables of the tree")
 }

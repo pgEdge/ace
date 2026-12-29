@@ -122,24 +122,21 @@ func multisetHash(rowHashes []int64) []byte {
 	return out[:]
 }
 
-// inheritedBlockHashes loads rows into a new temporary parent table and its
-// child, and returns the mtree leaf hash and the table-diff block hash of the
-// parent. The parent's primary key does not cover the child, so the same key
-// can be in both tables.
-func inheritedBlockHashes(t *testing.T, ctx context.Context, conn *pgxpool.Conn, name, parentRows, childRows string) []byte {
+// repeatedBlockHashes loads rows and then repeated into a new temporary table
+// without a primary key, so that two rows can have one key, as in a table with
+// a broken unique index. It returns the mtree leaf hash of the table, which is
+// also its table-diff block hash.
+func repeatedBlockHashes(t *testing.T, ctx context.Context, conn *pgxpool.Conn, name, rowValues, repeated string) []byte {
 	t.Helper()
 
-	child := name + "_child"
-	_, err := conn.Exec(ctx, fmt.Sprintf("CREATE TEMP TABLE %s (id int PRIMARY KEY, a text, b text)", name)) // nosemgrep
-	require.NoError(t, err)
-	_, err = conn.Exec(ctx, fmt.Sprintf("CREATE TEMP TABLE %s (PRIMARY KEY (id)) INHERITS (%s)", child, name)) // nosemgrep
+	_, err := conn.Exec(ctx, fmt.Sprintf("CREATE TEMP TABLE %s (id int, a text, b text)", name)) // nosemgrep
 	require.NoError(t, err)
 	t.Cleanup(func() { execOK(t, context.Background(), conn, "DROP TABLE IF EXISTS pg_temp."+name+" CASCADE") }) // nosemgrep
-	for tbl, values := range map[string]string{name: parentRows, child: childRows} {
+	for _, values := range []string{rowValues, repeated} {
 		if values == "" {
 			continue
 		}
-		_, err = conn.Exec(ctx, fmt.Sprintf("INSERT INTO %s VALUES %s", tbl, values)) // nosemgrep
+		_, err = conn.Exec(ctx, fmt.Sprintf("INSERT INTO %s VALUES %s", name, values)) // nosemgrep
 		require.NoError(t, err)
 	}
 
@@ -288,21 +285,19 @@ func TestBlockHashEncoding(t *testing.T) {
 		blockHashes(t, ctx, conn, "bh_sign", textDefs, textCols, fmt.Sprintf(`(%d, 'a', 'b'), (%d, 'a', 'b')`, neg, pos))
 	})
 
-	// In an inheritance tree the parent's primary key does not cover the
-	// children, so one key can appear more than once in a block. Each copy of
-	// a row must count. A XOR of the row hashes would cancel two equal rows.
-	inheritedDiffer := []struct {
-		name                    string
-		leftParent, leftChild   string
-		rightParent, rightChild string
+	// With a broken unique index one key can appear more than once in a block.
+	// Each copy of a row must count. A XOR of the row hashes would cancel two
+	// equal rows.
+	for i, tc := range []struct {
+		name                     string
+		leftRows, leftRepeated   string
+		rightRows, rightRepeated string
 	}{
-		// The row is in the parent and in the child on one node, and missing
-		// on the other.
+		// One node has the row twice, and the other does not have it.
 		{"duplicate_vs_missing",
 			`(1, 'a', 'x'), (2, 'b', 'y')`, `(1, 'a', 'x')`,
 			`(2, 'b', 'y')`, ``},
-		// The row is in the parent and in the child on one node, and only in
-		// the parent on the other.
+		// One node has the row twice, and the other has it once.
 		{"duplicate_vs_single",
 			`(1, 'a', 'x')`, `(1, 'a', 'x')`,
 			`(1, 'a', 'x')`, ``},
@@ -312,22 +307,13 @@ func TestBlockHashEncoding(t *testing.T) {
 		{"different_duplicates_same_count",
 			`(1, 'a', 'x'), (2, 'b', 'y')`, `(1, 'a', 'x')`,
 			`(2, 'b', 'y'), (3, 'c', 'z')`, `(3, 'c', 'z')`},
-	}
-	for i, tc := range inheritedDiffer {
-		t.Run("differ/inherited_"+tc.name, func(t *testing.T) {
-			left := inheritedBlockHashes(t, ctx, conn, fmt.Sprintf("bh_inh_l%d", i), tc.leftParent, tc.leftChild)
-			right := inheritedBlockHashes(t, ctx, conn, fmt.Sprintf("bh_inh_r%d", i), tc.rightParent, tc.rightChild)
+	} {
+		t.Run("differ/repeated_"+tc.name, func(t *testing.T) {
+			left := repeatedBlockHashes(t, ctx, conn, fmt.Sprintf("bh_rep_l%d", i), tc.leftRows, tc.leftRepeated)
+			right := repeatedBlockHashes(t, ctx, conn, fmt.Sprintf("bh_rep_r%d", i), tc.rightRows, tc.rightRepeated)
 			require.NotEqual(t, left, right, "different multisets of rows must give different block hashes")
 		})
 	}
-
-	t.Run("equal/inherited_row_placement", func(t *testing.T) {
-		// ACE compares the rows of the whole tree. A row in the child hashes
-		// the same as the same row in the parent.
-		left := inheritedBlockHashes(t, ctx, conn, "bh_inh_pl", `(1, 'a', 'x'), (2, 'b', 'y')`, ``)
-		right := inheritedBlockHashes(t, ctx, conn, "bh_inh_pr", `(1, 'a', 'x')`, `(2, 'b', 'y')`)
-		require.Equal(t, left, right)
-	})
 
 	// Logical replication allows nodes with different database encodings.
 	// The same rows must give the same hash in a UTF8 database (the fast

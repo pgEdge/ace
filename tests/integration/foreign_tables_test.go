@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/consistency/diff"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -72,9 +73,9 @@ func setupNonHeapFixtures(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	}
 }
 
-// TestNativePGNonHeapRelations checks that ACE refuses foreign tables,
-// views, and trees containing foreign relations with a message that says
-// why, and that ordinary tables next to them are unaffected.
+// TestNativePGNonHeapRelations checks that ACE refuses foreign tables and
+// views with a message that says why, and that ordinary tables next to them,
+// also in one inheritance tree, are compared.
 func TestNativePGNonHeapRelations(t *testing.T) {
 	state := setupNativeCluster(t)
 	t.Cleanup(func() { state.teardown(t) })
@@ -112,12 +113,22 @@ func TestNativePGNonHeapRelations(t *testing.T) {
 		assert.NotContains(t, err.Error(), "_plainview")
 	})
 
-	t.Run("ParentWithForeignChildRefused", func(t *testing.T) {
-		expectCheckError(t, fdwMixedSchema+".parent", "foreign relations in its inheritance tree", fdwMixedSchema+".child_fdw")
+	t.Run("PartitionedTableRefused", func(t *testing.T) {
+		expectCheckError(t, fdwPartSchema+".part_parent", "is a partitioned table and stores no rows", fdwPartSchema+".part_heap")
 	})
 
-	t.Run("PartitionedWithForeignPartitionRefused", func(t *testing.T) {
-		expectCheckError(t, fdwPartSchema+".part_parent", "foreign relations in its inheritance tree", fdwPartSchema+".part_fdw")
+	// The foreign child does not stop the comparison of the heap tables next
+	// to it.
+	t.Run("ParentWithForeignChildDiffs", func(t *testing.T) {
+		task := diff.NewTableDiffCmd()
+		task.ClusterName = env.ClusterName
+		task.DBName = env.DBName
+		task.QualifiedTableName = fdwMixedSchema + ".parent"
+		task.Nodes = "all"
+		task.SkipDBUpdate = true
+		task.RunSummary = utils.NewRunSummary("table-diff", task.QualifiedTableName)
+		require.NoError(t, diff.Run(task))
+		assert.Equal(t, utils.RunCounts{Compared: 2, Identical: 2}, task.RunSummary.Counts)
 	})
 
 	t.Run("MtreeBuildRefusesParentWithForeignChild", func(t *testing.T) {

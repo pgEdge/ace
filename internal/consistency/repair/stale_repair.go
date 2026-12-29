@@ -160,7 +160,7 @@ func (t *TableRepairTask) fetchCommitTimestamps(tx pgx.Tx, nodeName string, cast
 			vals[j] = v.String()
 		}
 		query := fmt.Sprintf("SELECT k.pos::bigint, pg_xact_commit_timestamp(t.xmin) "+
-			"FROM (VALUES %s) AS k(pos, %s) JOIN %s AS t ON %s",
+			"FROM (VALUES %s) AS k(pos, %s) JOIN ONLY %s AS t ON %s",
 			strings.Join(vals, ", "), strings.Join(keyCols, ", "),
 			pgx.Identifier{t.Schema, t.Table}.Sanitize(), strings.Join(conds, " AND "))
 		res, err := tx.Query(t.Ctx, query, args...) // nosemgrep

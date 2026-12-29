@@ -47,13 +47,13 @@ func TestRowStatement(t *testing.T) {
 
 	sql, args, err = task.rowStatement(opUpdate, row, castTypes)
 	require.NoError(t, err)
-	require.Equal(t, `UPDATE "public"."test_table" SET "a" = $2::text, "ts_col" = $3::timestamp without time zone, `+
+	require.Equal(t, `UPDATE ONLY "public"."test_table" SET "a" = $2::text, "ts_col" = $3::timestamp without time zone, `+
 		`"n" = $4::numeric WHERE `+key, sql)
 	require.Equal(t, []any{"1", "x", "2024-06-15 10:30:00", nil}, args)
 
 	sql, args, err = task.rowStatement(opDelete, row, castTypes)
 	require.NoError(t, err)
-	require.Equal(t, `DELETE FROM "public"."test_table" WHERE `+key, sql)
+	require.Equal(t, `DELETE FROM ONLY "public"."test_table" WHERE `+key, sql)
 	require.Equal(t, []any{"1"}, args)
 
 	// A NULL fix sets only the columns given in the row, and only where they
@@ -61,7 +61,7 @@ func TestRowStatement(t *testing.T) {
 	fix := map[string]any{"id": "1", "a": "", "ts_col": "2024-06-15 10:30:00"}
 	sql, args, err = task.rowStatement(opFixNulls, fix, castTypes)
 	require.NoError(t, err)
-	require.Equal(t, `UPDATE "public"."test_table" SET "a" = $2::text, "ts_col" = $3::timestamp without time zone `+
+	require.Equal(t, `UPDATE ONLY "public"."test_table" SET "a" = $2::text, "ts_col" = $3::timestamp without time zone `+
 		`WHERE `+key+` AND "a" IS NULL AND "ts_col" IS NULL`, sql)
 	require.Equal(t, []any{"1", "", "2024-06-15 10:30:00"}, args)
 
