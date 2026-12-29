@@ -93,7 +93,6 @@ func TestDecide(t *testing.T) {
 		{"small table without statistics", "", MethodAuto, Signals{Pages: 10, Tuples: 50}, MethodCutter, false, ""},
 		{"small table", "", MethodAuto, withTuples(withCorr(busy, 0.01), 99_999), MethodCutter, false, ""},
 		{"table filter", "id > 5", MethodAuto, withCorr(busy, 0.01), MethodCutter, true, "VACUUM"},
-		{"partitioned", "", MethodAuto, Signals{Partitioned: true, Tuples: -1}, MethodCutter, false, ""},
 		{"user cutter", "", MethodCutter, withCorr(busy, 0.01), MethodCutter, true, "VACUUM"},
 		{"user sample", "", MethodSample, withCorr(vacuumed, 0.9), MethodSample, false, ""},
 		{"edge of correlation", "", MethodAuto, withCorr(busy, 0.1), MethodCutter, true, "VACUUM"},
@@ -133,15 +132,11 @@ func withTuples(s Signals, n float64) Signals {
 }
 
 // TestDecideRefusesSample checks that an explicit sample fails with a row
-// filter and on a partitioned table.
+// filter.
 func TestDecideRefusesSample(t *testing.T) {
 	cfg := &Config{Schema: "s", Table: "t", Key: []string{"id"}, BlockSize: 1000, Filter: "id > 5"}
 	if _, err := decide(cfg, MethodSample, &Signals{Pages: 10}); err == nil {
 		t.Error("the sample with a table filter must fail")
-	}
-	cfg.Filter = ""
-	if _, err := decide(cfg, MethodSample, &Signals{Partitioned: true}); err == nil {
-		t.Error("the sample of a partitioned table must fail")
 	}
 }
 

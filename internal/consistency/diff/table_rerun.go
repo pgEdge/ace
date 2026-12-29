@@ -135,12 +135,6 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 	}
 
 	tbl := keydiff.Table{Schema: t.Schema, Name: t.Table, Key: t.Key, Cols: t.Cols, NoCommitTS: !commitTSTracked}
-	for _, p := range pools {
-		if tbl.ScanChildren, err = keydiff.HasInheritanceChildren(ctx, p, t.Schema, t.Table); err != nil {
-			return err
-		}
-		break
-	}
 
 	summary.CommitTSTracked = &commitTSTracked
 	summary.DiffRowsCount = make(map[string]int)
@@ -221,14 +215,6 @@ func (t *TableDiffTask) rerunPair(ctx context.Context, tbl keydiff.Table, stored
 	checked := 0
 	for seq, file := range files {
 		var keys [][]string
-		// A key can have more than one entry: an inheritance tree can hold
-		// a row with the same key in the parent and in a child. The row
-		// read gives all rows of a key, so the key is read once. The
-		// entries of one key are next to each other in a block file, so it
-		// is enough to compare a key with the key before it.
-		// XXX: Remove this machinery when the tables of an inheritance tree
-		// are checked separately.
-		var last []string
 		err := utils.ReadDiffBlock(file, func(e *utils.DiffEntryLine) error {
 			raw := e.Row1
 			if len(raw) == 0 {
@@ -247,10 +233,6 @@ func (t *TableDiffTask) rerunPair(ctx context.Context, tbl keydiff.Table, stored
 				}
 				key[i] = s
 			}
-			if slices.Equal(key, last) {
-				return nil
-			}
-			last = key
 			keys = append(keys, key)
 			return nil
 		})

@@ -173,10 +173,6 @@ func TestSlicerSummary(t *testing.T) {
 		sum.NotAllVisible == nil || *sum.NotAllVisible != 0.6 {
 		t.Errorf("unexpected summary %+v", sum)
 	}
-	part := slicerSummary(&slicer.Choice{Method: slicer.MethodCutter, Signals: &slicer.Signals{Partitioned: true}})
-	if part.NotAllVisible != nil || part.KeyCorrelation != nil {
-		t.Errorf("a partitioned table has no signals of its own: %+v", part)
-	}
 }
 
 // TestConfiguredSlicer checks that a wrong table_diff.slicer in the

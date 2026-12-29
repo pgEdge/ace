@@ -68,8 +68,7 @@ const CurrentHashVersion = 6
 // a row that appears twice counts twice. A XOR of the row hashes does not
 // have the second property: two equal rows cancel each other out, so two
 // nodes with different pairs of equal rows (a broken unique index on both
-// nodes, or the same row in a parent and in a child of an inheritance tree)
-// would give the same block hash.
+// nodes) would give the same block hash.
 //
 // The aggregate state is one count and one sum, whatever the number and the
 // width of the rows, so a block of any size stays far below the 1 GB limit

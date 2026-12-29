@@ -14,6 +14,7 @@ package keydiff
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // rowHashSize is the number of bytes of the row hash that the key query
@@ -98,73 +99,45 @@ func keyCost(id string) int64 {
 	return int64(len(id)) + rowHashSize + entryOverhead
 }
 
-// keyMap holds the keys and row hashes of the build side. A key normally
-// has one row. In an inheritance tree the parent and a child can hold rows
-// with the same key, so a key can have more rows: the first one is in first,
-// the others in more.
+// keyMap holds the keys and row hashes of the build side.
 type keyMap struct {
-	first map[string]RowHash
-	more  map[string][]RowHash
-	mem   *memCounter
+	rows map[string]RowHash
+	mem  *memCounter
 }
 
 func newKeyMap(mem *memCounter) *keyMap {
-	return &keyMap{first: make(map[string]RowHash), more: make(map[string][]RowHash), mem: mem}
+	return &keyMap{rows: make(map[string]RowHash), mem: mem}
 }
 
-// add puts one row into the map. It returns false when the memory limit is
-// passed.
-func (m *keyMap) add(id string, h RowHash) bool {
-	if _, ok := m.first[id]; ok {
-		m.more[id] = append(m.more[id], h)
-		return m.mem.add(rowHashSize + entryOverhead)
+// add puts one row into the map. It returns a *repeatedKeyError when the map
+// already has a row with the same key, and an *errMemory when the memory limit
+// is passed.
+func (m *keyMap) add(id string, h RowHash) error {
+	if _, ok := m.rows[id]; ok {
+		return &repeatedKeyError{id: id}
 	}
-	m.first[id] = h
-	return m.mem.add(keyCost(id))
+	m.rows[id] = h
+	if !m.mem.add(keyCost(id)) {
+		return &errMemory{build: true, used: m.mem.used}
+	}
+	return nil
 }
 
-// take looks for a row with the key id and the hash h and removes it.
-// found says if the key is in the map, matched says if a row with this hash
-// was there.
-func (m *keyMap) take(id string, h RowHash) (found, matched bool) {
-	h0, ok := m.first[id]
-	if !ok {
-		return false, false
+// take removes the row with the key id and the hash h. It returns false when
+// the map has no such row.
+func (m *keyMap) take(id string, h RowHash) bool {
+	if have, ok := m.rows[id]; !ok || have != h {
+		return false
 	}
-	extra := m.more[id]
-	if h0 == h {
-		if len(extra) > 0 {
-			m.first[id] = extra[len(extra)-1]
-			m.dropExtra(id, len(extra)-1)
-			return true, true
-		}
-		delete(m.first, id)
-		return true, true
-	}
-	for i, x := range extra {
-		if x == h {
-			extra[i] = extra[len(extra)-1]
-			m.dropExtra(id, len(extra)-1)
-			return true, true
-		}
-	}
-	return true, false
-}
-
-// dropExtra cuts the list of extra rows of id to n entries.
-func (m *keyMap) dropExtra(id string, n int) {
-	if n == 0 {
-		delete(m.more, id)
-	} else {
-		m.more[id] = m.more[id][:n]
-	}
+	delete(m.rows, id)
+	return true
 }
 
 // sortedKeys returns the keys left in the map, in byte order, so that the
 // result of a comparison does not depend on the order of a Go map.
 func (m *keyMap) sortedKeys() []string {
-	ids := make([]string, 0, len(m.first))
-	for id := range m.first {
+	ids := make([]string, 0, len(m.rows))
+	for id := range m.rows {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
@@ -224,6 +197,28 @@ func (e *errMemory) Error() string {
 	return fmt.Sprintf("memory limit passed (%d bytes)", e.used)
 }
 
+// repeatedKeyError is the error of a node that has more than one row with the
+// same primary key. The comparison cannot match the rows of such a key.
+type repeatedKeyError struct {
+	id string
+}
+
+func (e *repeatedKeyError) Error() string {
+	return "more than one row with the same primary key"
+}
+
+// describe returns the error for the user: it names the table, the node and
+// the values of the key.
+func (e *repeatedKeyError) describe(t Table, node string) error {
+	texts, err := decodeKeyID(e.id, len(t.Key))
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("table %s on node %s has more than one row with the primary key (%s) = (%s); "+
+		"check the index of the primary key, for example with the extension amcheck",
+		t.qualifiedName(), node, strings.Join(t.Key, ", "), strings.Join(texts, ", "))
+}
+
 // findDiffKeys reads the build side into a map, then reads the probe side
 // and checks each row against the map. It returns the keys of the rows that
 // are not equal on the two sides. build may be nil: then the build side has
@@ -233,8 +228,8 @@ func findDiffKeys(build, probe keySource, mem *memCounter) ([]string, error) {
 	if build != nil {
 		for build.Next() {
 			r := build.Row()
-			if !m.add(r.id, r.hash) {
-				return nil, &errMemory{build: true, used: mem.used}
+			if err := m.add(r.id, r.hash); err != nil {
+				return nil, err
 			}
 		}
 		if err := build.Err(); err != nil {
@@ -245,8 +240,7 @@ func findDiffKeys(build, probe keySource, mem *memCounter) ([]string, error) {
 	list := newKeyList(mem)
 	for probe.Next() {
 		r := probe.Row()
-		_, matched := m.take(r.id, r.hash)
-		if matched {
+		if m.take(r.id, r.hash) {
 			continue
 		}
 		if !list.add(r.id, false) {
