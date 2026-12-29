@@ -13,6 +13,10 @@
 # columns or a primary key, a table whose primary key has a generated
 # column, a table with other key or other columns on the two nodes, or a
 # table on one node only, must give the error that names this problem.
+# A table is only the rows that it stores itself. table-diff of a partitioned
+# table or of an inheritance parent compares each table of its tree that
+# stores rows, so it must give the same counts of matching, differing, missing
+# and failed tables as the reference results of these tables.
 # Every command must end within the time limit and without a panic.
 #
 # The result of a diff command comes only from its exit code and its run
@@ -76,11 +80,12 @@ BMAP_BLOCK_SIZE = 10
 NODES = ("n1", "n2")
 
 # User tables and partitioned tables: the qualified name, the schema name as
-# it is in the catalog, the primary key columns, if any, whether the table
-# is partitioned or has child tables, the names of the columns that are not
-# generated, and the generated columns of the primary key. Each table is one
-# JSON array on one line, so a name with any character in it is read back as
-# it is.
+# it is in the catalog, the primary key columns, if any, whether the table is
+# partitioned, the qualified names of the tables of its tree that store rows
+# (the table itself, its partitions and its inheritance children), the names
+# of the columns that are not generated, and the generated columns of the
+# primary key. Each table is one JSON array on one line, so a name with any
+# character in it is read back as it is.
 TABLES_SQL = r"""
 SELECT json_build_array(
          format('%I.%I', n.nspname, c.relname),
@@ -91,8 +96,15 @@ SELECT json_build_array(
                         pg_attribute a
                    WHERE p.conrelid = c.oid AND p.contype = 'p'
                      AND a.attrelid = c.oid AND a.attnum = k.attnum), '[]'::json),
-         c.relkind = 'p' OR EXISTS (SELECT 1 FROM pg_inherits i
-                                    WHERE i.inhparent = c.oid),
+         c.relkind = 'p',
+         (WITH RECURSIVE tree AS (
+              SELECT c.oid
+            UNION
+              SELECT i.inhrelid FROM tree JOIN pg_inherits i ON i.inhparent = tree.oid)
+          SELECT coalesce(json_agg(format('%I.%I', tn.nspname, tc.relname)), '[]'::json)
+          FROM tree JOIN pg_class tc ON tc.oid = tree.oid
+                    JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+          WHERE tc.relkind = 'r' AND tc.relpersistence <> 't'),
          coalesce((SELECT json_agg(a.attname) FROM pg_attribute a
                    WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
                      AND a.attgenerated = ''),
@@ -112,7 +124,7 @@ WHERE c.relkind IN ('r', 'p')
 ORDER BY n.nspname, c.relname;
 """
 
-Table = collections.namedtuple("Table", "schema key has_children columns generated_key")
+Table = collections.namedtuple("Table", "schema key partitioned stores columns generated_key")
 # also: other outcomes that are right too (see reference()).
 Ref = collections.namedtuple("Ref", "outcome diffs rows note also", defaults=((),))
 
@@ -175,8 +187,8 @@ def list_tables(node):
     # splitlines() would also split at other line breaks in a name.
     for line in out.split(b"\n"):
         if line:
-            name, schema, key, children, columns, generated_key = json.loads(line)
-            tables[name] = Table(schema, key, children, sort_columns(columns), generated_key)
+            name, schema, key, partitioned, stores, columns, generated_key = json.loads(line)
+            tables[name] = Table(schema, key, partitioned, stores, sort_columns(columns), generated_key)
     return tables
 
 
@@ -192,7 +204,7 @@ def sort_columns(columns):
 # server makes the COPY command from them and runs it with \gexec. A NULL
 # and an empty string give different texts in a ROW.
 REFERENCE_SQL = r"""
-SELECT format('COPY (SELECT ROW(%s)::text, ROW(%s)::text FROM %s t) TO STDOUT',
+SELECT format('COPY (SELECT ROW(%s)::text, ROW(%s)::text FROM ONLY %s t) TO STDOUT',
               (SELECT string_agg(format('t.%I::text', k.name), ', ' ORDER BY k.ord)
                FROM json_array_elements_text(:'key'::json) WITH ORDINALITY AS k(name, ord)),
               (SELECT string_agg(format('t.%I::text', c.name), ', ' ORDER BY c.ord)
@@ -281,6 +293,13 @@ def refusal(t):
 
 
 def reference(nodes, name, t1, t2):
+    """Return the reference result of the rows that a table stores itself.
+
+    A partitioned table stores no rows, so on a node where the table is
+    partitioned it is missing. A table that is partitioned on both nodes and
+    has no other problem has the outcome "partitioned"."""
+    if not (t1 and t2 and t1.partitioned and t2.partitioned):
+        t1, t2 = (None if t and t.partitioned else t for t in (t1, t2))
     # ACE checks the nodes one by one, in no fixed order, and stops at the
     # first node whose table it cannot compare. So the error of either node
     # is right, and no other error is.
@@ -295,20 +314,14 @@ def reference(nodes, name, t1, t2):
         # are not generated, matched by name; the order in the table does
         # not matter.
         return Ref("schema-mismatch", None, 0, "the columns differ")
+    if t1.partitioned:
+        return Ref("partitioned", None, 0, "")
     r1 = reference_rows(nodes[0], name, t1)
     r2 = reference_rows(nodes[1], name, t2)
     if isinstance(r1, str) or isinstance(r2, str):
         # No ACE result can pass this: the test itself must be fixed.
         return Ref("reference-error", None, 0, r1 if isinstance(r1, str) else r2)
     rows = max(sum(len(v) for v in r1.values()), sum(len(v) for v in r2.values()))
-    if any(len(v) > 1 for r in (r1, r2) for v in r.values()):
-        # Possible only with child tables: a primary key does not cover
-        # them, so one key can have several rows. The rows of a key are
-        # compared as a multiset; the number of differences is not defined
-        # for such a key, so it is not checked.
-        same = all(sorted(r1.get(k, [])) == sorted(r2.get(k, [])) for k in set(r1) | set(r2))
-        note = "the key is not unique with child tables"
-        return Ref("match", 0, rows, note) if same else Ref("diff", None, rows, note)
     diffs = sum(1 for k in set(r1) | set(r2) if r1.get(k) != r2.get(k))
     return Ref("match", 0, rows, "") if diffs == 0 else Ref("diff", diffs, rows, "")
 
@@ -388,6 +401,8 @@ def read_summary(workdir):
 
 def refusal_outcome(detail):
     """Name the refusal that the error detail gives, or "error"."""
+    if "has no partitions that store rows" in detail:
+        return "no-partitions"
     if "no primary key found" in detail:
         return "no-pk"
     if re.search(r"the primary key of .* has the generated column", detail):
@@ -484,6 +499,23 @@ def classify_schema_data(outcome, out, summary):
         return "error"
     counts = summary.get("counts") or {}
     return " ".join("%s=%d" % (k, counts.get(SCHEMA_DATA_FIELD[k], 0)) for k in SCHEMA_DATA_COUNTS)
+
+
+def tree_counts(names, refs):
+    """Return the counts that a comparison of the tables names must give."""
+    want = collections.Counter(SCHEMA_DATA_CLASS.get(refs[n].outcome, refs[n].outcome) for n in names)
+    return " ".join("%s=%d" % (k, want[k]) for k in SCHEMA_DATA_COUNTS)
+
+
+def classify_tree(outcome, out, summary):
+    """Turn the run summary of table-diff of a tree into "match=N diff=N ...".
+
+    When every table of the tree failed, the run has no verdict and must end
+    with an error that names a refusal. Any other run must have a verdict."""
+    counts = (summary or {}).get("counts") or {}
+    if counts.get("failed") and not counts.get("compared") and not counts.get("missing"):
+        outcome = "partial" if outcome in REFUSALS + ("schema-mismatch",) else "error"
+    return classify_schema_data(outcome, out, summary)
 
 
 def classify_mtree_build(outcome, out, summary):
@@ -814,12 +846,16 @@ def main():
         if not changed:
             r.fail("delete", NODES[1], "no row was deleted; use --no-changes to run without deletes")
 
+    # The tables of the tree of each selected table that store rows, on either
+    # node. They need a reference too, also when --tables does not select them.
+    stores = {n: sorted(set(m for t in (t1, t2) if n in t for m in t[n].stores)) for n in names}
+    referenced = sorted(set(names).union(*stores.values()))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        refs = dict(zip(names, pool.map(
-            lambda n: reference(nodes, n, t1.get(n), t2.get(n)), names)))
+        refs = dict(zip(referenced, pool.map(
+            lambda n: reference(nodes, n, t1.get(n), t2.get(n)), referenced)))
     # A reference that could not be read fails the run whatever commands
     # are selected; the commands then skip the table or fail on it.
-    for name in names:
+    for name in referenced:
         if refs[name].outcome == "reference-error":
             r.fail("reference", name, refs[name].note)
 
@@ -829,8 +865,14 @@ def main():
             for c in conns:
                 cmd = ["table-diff", "-b", str(args.block_size)]
                 cmd += ["-M", str(c)] if c else []
-                r.run("table-diff", name, c, cmd + [CLUSTER, name],
-                      ref.outcome, ref.diffs, ref.note, also=ref.also)
+                if name not in t1 or name not in t2 or t1[name].stores == t2[name].stores == [name]:
+                    r.run("table-diff", name, c, cmd + [CLUSTER, name],
+                          ref.outcome, ref.diffs, ref.note, also=ref.also)
+                elif not stores[name]:
+                    r.run("table-diff", name, c, cmd + [CLUSTER, name], "no-partitions")
+                else:
+                    r.run("table-diff", name, c, cmd + [CLUSTER, name],
+                          tree_counts(stores[name], refs), classify=classify_tree)
 
     if "mtree" in commands:
         # mtree table-diff needs one connection for the tree transaction
@@ -839,11 +881,12 @@ def main():
         r.run("mtree-init", CLUSTER, 0, ["mtree", "init", CLUSTER], "ok")
         for name in names:
             ref = refs[name]
-            if ref.outcome not in ("match", "diff"):
+            if ref.outcome not in ("match", "diff", "partitioned"):
                 continue
-            # A table with child tables gets no tree; an empty table gets
-            # none either. Blocks of 10 rows give real trees on small tables.
-            if t1[name].has_children or t2[name].has_children:
+            # A partitioned table and a table with child tables get no tree; an
+            # empty table gets none either. Blocks of 10 rows give real trees
+            # on small tables.
+            if stores[name] != [name]:
                 expected = "unsupported"
             elif ref.rows == 0:
                 expected = "empty"
@@ -878,18 +921,19 @@ def main():
                   expected, classify=classify_schema_verdict)
             r.run("schema-struct", s, 0, ["schema-diff", "--compare=structure", "--", CLUSTER, s],
                   expected, classify=classify_schema_verdict)
-        # The data mode runs table-diff on every table of the schema and
-        # prints how many tables match, differ, are on one node only, or
-        # fail. Each count must agree with the reference results.
+        # The data mode runs table-diff on every table that stores the rows of
+        # the tables of the schema, and counts how many tables match, differ,
+        # are on one node only, or fail. Each count must agree with the
+        # reference results.
         # schema-diff compares every table of the schema, whatever --tables
         # selects, so the counts can be checked only without --tables.
         # A public table on one node only counts as missing, so the run
         # needs no table that is on both nodes.
         if not args.tables and any((t1.get(n) or t2.get(n)).schema == "public" for n in names):
-            want = collections.Counter(
-                SCHEMA_DATA_CLASS.get(refs[n].outcome, refs[n].outcome)
-                for n in names if (t1.get(n) or t2.get(n)).schema == "public")
-            expected = " ".join("%s=%d" % (k, want[k]) for k in SCHEMA_DATA_COUNTS)
+            # A partitioned table of the schema stands for its partitions,
+            # which can be in another schema.
+            expected = tree_counts(
+                set(m for n in names if (t1.get(n) or t2.get(n)).schema == "public" for m in stores[n]), refs)
             for c in conns:
                 limit = ["-M", str(c)] if c else []
                 r.run("schema-data", "public", c, ["schema-diff"] + limit + [CLUSTER, "public"],
@@ -911,11 +955,12 @@ def run_blockmap(r, nodes, names, refs, conns, block_size):
     ready = r.run("bmap-init", CLUSTER, 0, ["blockmap", "init", CLUSTER], "ok") == "ok"
     for name in (names if ready else ()):
         ref = refs[name]
-        if ref.outcome not in ("match", "diff"):
+        if ref.outcome not in ("match", "diff", "partitioned"):
             continue
         built = r.run("bmap-build", name, 0,
                       ["blockmap", "build", "--block-size", str(BMAP_BLOCK_SIZE), CLUSTER, name],
-                      "ok", classify=classify_bmap_build, also=("refused",))
+                      "refused" if ref.outcome == "partitioned" else "ok", classify=classify_bmap_build,
+                      also=("refused",))
         if built != "ok":
             continue
         for i, c in enumerate(bconns):
