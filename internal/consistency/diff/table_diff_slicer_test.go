@@ -218,7 +218,7 @@ func TestConfiguredSlicer(t *testing.T) {
 // the user gave.
 func TestCloneKeepsSlicer(t *testing.T) {
 	ctx := context.Background()
-	td := NewTableDiffTask()
+	td := NewTableDiffCmd()
 	td.Slicer = slicer.MethodSample
 	if got := td.CloneForSchedule(ctx).Slicer; got != slicer.MethodSample {
 		t.Errorf("table-diff clone: Slicer = %q", got)

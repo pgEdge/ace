@@ -62,8 +62,8 @@ func createPartitionedTable(t *testing.T, ctx context.Context, env *testEnv, tab
 }
 
 // TestMerkleTreeRefusesPartitionedParent checks that mtree refuses a
-// partitioned table and names its partitions (ACE-215), while table-diff
-// still compares the whole table.
+// partitioned table and names its partitions, while table-diff compares all
+// partitions.
 func TestMerkleTreeRefusesPartitionedParent(t *testing.T) {
 	ctx := context.Background()
 	env := newSpockEnv()
@@ -78,9 +78,9 @@ func TestMerkleTreeRefusesPartitionedParent(t *testing.T) {
 	require.Contains(t, err.Error(), "public.mtree_part_parent_2026, public.mtree_part_parent_2027")
 	require.NotContains(t, err.Error(), "0 rows")
 
-	diffTask := env.newTableDiffTask(t, testSchema+"."+table, nodes)
-	require.NoError(t, diffTask.RunChecks(false))
-	require.NoError(t, diffTask.ExecuteTask())
+	code, s, _ := runACE(t, "table-diff", pgCluster.ClusterName, testSchema+"."+table, "--nodes", twoNodes())
+	require.Equal(t, 0, code)
+	require.Equal(t, 2, s.Counts.Identical)
 }
 
 // TestMerkleTreeOnPartition checks the supported way: a tree on one

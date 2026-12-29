@@ -110,7 +110,7 @@ func (c *TableSetCommand) newTableDiff(table string) *TableDiffTask {
 // compareRows compares the rows of the table of task, which passed its checks.
 func (c *TableSetCommand) compareRows(task *TableDiffTask) error {
 	if c.UseBlockLists {
-		return CompareWithBlockLists(task)
+		return compareWithBlockLists(task)
 	}
 	return task.ExecuteTask()
 }
@@ -135,9 +135,10 @@ func (c *TableSetCommand) checkTableDiff(cfg *config.Config, schema string) erro
 }
 
 // diffTables runs a table-diff for each table of tableList, prints a summary
-// and returns the outcome of the tables. title names the command and target
-// the set of tables in the summary.
-func (c *TableSetCommand) diffTables(title, target string) (DiffSummary, error) {
+// and returns the outcome of the tables. newTask returns the table-diff of the
+// table with the given full name. title names the command and target the set of
+// tables in the summary.
+func (c *TableSetCommand) diffTables(title, target string, newTask func(table string) *TableDiffTask) (DiffSummary, error) {
 	var skippedTables []string
 	var summary DiffSummary
 	filtered := false
@@ -161,7 +162,7 @@ func (c *TableSetCommand) diffTables(title, target string) (DiffSummary, error) 
 			logger.Info("Diffing table: %s", table)
 		}
 
-		task := c.newTableDiff(table)
+		task := newTask(table)
 		// The rows that a filter selects can be in a part of the tables only,
 		// so a filter with no rows in one table is not an error of this table.
 		task.FilterMayBeEmpty = true

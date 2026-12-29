@@ -149,7 +149,7 @@ func (task *RepsetDiffCmd) ExecuteTask() error {
 		},
 	}
 	return taskstore.RunTask("repset-diff", &task.Task, &task.StoreOptions, start, func() (taskstore.Record, error) {
-		summary, err := task.diffTables("Repset diff", "repset "+task.RepsetName)
+		summary, err := task.diffTables("Repset diff", "repset "+task.RepsetName, task.newTableDiff)
 		return taskstore.Record{TaskContext: summary.taskContext(len(task.tableList))}, err
 	})
 }

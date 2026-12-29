@@ -170,13 +170,14 @@ func startDiff(env taskEnv, opts diff.DiffOptions, cmd diffCommand) (*apiTask, e
 	}}, nil
 }
 
-// prepareTableDiff returns the task that compares one table.
+// prepareTableDiff returns the task that compares one table, with its
+// partitions or inheritance children.
 func prepareTableDiff(env taskEnv, req *tableDiffRequest) (*apiTask, error) {
 	table, err := required("table", req.Table)
 	if err != nil {
 		return nil, err
 	}
-	task := diff.NewTableDiffTask()
+	task := diff.NewTableDiffCmd()
 	task.QualifiedTableName = table
 	task.TableDiffOptions = req.TableDiffOptions
 	return startDiff(env, req.DiffOptions, task)

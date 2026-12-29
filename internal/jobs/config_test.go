@@ -54,7 +54,7 @@ func TestReadArgs(t *testing.T) {
 		diff.TableDiffOptions
 	}
 	require.NoError(t, readArgs(cfg.ScheduleJobs[0], &args))
-	task := diff.NewTableDiffTask()
+	task := diff.NewTableDiffCmd()
 	args.apply(cfg, cfg.ScheduleJobs[0], &task.DiffCommand)
 
 	zero, thirty := 0, 30

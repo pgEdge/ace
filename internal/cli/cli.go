@@ -1159,21 +1159,29 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 		return err
 	}
 
-	task := diff.NewTableDiffTask()
+	task := diff.NewTableDiffCmd()
 	task.ClusterName = clusterName
 	task.QualifiedTableName = positional[0]
 	task.Nodes = cmd.String("nodes")
 	task.DiffOptions = opts
 	task.TableDiffOptions = tableDiffOptions(cmd)
+	task.UseBlockLists = true
 	if cmd.Bool("ensure-pgcrypto") {
 		logger.Warn("--ensure-pgcrypto has no effect: table-diff no longer needs pgcrypto")
 	}
 	scheduleEnabled := cmd.Bool("schedule")
 	if !scheduleEnabled {
-		run := startRun(commandName(cmd), task.QualifiedTableName, tableFacts(task),
+		facts := tableFacts(task)
+		run := startRun(commandName(cmd), task.QualifiedTableName,
+			func(s *utils.RunSummary, err error) {
+				if !task.ComparesTree() {
+					facts(s, err)
+				}
+			},
 			func(start time.Time) string {
 				return tableResultBase(task.ResultBase(), task.QualifiedTableName, start)
 			})
+		task.RunSummary = run.RunSummary
 		defer run.finish(&err)
 	}
 	ctx, stop := signalContext(context.Background())
@@ -1185,10 +1193,7 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 		return runOnSchedule(ctx, cmd, "table-diff:"+task.QualifiedTableName, task.Validate,
 			func(runCtx context.Context) diff.Command { return task.CloneForSchedule(runCtx) })
 	}
-	if err := diff.Prepare(task); err != nil {
-		return err
-	}
-	return diff.CompareWithBlockLists(task)
+	return diff.Run(task)
 }
 
 func MtreeInitCLI(cmd *cli.Command) error {
