@@ -2,6 +2,8 @@ package mtree
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -73,14 +75,25 @@ func TestBuildWorkerPlanFitsCuttingWorkersUnderCap(t *testing.T) {
 	}
 }
 
-const wantMaxConnsErr = "max_connections must be >= 2 for mtree commands (one connection holds the tree transaction), or 0 to derive from max_cpu_ratio"
+func wantMaxConnsErr(got int) string {
+	return fmt.Sprintf("max_connections must be between 2 and 262143 for mtree commands (one connection holds the tree transaction), or 0 to derive from max_cpu_ratio, got %d", got)
+}
 
 func TestValidateRejectsBadMaxConnections(t *testing.T) {
-	for _, v := range []int{-1, 1} {
+	for _, v := range []int{-1, 1, config.MaxConnectionsPerNode + 1, math.MaxInt32 + 2} {
 		m := &MerkleTreeTask{MaxCpuRatio: 0.5, MaxConnections: v}
 		err := m.validateWorkerLimits(&config.Config{})
-		if err == nil || err.Error() != wantMaxConnsErr {
+		if err == nil || err.Error() != wantMaxConnsErr(v) {
 			t.Fatalf("MaxConnections=%d: expected validation error, got %v", v, err)
+		}
+	}
+}
+
+func TestValidateAcceptsMaxConnectionsAtTheLimits(t *testing.T) {
+	for _, v := range []int{0, 2, config.MaxConnectionsPerNode} {
+		m := &MerkleTreeTask{MaxCpuRatio: 0.5, MaxConnections: v}
+		if err := m.validateWorkerLimits(&config.Config{}); err != nil {
+			t.Fatalf("MaxConnections=%d: unexpected error: %v", v, err)
 		}
 	}
 }
@@ -111,12 +124,14 @@ func TestMaxConnectionsFallsBackToConfig(t *testing.T) {
 // A bad mtree.max_connections in ace.yaml is a typo, not a request, and
 // must not be silently ignored.
 func TestValidateRejectsBadMaxConnectionsFromConfig(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.MTree.MaxConnections = 1
-	m := &MerkleTreeTask{MaxCpuRatio: 0.5}
-	err := m.validateWorkerLimits(cfg)
-	if err == nil || err.Error() != wantMaxConnsErr {
-		t.Fatalf("expected validation error from config, got %v", err)
+	for _, v := range []int{1, config.MaxConnectionsPerNode + 1} {
+		cfg := &config.Config{}
+		cfg.MTree.MaxConnections = v
+		m := &MerkleTreeTask{MaxCpuRatio: 0.5}
+		err := m.validateWorkerLimits(cfg)
+		if err == nil || err.Error() != wantMaxConnsErr(v) {
+			t.Fatalf("mtree.max_connections=%d: expected validation error from config, got %v", v, err)
+		}
 	}
 }
 
