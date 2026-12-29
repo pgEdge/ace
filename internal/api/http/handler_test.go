@@ -24,8 +24,10 @@ import (
 	"strings"
 	"testing"
 
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/taskstore"
+	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -245,6 +247,34 @@ func TestDiffRequestsPassAllOptions(t *testing.T) {
 		w := call(s, http.MethodPost, tc.path, "app", tc.body)
 		require.Equal(t, http.StatusBadRequest, w.Code, tc.body)
 		require.Contains(t, errorOf(t, w), tc.want, tc.body)
+	}
+}
+
+// The result of a diff of the rows of one origin can be repaired only with
+// recovery_mode. The spaces around a text option have no meaning.
+func TestTableRepairOptions(t *testing.T) {
+	s := testServer(t)
+	paths, err := utils.StoreDiffOutput(context.Background(), types.DiffOutput{
+		FormatVersion: types.DiffFormatVersion,
+		NodeDiffs: map[string]types.DiffByNodePair{"n1/n2": {Rows: map[string][]types.OrderedMap{
+			"n1": {{{Key: "id", Value: "1"}}},
+		}}},
+		Summary: types.DiffSummary{Schema: "s", Table: "t", Nodes: []string{"n1", "n2"},
+			PrimaryKey: []string{"id"}, AgainstOrigin: "n3"},
+	}, filepath.Join(t.TempDir(), "s_t_diffs-20260101000000"), 0, utils.DiffReportOptions{})
+	require.NoError(t, err)
+
+	for options, want := range map[string]string{
+		`"source_of_truth": "n1"`:                              "origin-scoped",
+		`"source_of_truth": " n1 ", "recovery_mode": true`:     "node n1",
+		`"source_of_truth": "n9", "recovery_mode": true`:       "'n9' not found",
+		`"insert_only": true, "upsert_only": true`:             "insert_only and upsert_only cannot be used together",
+		`"repair_plan": "no-such-plan", "recovery_mode": true`: "no-such-plan",
+	} {
+		w := call(s, http.MethodPost, "/api/v1/table-repair", "app",
+			`{"table": "s.t", "diff_file": " `+paths.Dir+` ", `+options+`}`)
+		require.Equal(t, http.StatusBadRequest, w.Code, options)
+		require.Contains(t, errorOf(t, w), want, options)
 	}
 }
 

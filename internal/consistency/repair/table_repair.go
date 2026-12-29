@@ -53,27 +53,12 @@ type RepairReport struct {
 type TableRepairTask struct {
 	types.Task
 	types.DerivedFields
+	RepairOptions
 
 	QualifiedTableName string
-	DBName             string
 	Nodes              string
 
-	DiffFilePath  string
-	SourceOfTruth string
-
-	RepairPlanPath string
-	RepairPlan     *planner.RepairPlanFile
-
-	QuietMode      bool
-	DryRun         bool
-	InsertOnly     bool
-	UpsertOnly     bool
-	FireTriggers   bool
-	GenerateReport bool
-	FixNulls       bool // TBD
-	Bidirectional  bool
-	RecoveryMode   bool
-	PreserveOrigin bool
+	RepairPlan *planner.RepairPlanFile
 
 	InvokeMethod string // TBD
 	ClientRole   string // TBD
@@ -128,10 +113,9 @@ func NewTableRepairTask() *TableRepairTask {
 			TaskType:   taskstore.TaskTypeTableRepair,
 			TaskStatus: taskstore.StatusPending,
 		},
-		InvokeMethod:   "cli",
-		PreserveOrigin: false,
-		Pools:          make(map[string]*pgxpool.Pool),
-		Ctx:            context.Background(),
+		InvokeMethod: "cli",
+		Pools:        make(map[string]*pgxpool.Pool),
+		Ctx:          context.Background(),
 	}
 }
 
@@ -308,8 +292,8 @@ func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 		{tr.FixNulls && tr.InsertOnly, "insert_only and fix_nulls cannot be used together"},
 		{tr.FixNulls && tr.UpsertOnly, "upsert_only and fix_nulls cannot be used together"},
 		{tr.InsertOnly && tr.UpsertOnly, "insert_only and upsert_only cannot be used together"},
-		{strings.TrimSpace(tr.RepairPlanPath) != "" && tr.FixNulls, "repair-plan and fix_nulls cannot be used together"},
-		{strings.TrimSpace(tr.RepairPlanPath) != "" && tr.Bidirectional, "repair-plan and bidirectional cannot be used together"},
+		{tr.RepairPlanPath != "" && tr.FixNulls, "repair-plan and fix_nulls cannot be used together"},
+		{tr.RepairPlanPath != "" && tr.Bidirectional, "repair-plan and bidirectional cannot be used together"},
 	}
 
 	for _, rule := range incompatibleOptions {
@@ -322,7 +306,7 @@ func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 
 func (tr *TableRepairTask) checkIfSourceOfTruthIsNeeded() bool {
 	// Advanced repair plans can encode SOT choices per rule, so skip mandatory SoT when a plan is supplied.
-	if strings.TrimSpace(tr.RepairPlanPath) != "" || tr.RepairPlan != nil {
+	if tr.RepairPlanPath != "" || tr.RepairPlan != nil {
 		return false
 	}
 	if tr.RecoveryMode {
@@ -355,6 +339,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		}
 	}()
 
+	t.trim()
 	if t.ClusterName == "" {
 		return fmt.Errorf("cluster_name is required")
 	}
@@ -414,8 +399,8 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("source_of_truth is required unless --fix-nulls, --bidirectional or --repair-plan is specified")
 	}
 
-	if strings.TrimSpace(t.RepairPlanPath) != "" {
-		if err := t.loadRepairPlan(strings.TrimSpace(t.RepairPlanPath)); err != nil {
+	if t.RepairPlanPath != "" {
+		if err := t.loadRepairPlan(t.RepairPlanPath); err != nil {
 			return err
 		}
 	}
@@ -630,7 +615,7 @@ func (t *TableRepairTask) takeConn(nodeName string, nodeInfo types.Node) (*pgxpo
 // truth: it changes the other nodes from it, and no repair plan, fix-nulls or
 // bidirectional mode changes rows on it.
 func (t *TableRepairTask) readsOnlySourceOfTruth() bool {
-	return t.SourceOfTruth != "" && t.RepairPlan == nil && strings.TrimSpace(t.RepairPlanPath) == "" &&
+	return t.SourceOfTruth != "" && t.RepairPlan == nil && t.RepairPlanPath == "" &&
 		!t.FixNulls && !t.Bidirectional
 }
 

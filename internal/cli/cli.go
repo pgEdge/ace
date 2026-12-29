@@ -737,6 +737,26 @@ func schemaDiffOptions(cmd *cli.Command) diff.SchemaDiffOptions {
 	}
 }
 
+// repairOptions reads the options of table-repair.
+func repairOptions(cmd *cli.Command) repair.RepairOptions {
+	return repair.RepairOptions{
+		DBName:         cmd.String("dbname"),
+		DiffFilePath:   cmd.String("diff-file"),
+		RepairPlanPath: cmd.String("repair-plan"),
+		SourceOfTruth:  cmd.String("source-of-truth"),
+		DryRun:         cmd.Bool("dry-run"),
+		GenerateReport: cmd.Bool("generate-report"),
+		QuietMode:      isQuiet(cmd),
+		InsertOnly:     cmd.Bool("insert-only"),
+		UpsertOnly:     cmd.Bool("upsert-only"),
+		FixNulls:       cmd.Bool("fix-nulls"),
+		Bidirectional:  cmd.Bool("bidirectional"),
+		RecoveryMode:   cmd.Bool("recovery-mode"),
+		PreserveOrigin: cmd.Bool("preserve-origin"),
+		FireTriggers:   cmd.Bool("fire-triggers"),
+	}
+}
+
 // diffTask is a command that compares rows and that can run on a schedule.
 type diffTask[T diff.Command] interface {
 	diff.Command
@@ -1168,23 +1188,9 @@ func TableRepairCLI(cmd *cli.Command) error {
 	task := repair.NewTableRepairTask()
 	task.ClusterName = clusterName
 	task.QualifiedTableName = target
-	task.DiffFilePath = cmd.String("diff-file")
-	task.RepairPlanPath = cmd.String("repair-plan")
-	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.SourceOfTruth = cmd.String("source-of-truth")
-	task.QuietMode = isQuiet(cmd)
+	task.RepairOptions = repairOptions(cmd)
 	task.Ctx = context.Background()
-
-	task.DryRun = cmd.Bool("dry-run")
-	task.InsertOnly = cmd.Bool("insert-only")
-	task.UpsertOnly = cmd.Bool("upsert-only")
-	task.FireTriggers = cmd.Bool("fire-triggers")
-	task.FixNulls = cmd.Bool("fix-nulls")
-	task.Bidirectional = cmd.Bool("bidirectional")
-	task.GenerateReport = cmd.Bool("generate-report")
-	task.RecoveryMode = cmd.Bool("recovery-mode")
-	task.PreserveOrigin = cmd.Bool("preserve-origin")
 
 	if err := task.ValidateAndPrepare(); err != nil {
 		// Another repair works with the table: nothing is wrong with the

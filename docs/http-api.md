@@ -171,7 +171,7 @@ Request body:
 | `nodes` | array[string] | no | Defaults to `"all"`. |
 | `diff_file` | string | yes | Path of the diff result directory, or of the JSON report next to it, on the server filesystem. |
 | `repair_plan` | string | no | Repair plan file path on the server. |
-| `source_of_truth` | string | no | Required, except with `fix_nulls`, `bidirectional` or `repair_plan`. |
+| `source_of_truth` | string | no | Required, except with `fix_nulls`, `bidirectional`, `repair_plan` or `recovery_mode`. |
 | `quiet` | bool | no | Suppress output. |
 | `dry_run` | bool | no | Generate plan without applying changes. |
 | `insert_only` | bool | no | Only insert the rows that the target does not have; no updates, no deletes. |
@@ -180,11 +180,12 @@ Request body:
 | `generate_report` | bool | no | Write a JSON report. |
 | `fix_nulls` | bool | no | Fill NULLs using peer values. |
 | `bidirectional` | bool | no | Insert on each node the rows that only the other node has. |
+| `recovery_mode` | bool | no | Repair the result of a diff with `against_origin`. See the note below. Default: `false` |
 | `preserve_origin` | bool | no | Write the repaired rows with the replication origin and commit timestamp of the source rows, where possible. See the note below. Default: `false` |
 
 Notes:
 
-- Recovery-mode is not exposed via HTTP; origin-only diff files will be rejected.
+- The result of a `table-diff` with `against_origin` can be repaired only with `recovery_mode`. It works as the `--recovery-mode` flag of the CLI, also when the request has no `source_of_truth`: see [Recovery-mode behavior](commands/repair/table-repair.md#recovery-mode-behavior).
 - The client certificate CN must be the name of a DB role, and the role of ACE must be a member of it. [The database role of ACE](configuration.md#the-database-role-of-ace) lists the rights that the role of the client needs.
 - `preserve_origin` works as the `--preserve-origin` flag of the CLI. The section "Preserving replication origin" of [table-repair](commands/repair/table-repair.md) describes which rows keep their origin and commit timestamp.
 - Each row operation must change exactly one row, and a failed row rolls back its command of up to 1000 rows. If any row was not applied, the task status is `FAILED`; the repair report (`generate_report`) lists the failed rows. See [How repair applies the changes](commands/repair/table-repair.md#how-repair-applies-the-changes).

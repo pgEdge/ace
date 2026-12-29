@@ -49,13 +49,18 @@ func setOption(t *testing.T, f reflect.Value) string {
 }
 
 // readFlags runs the command name of ace with args and calls read in place of
-// its action.
+// its action. No flag is required, so that a test can give any of them alone.
 func readFlags(t *testing.T, name string, args []string, read func(*cli.Command)) {
 	t.Helper()
 	root := SetupCLI("test")
 	for _, cmd := range root.Commands {
 		if cmd.Name == name {
 			cmd.Before = nil
+			for _, flag := range cmd.Flags {
+				if f, ok := flag.(*cli.StringFlag); ok {
+					f.Required = false
+				}
+			}
 			cmd.Action = func(_ context.Context, cmd *cli.Command) error {
 				read(cmd)
 				return nil
@@ -111,6 +116,11 @@ func TestDebugCancelsQuiet(t *testing.T) {
 			require.Equal(t, os.Stderr, utils.ProgressOutput(opts.QuietMode), name)
 		})
 	}
+}
+
+// The command line has a flag for every option of table-repair.
+func TestFlagsForAllRepairOptions(t *testing.T) {
+	checkFlags(t, "table-repair", repairOptions)
 }
 
 // A time limit that is not given comes from ace.yaml, and 0 means no limit.

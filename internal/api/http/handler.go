@@ -35,21 +35,9 @@ type tableRerunRequest struct {
 
 type tableRepairRequest struct {
 	target
+	repair.RepairOptions
 
-	Table          string `json:"table"`
-	DBName         string `json:"dbname"`
-	DiffFile       string `json:"diff_file"`
-	RepairPlan     string `json:"repair_plan"`
-	SourceOfTruth  string `json:"source_of_truth"`
-	Quiet          bool   `json:"quiet"`
-	DryRun         bool   `json:"dry_run"`
-	InsertOnly     bool   `json:"insert_only"`
-	UpsertOnly     bool   `json:"upsert_only"`
-	FireTriggers   bool   `json:"fire_triggers"`
-	GenerateReport bool   `json:"generate_report"`
-	FixNulls       bool   `json:"fix_nulls"`
-	Bidirectional  bool   `json:"bidirectional"`
-	PreserveOrigin bool   `json:"preserve_origin"`
+	Table string `json:"table"`
 }
 
 type spockDiffRequest struct {
@@ -243,28 +231,15 @@ func prepareTableRepair(env taskEnv, req *tableRepairRequest) (*apiTask, error) 
 	if err != nil {
 		return nil, err
 	}
-	diffFile, err := required("diff_file", req.DiffFile)
-	if err != nil {
+	if _, err := required("diff_file", req.DiffFilePath); err != nil {
 		return nil, err
 	}
 
 	task := repair.NewTableRepairTask()
 	task.ClusterName = env.cluster
 	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
 	task.Nodes = env.nodes
-	task.DiffFilePath = diffFile
-	task.RepairPlanPath = strings.TrimSpace(req.RepairPlan)
-	task.SourceOfTruth = strings.TrimSpace(req.SourceOfTruth)
-	task.QuietMode = req.Quiet
-	task.DryRun = req.DryRun
-	task.InsertOnly = req.InsertOnly
-	task.UpsertOnly = req.UpsertOnly
-	task.FireTriggers = req.FireTriggers
-	task.GenerateReport = req.GenerateReport
-	task.FixNulls = req.FixNulls
-	task.Bidirectional = req.Bidirectional
-	task.PreserveOrigin = req.PreserveOrigin
+	task.RepairOptions = req.RepairOptions
 	task.Ctx = env.ctx
 	task.ClientRole = env.role
 	task.InvokeMethod = "api"

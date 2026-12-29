@@ -89,8 +89,8 @@ paths:
       tags: [table]
       summary: Repair table inconsistencies from a diff file.
       description: |
-        Recovery-mode is not available via HTTP; origin-only diff files require
-        a CLI repair or explicit source of truth in the diff.
+        The result of a table-diff with against_origin can be repaired only with
+        recovery_mode.
       requestBody:
         required: true
         content:
@@ -598,7 +598,7 @@ components:
           description: Path to a repair plan file on the API server filesystem.
         source_of_truth:
           type: string
-          description: Required, except with fix_nulls, bidirectional or repair_plan.
+          description: Required, except with fix_nulls, bidirectional, repair_plan or recovery_mode.
         quiet:
           type: boolean
         dry_run:
@@ -615,6 +615,9 @@ components:
           type: boolean
         bidirectional:
           type: boolean
+        recovery_mode:
+          type: boolean
+          description: Repair the result of a diff with against_origin. Without source_of_truth, ACE chooses the node. Defaults to false.
         preserve_origin:
           type: boolean
           description: Write the repaired rows with the replication origin and commit timestamp of the source rows, where possible. Defaults to false.
