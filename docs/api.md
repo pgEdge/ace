@@ -74,7 +74,7 @@ Repairs table inconsistencies using a diff file.
 |---------------------|-------|----------------------------------------------------------------------|---------|
 | `--diff-file`       | `-f`  | Path to the diff file (**required**)                                 |         |
 | `--dbname`          | `-d`  | Name of the database                                                 |         |
-| `--source-of-truth` | `-r`  | Name of the node to be considered the source of truth (not needed with `--fix-nulls` or bidirectional insert-only) |         |
+| `--source-of-truth` | `-r`  | Name of the node to be considered the source of truth; see [table-repair](commands/repair/table-repair.md#syntax) for when it is required |         |
 | `--nodes`           | `-n`  | Nodes to include for cluster info (comma-separated, or "all")        | all     |
 | `--dry-run`         | `-y`  | Show what would be done without executing                            | false   |
 | `--generate-report` | `-g`  | Write a JSON audit report under `reports/<date>/`                    | false   |

@@ -297,3 +297,38 @@ func TestInsertOnlyPlanConflicts(t *testing.T) {
 		})
 	}
 }
+
+// TestBidirectionalOpsOfThreeNodes checks --bidirectional on a key that n1
+// does not have and both other nodes have: n1 gets one insert if the rows are
+// the same, and a conflict if they are not. The row was written on n2, so
+// only the row of n3 has an origin.
+func TestBidirectionalOpsOfThreeNodes(t *testing.T) {
+	task := threeNodeTask(nil, testRow("x", nil, "local"), testRow("x", nil, "n2"))
+	task.Bidirectional, task.PreserveOrigin = true, true
+	list, err := buildOps(task)
+	require.NoError(t, err)
+	require.Equal(t, []string{"n1 insert 1"}, opNames(list))
+	require.Equal(t, "n2", list.byNode["n1"]["1"].origin.node)
+
+	task = threeNodeTask(nil, testRow("x", nil, "local"), testRow("y", nil, "n2"))
+	task.Bidirectional = true
+	list, err = buildOps(task)
+	require.NoError(t, err)
+	require.Equal(t, []string{"n1 conflict 1"}, opNames(list))
+	require.Equal(t, "node pairs n1/n2 and n1/n3 give different rows to insert for this key", list.byNode["n1"]["1"].reason)
+
+	// A row that both nodes of a pair have is not changed.
+	task = threeNodeTask(testRow("x", nil, "local"), testRow("y", nil, "local"), nil)
+	task.Bidirectional = true
+	list, err = buildOps(task)
+	require.NoError(t, err)
+	require.Equal(t, []string{"n3 insert 1"}, opNames(list))
+}
+
+// TestSourceOfTruthIsNeeded checks which modes need a source of truth.
+func TestSourceOfTruthIsNeeded(t *testing.T) {
+	require.True(t, (&TableRepairTask{}).checkIfSourceOfTruthIsNeeded())
+	require.True(t, (&TableRepairTask{InsertOnly: true}).checkIfSourceOfTruthIsNeeded())
+	require.False(t, (&TableRepairTask{Bidirectional: true}).checkIfSourceOfTruthIsNeeded())
+	require.False(t, (&TableRepairTask{FixNulls: true}).checkIfSourceOfTruthIsNeeded())
+}

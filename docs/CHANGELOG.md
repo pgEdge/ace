@@ -149,6 +149,18 @@ All notable changes to ACE will be captured in this document. This project follo
   operations on one node is not changed there; it is reported as a
   failed row with the operation `conflict`.
 
+- **`table-repair --bidirectional` repairs and reports each node once.**
+  Repair took the node pairs one by one. With more than two nodes, a node
+  that did not have a row got it from every other node that had it, and
+  the second insert failed with its whole command. Now the inserts of all
+  pairs are collected first. The same row from two pairs is inserted once,
+  and a key with different rows is not inserted: it is reported as a
+  failed row with the operation `conflict`. The repair report lists the
+  changes by node, as the other modes do, and not by node pair:
+  `inserted_rows` of each node, and `would_insert` in a dry run instead of
+  `would_insert_into_<node>`. `--bidirectional` does not need a source of
+  truth any more when `--insert-only` is not set: it never used one.
+
 - **Every value of a diff is the text that the server prints for it.**
   `table-diff` and `mtree table-diff` read the rows that differ in the
   text format of the protocol, and keep each value as the output of its
