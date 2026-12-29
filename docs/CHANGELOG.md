@@ -575,6 +575,13 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`mtree` commands accepted a `max_connections` that is too large.** They
+  checked only the minimum of 2. `mtree table-diff` and `mtree update` then
+  converted the value to a 32-bit number for the size of the pool, so a very
+  large value became a different one, which could be zero, negative or 1.
+  Now the `mtree` commands refuse a value above 262143, as the diff commands
+  do. This applies to `--max-connections`, the HTTP API and
+  `mtree.max_connections` in `ace.yaml`.
 - **`table-repair` wrote NULL into columns named `commit_ts` or
   `node_origin`.** The diff commands kept the commit timestamp and the
   origin of a row under these names next to the columns of the table, so

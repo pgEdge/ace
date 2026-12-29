@@ -292,7 +292,7 @@ func (m *MerkleTreeTask) finishLifecycle(recorder *taskstore.Recorder, start tim
 // validateWorkerLimits checks the parallelism flags and fills MaxConnections
 // from mtree.max_connections in the config when the caller left it at 0.
 // The cap must leave room for one worker beside the transaction that holds
-// the tree, so 1 is rejected.
+// the tree, so 1 is rejected. The upper limit is the one of the diff commands.
 func (m *MerkleTreeTask) validateWorkerLimits(cfg *config.Config) error {
 	if m.MaxCpuRatio > 1.0 || m.MaxCpuRatio < 0.0 {
 		return fmt.Errorf("invalid value range for max_cpu_ratio")
@@ -300,8 +300,9 @@ func (m *MerkleTreeTask) validateWorkerLimits(cfg *config.Config) error {
 	if m.MaxConnections == 0 && cfg != nil {
 		m.MaxConnections = cfg.MTree.MaxConnections
 	}
-	if m.MaxConnections < 0 || m.MaxConnections == 1 {
-		return fmt.Errorf("max_connections must be >= 2 for mtree commands (one connection holds the tree transaction), or 0 to derive from max_cpu_ratio")
+	if m.MaxConnections < 0 || m.MaxConnections == 1 || m.MaxConnections > config.MaxConnectionsPerNode {
+		return fmt.Errorf("max_connections must be between 2 and %d for mtree commands (one connection holds the tree transaction), or 0 to derive from max_cpu_ratio, got %d",
+			config.MaxConnectionsPerNode, m.MaxConnections)
 	}
 	return nil
 }
