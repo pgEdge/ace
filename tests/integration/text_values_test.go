@@ -452,7 +452,7 @@ tables:
 	}
 
 	err := run(`email: "{{n1.emali}}"`)
-	require.ErrorContains(t, err, `rule merge: custom_row.email: template {{n1.emali}} names column "emali"`)
+	require.ErrorContains(t, err, `merge of the repair plan names the column "emali"`)
 	require.Equal(t, []string{"(1,a@example.com,n1)"}, rowTexts(t, env.N1Pool, table, "id"))
 	require.Equal(t, []string{"(1,b@example.com,n2)"}, rowTexts(t, env.N2Pool, table, "id"))
 

@@ -575,6 +575,13 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`table-repair` accepted a repair plan with a misspelled column name.** A
+  name that the table does not have was NULL in `when` and in the key of
+  `pick_freshest`, and never matched in `columns_changed`. So a rule could
+  match every row or no row: with `when: "n2.emial IS NULL"` and the action
+  `delete`, every changed row was deleted. Now table-repair refuses such a
+  plan before any write, and the error names the table, the rule and the
+  column.
 - **`mtree` commands accepted a `max_connections` that is too large.** They
   checked only the minimum of 2. `mtree table-diff` and `mtree update` then
   converted the value to a 32-bit number for the size of the pool, so a very

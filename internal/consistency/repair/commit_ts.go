@@ -79,8 +79,10 @@ func (t *TableRepairTask) planCommitTSUse() (metadata, stale string) {
 type planPart struct {
 	name string
 	// when is the condition of a rule, or nil.
-	when   *parser.WhenExpr
-	action *planner.RepairPlanAction
+	when *parser.WhenExpr
+	// changed is columns_changed of a rule.
+	changed []string
+	action  *planner.RepairPlanAction
 }
 
 // planParts returns the parts of the repair plan that apply to the table. A
@@ -97,7 +99,7 @@ func (t *TableRepairTask) planParts() []planPart {
 	}
 	for i := range table.Rules {
 		r := &table.Rules[i]
-		parts = append(parts, planPart{name: planRuleName(r.Name, "rule", i), when: r.CompiledWhen(), action: &r.Action})
+		parts = append(parts, planPart{name: planRuleName(r.Name, "rule", i), when: r.CompiledWhen(), changed: r.ColumnsChanged, action: &r.Action})
 	}
 	if table.DefaultAction != nil {
 		parts = append(parts, planPart{name: "table_default", action: table.DefaultAction})
