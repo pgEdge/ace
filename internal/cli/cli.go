@@ -1188,7 +1188,7 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 	if err := diff.Prepare(task); err != nil {
 		return err
 	}
-	return runTableDiffWithBlockmap(task)
+	return diff.CompareWithBlockLists(task)
 }
 
 func MtreeInitCLI(cmd *cli.Command) error {
@@ -1663,6 +1663,7 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 	task.DiffOptions = opts
 	task.TableSetOptions = tableSetOptions(cmd)
 	task.SchemaDiffOptions = schemaDiffOptions(cmd)
+	task.UseBlockLists = true
 	scheduleEnabled := cmd.Bool("schedule")
 	if !scheduleEnabled {
 		run := startRun(commandName(cmd), task.SchemaName, nil, nil)
@@ -1708,6 +1709,7 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	task.Nodes = cmd.String("nodes")
 	task.DiffOptions = opts
 	task.TableSetOptions = tableSetOptions(cmd)
+	task.UseBlockLists = true
 	if !scheduleEnabled {
 		run := startRun(commandName(cmd), task.RepsetName, nil, nil)
 		task.RunSummary = run.RunSummary

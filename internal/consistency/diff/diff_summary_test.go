@@ -136,6 +136,15 @@ func TestPrintAndFinalizeWithPrivilegeSkips(t *testing.T) {
 			},
 			wantErr: "1 table(s) failed",
 		},
+		{
+			name: "an incomplete comparison",
+			summary: func() *DiffSummary {
+				return &DiffSummary{MatchedTables: []string{"public.b"}, IncompleteTables: []FailedTableInfo{
+					{Table: "public.b", Err: errors.New("another process read the slot")},
+				}}
+			},
+			wantErr: "is not complete: [public.b]",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -186,5 +195,23 @@ func TestFillRunSummary(t *testing.T) {
 	r.Settle(nil)
 	if r.Status != utils.RunPartial || r.ExitCode != utils.ExitIncomplete {
 		t.Fatalf("status = %s, exit code = %d, want %s and %d", r.Status, r.ExitCode, utils.RunPartial, utils.ExitIncomplete)
+	}
+}
+
+// TestFillRunSummaryIncomplete checks that a table whose comparison did not
+// use all the data counts as compared and makes the run incomplete.
+func TestFillRunSummaryIncomplete(t *testing.T) {
+	s := &DiffSummary{
+		MatchedTables:    []string{"public.a"},
+		IncompleteTables: []FailedTableInfo{{Table: "public.a", Err: errors.New("another process read the slot")}},
+	}
+	r := utils.NewRunSummary("table-diff", "public.p")
+	s.FillRunSummary(r)
+	r.Settle(s.PrintAndFinalize("Table diff", "table public.p"))
+	if want := (utils.RunCounts{Compared: 1, Identical: 1}); r.Counts != want {
+		t.Fatalf("Counts = %+v, want %+v", r.Counts, want)
+	}
+	if r.Status != utils.RunPartial || r.ExitCode != utils.ExitIncomplete || len(r.Failures) != 1 {
+		t.Fatalf("status = %s, exit code = %d, failures = %+v", r.Status, r.ExitCode, r.Failures)
 	}
 }

@@ -14,7 +14,6 @@ package diff
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -44,6 +43,9 @@ type TableSetCommand struct {
 	// RunSummary, when it is set, gets the outcome of each object of the
 	// run.
 	RunSummary *utils.RunSummary
+	// UseBlockLists lets the run compare a table by its block list of
+	// blockmap, if it has one. Otherwise the run reads the whole table.
+	UseBlockLists bool
 
 	skipTablesList []string
 	// tableList has the tables that all nodes have, and missingTables the
@@ -58,7 +60,8 @@ func newTableSetCommand(taskType string) TableSetCommand {
 	return TableSetCommand{DiffCommand: newDiffCommand(taskType)}
 }
 
-// inherit takes the options of parent, for one run of a schedule.
+// inherit takes the options of parent, for one run of a schedule. It leaves
+// UseBlockLists out: a scheduled run reads the whole tables.
 func (c *TableSetCommand) inherit(ctx context.Context, parent *TableSetCommand) {
 	c.DiffCommand.inherit(ctx, &parent.DiffCommand)
 	c.TableSetOptions = parent.TableSetOptions
@@ -107,6 +110,25 @@ func (c *TableSetCommand) newTableDiff(table string) *TableDiffTask {
 	return task
 }
 
+// compareRows compares the rows of the table of task, which passed its checks.
+func (c *TableSetCommand) compareRows(task *TableDiffTask) error {
+	if c.UseBlockLists {
+		return CompareWithBlockLists(task)
+	}
+	return task.ExecuteTask()
+}
+
+// diffTable runs all steps of task.
+func (c *TableSetCommand) diffTable(task *TableDiffTask) error {
+	if err := task.Validate(); err != nil {
+		return err
+	}
+	if err := task.RunChecks(true); err != nil {
+		return err
+	}
+	return c.compareRows(task)
+}
+
 // checkTableDiff checks with the configuration cfg that the table-diff of a
 // table in schema accepts the options of c. The names of the tables are not
 // known before the run connects to the nodes, so the check uses a name that
@@ -143,9 +165,11 @@ func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary,
 		}
 
 		task := c.newTableDiff(table)
-		if err := Run(task); err != nil {
-			// The report of a table has only the reason, not the step.
-			err = errors.Unwrap(err)
+		err := c.diffTable(task)
+		// A table can be compared without some of the data it needs. The
+		// comparison then has a result, but it is not complete.
+		incomplete := err != nil && utils.ExitCodeOf(err) == utils.ExitIncomplete
+		if err != nil && !incomplete {
 			if summary.SkipIfUnreadable(table, err, c.QuietMode) {
 				continue
 			}
@@ -154,6 +178,10 @@ func (c *TableSetCommand) diffTables(title, target, prefix string) (DiffSummary,
 			continue
 		}
 		summary.AddCompared(table, task)
+		if incomplete {
+			logger.Warn("table-diff of %s: %v", table, err)
+			summary.IncompleteTables = append(summary.IncompleteTables, FailedTableInfo{Table: table, Err: err})
+		}
 	}
 
 	summary.SkippedTables = append(skippedTables, summary.SkippedTables...)

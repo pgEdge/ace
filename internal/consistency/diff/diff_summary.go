@@ -33,8 +33,8 @@ type FailedTableInfo struct {
 	Err   error  // the error that caused the failure
 }
 
-// DiffSummary collects per-table outcomes during a schema-diff or repset-diff
-// run and prints a human-readable summary at the end.
+// DiffSummary collects the outcomes of the tables during a run that compares
+// many tables and prints a human-readable summary at the end.
 type DiffSummary struct {
 	MatchedTables  []string
 	DifferedTables []string
@@ -44,6 +44,9 @@ type DiffSummary struct {
 	// UnreadableTables are the SkippedTables entries of the tables that the
 	// user cannot read, each with its error.
 	UnreadableTables []FailedTableInfo
+	// IncompleteTables are the compared tables whose comparison did not use
+	// all the data it needs, each with the reason.
+	IncompleteTables []FailedTableInfo
 	// ResultDirs are the result directories of the tables that differ, and
 	// RowsDifferent the number of differing rows of all tables.
 	ResultDirs    []string
@@ -83,7 +86,8 @@ func (s *DiffSummary) AddCompared(table string, td *TableDiffTask) {
 }
 
 // FillRunSummary records the outcome of the tables in r. A table that failed
-// or that the user cannot read is a failure of r.
+// or that the user cannot read is a failure of r, and so is an incomplete
+// comparison, although its table counts as compared.
 func (s *DiffSummary) FillRunSummary(r *utils.RunSummary) {
 	r.Counts.Compared = len(s.MatchedTables) + len(s.DifferedTables)
 	r.Counts.Identical = len(s.MatchedTables)
@@ -94,6 +98,9 @@ func (s *DiffSummary) FillRunSummary(r *utils.RunSummary) {
 		r.AddFailure(ft.Table, ft.Err)
 	}
 	for _, ft := range s.UnreadableTables {
+		r.AddFailure(ft.Table, ft.Err)
+	}
+	for _, ft := range s.IncompleteTables {
 		r.AddFailure(ft.Table, ft.Err)
 	}
 	r.Results = append(r.Results, s.ResultDirs...)
@@ -120,10 +127,11 @@ func (s *DiffSummary) taskContext(total int) map[string]any {
 }
 
 // PrintAndFinalize logs the summary. It returns a utils.IncompleteError if
-// some tables failed, or if it compared no table and skipped some tables
-// that the user cannot read. The error reports the result to the task
-// store; the exit code of the command comes from the facts of the run. The
-// label identifies the scope (e.g. "schema public" or "repset default").
+// some tables failed or were not compared completely, or if it compared no
+// table and skipped some tables that the user cannot read. The error reports
+// the result to the task store; the exit code of the command comes from the
+// facts of the run. The label identifies the scope (e.g. "schema public" or
+// "repset default").
 func (s *DiffSummary) PrintAndFinalize(commandName, label string) error {
 	total := len(s.MatchedTables) + len(s.DifferedTables) + len(s.FailedTables) +
 		len(s.SkippedTables) + len(s.MissingTables)
@@ -164,6 +172,15 @@ func (s *DiffSummary) PrintAndFinalize(commandName, label string) error {
 		}
 		return &utils.IncompleteError{
 			Err: fmt.Errorf("%d table(s) failed during %s: %v", len(s.FailedTables), commandName, names),
+		}
+	}
+	if len(s.IncompleteTables) > 0 {
+		var names []string
+		for _, ft := range s.IncompleteTables {
+			names = append(names, ft.Table)
+		}
+		return &utils.IncompleteError{
+			Err: fmt.Errorf("the comparison of %d table(s) during %s is not complete: %v", len(names), commandName, names),
 		}
 	}
 	// Skipping what the user cannot read must not turn a run that
