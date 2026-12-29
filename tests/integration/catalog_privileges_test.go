@@ -211,6 +211,13 @@ func TestSchemaDiffSkipsUnreadableTables(t *testing.T) {
 	// Readable on n1, so the label must name n2.
 	assert.Contains(t, skipped,
 		fmt.Sprintf("%s.n1_only (no SELECT privilege on %s)", catalogPrivsSchema, serviceN2))
+
+	// A filter that selects no row of the tables that were compared can
+	// select rows of the skipped ones, so it is not an error.
+	task = newTestSchemaDiffTask(catalogPrivsSchema, fmt.Sprintf("%s,%s", serviceN1, serviceN2))
+	task.ClusterName = clusterName
+	task.TableFilter = "false"
+	require.NoError(t, diff.Run(task))
 }
 
 // TestSchemaDiffFailsWithoutSchemaUsage: a table the role has SELECT on,

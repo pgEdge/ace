@@ -540,7 +540,7 @@ func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
 	if len(task.ClusterNodes) != 2 {
 		t.Fatalf("cluster config selected %d node(s), want 2", len(task.ClusterNodes))
 	}
-	task.tableList = []string{"t1"}
+	task.tableList = []queries.QualifiedName{{Schema: "public", Name: "t1"}}
 
 	err = task.schemaStructureDiff()
 	if err == nil || !strings.Contains(err.Error(), "on node n1") {

@@ -19,7 +19,6 @@ import (
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/taskstore"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -133,95 +132,6 @@ func TestRepsetDiffCmd_ParseSkipList_SchemaQualified(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	assertStringSlice(t, cmd.skipTablesList, []string{"public.orders", "myschema.audit_log"})
-}
-
-// ---------------------------------------------------------------------------
-// Skip matching (simulates the loop in RepsetDiff lines 284-298)
-//
-// GetTablesInRepSet returns schema-qualified names ("public.orders"), so the
-// skip list must also use schema-qualified names to match. These tests verify
-// that behavior and document the mismatch when bare names are used.
-// ---------------------------------------------------------------------------
-
-// simulateSkipMatching reproduces the skip-matching loop from RepsetDiff.
-// Returns the tables that would actually be diffed (i.e. not skipped).
-func simulateSkipMatching(tableList, skipTablesList []string) []string {
-	var diffed []string
-	for _, tableName := range tableList {
-		var skipped bool
-		for _, skip := range skipTablesList {
-			if strings.TrimSpace(skip) == tableName {
-				skipped = true
-				break
-			}
-		}
-		if !skipped {
-			diffed = append(diffed, tableName)
-		}
-	}
-	return diffed
-}
-
-func TestSkipMatching_SchemaQualifiedMatch(t *testing.T) {
-	// GetTablesInRepSet returns schema-qualified names.
-	tableList := []string{"public.orders", "public.users", "public.audit_log"}
-	skipList := []string{"public.users"}
-
-	diffed := simulateSkipMatching(tableList, skipList)
-	assertStringSlice(t, diffed, []string{"public.orders", "public.audit_log"})
-}
-
-func TestSkipMatching_BareNameDoesNotMatchQualified(t *testing.T) {
-	// A bare "users" will NOT match "public.users" — this documents current behavior.
-	tableList := []string{"public.orders", "public.users"}
-	skipList := []string{"users"}
-
-	diffed := simulateSkipMatching(tableList, skipList)
-	// "users" doesn't match "public.users", so nothing is skipped.
-	assertStringSlice(t, diffed, []string{"public.orders", "public.users"})
-}
-
-func TestSkipMatching_MultipleSkips(t *testing.T) {
-	tableList := []string{"public.a", "public.b", "public.c", "public.d"}
-	skipList := []string{"public.b", "public.d"}
-
-	diffed := simulateSkipMatching(tableList, skipList)
-	assertStringSlice(t, diffed, []string{"public.a", "public.c"})
-}
-
-func TestSkipMatching_EmptySkipList(t *testing.T) {
-	tableList := []string{"public.orders", "public.users"}
-
-	diffed := simulateSkipMatching(tableList, nil)
-	assertStringSlice(t, diffed, []string{"public.orders", "public.users"})
-}
-
-func TestSkipMatching_AllSkipped(t *testing.T) {
-	tableList := []string{"public.orders"}
-	skipList := []string{"public.orders"}
-
-	diffed := simulateSkipMatching(tableList, skipList)
-	if len(diffed) != 0 {
-		t.Errorf("expected empty, got %v", diffed)
-	}
-}
-
-func TestSkipMatching_WhitespaceInSkipEntry(t *testing.T) {
-	tableList := []string{"public.orders"}
-	skipList := []string{"  public.orders  "}
-
-	diffed := simulateSkipMatching(tableList, skipList)
-	if len(diffed) != 0 {
-		t.Errorf("expected skip to match after trimming, got %v", diffed)
-	}
-}
-
-func TestSkipMatching_DifferentSchemas(t *testing.T) {
-	tableList := []string{"public.orders", "sales.orders"}
-	skipList := []string{"public.orders"}
-
-	diffed := simulateSkipMatching(tableList, skipList)
-	assertStringSlice(t, diffed, []string{"sales.orders"})
 }
 
 // ---------------------------------------------------------------------------
@@ -386,32 +296,6 @@ func assertStringSlice(t *testing.T, got, want []string) {
 			t.Errorf("[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
-}
-
-// TestSplitRepsetTables checks which tables of a replication set are
-// compared and which are reported as missing.
-func TestSplitRepsetTables(t *testing.T) {
-	cluster := []string{"n1", "n2", "n3"}
-	repsetNodes := []string{"n1", "n2"}
-	presence := map[string]map[string]bool{
-		"public.everywhere": {"n1": true, "n2": true},
-		"public.set_n1":     {"n1": true},
-		"public.only_n1":    {"n1": true},
-		"public.not_on_n3":  {"n1": true, "n2": true},
-	}
-	absentOn := map[string]map[string]bool{
-		"public.only_n1":   {"n2": true, "n3": true},
-		"public.not_on_n3": {"n3": true},
-	}
-
-	tables, missing := splitRepsetTables(presence, absentOn, repsetNodes, cluster)
-
-	assert.Equal(t, []string{"public.everywhere", "public.set_n1"}, tables)
-	assert.Equal(t, []MissingTableInfo{
-		{Table: "public.not_on_n3", PresentOn: []string{"n1", "n2"}, MissingFrom: []string{"n3"}},
-		{Table: "public.only_n1", PresentOn: []string{"n1"}, MissingFrom: []string{"n2", "n3"}},
-		{Table: "public.set_n1", PresentOn: []string{"n1"}, MissingFrom: []string{"n2"}},
-	}, missing)
 }
 
 // repset-diff reads only the nodes that the user selected, with both formats

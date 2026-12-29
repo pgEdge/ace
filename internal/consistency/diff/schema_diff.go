@@ -16,9 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"sort"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -184,7 +182,7 @@ func (c *SchemaDiffCmd) CheckOptions(cfg *config.Config) error {
 			return err
 		}
 	}
-	if c.DDLOnly || c.Compare == CompareStructure {
+	if !c.comparesRows() {
 		return nil
 	}
 	return c.checkTableDiff(cfg, c.SchemaName)
@@ -215,132 +213,75 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 		return fmt.Errorf("schema-diff needs at least two nodes to compare, but %d node(s) were selected", len(c.ClusterNodes))
 	}
 
-	// Query tables from every node and build a union.
-	nodeNames := make([]string, 0, len(c.ClusterNodes))
-	tablePresence := make(map[string]map[string]bool) // table -> {nodeName: true}
-	quotedOf := make(map[string]string)               // raw identifier -> quote_ident() form
-
-	for _, nodeInfo := range c.ClusterNodes {
-		nodeName := nodeInfo["Name"].(string)
-		nodeNames = append(nodeNames, nodeName)
-
-		nodeWithDBInfo := make(map[string]any)
-		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, c.Database)
-		if portVal, ok := nodeWithDBInfo["Port"]; ok {
-			if portFloat, isFloat := portVal.(float64); isFloat {
-				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
-			}
-		}
-
-		pool, err := auth.GetClusterNodeConnection(c.Ctx, nodeWithDBInfo, auth.ConnectionOptions{PoolSize: c.MaxConnections})
-		if err != nil {
-			return fmt.Errorf("could not connect to node %s: %w", nodeName, err)
-		}
-
-		schemaExists, err := queries.CheckSchemaExists(c.Ctx, pool, c.SchemaName)
-		if err != nil {
-			pool.Close()
-			return fmt.Errorf("could not check if schema exists on node %s: %w", nodeName, err)
-		}
-		if !schemaExists {
-			pool.Close()
-			return fmt.Errorf("schema %s not found on node %s", c.SchemaName, nodeName)
-		}
-
-		resolved, err := scope.SchemaProvider{SchemaName: c.SchemaName}.Resolve(c.Ctx, pool)
-		if err != nil {
-			pool.Close()
-			return fmt.Errorf("could not resolve tables in schema on node %s: %w", nodeName, err)
-		}
-		tables := make([]string, 0, len(resolved.Tables))
-		for _, qn := range resolved.Tables {
-			tables = append(tables, qn.Table)
-		}
-
-		// Quote this node's own names while its connection is still open,
-		// so a table reported as missing is spelled the way the structural
-		// findings below spell one: schema."odd.name", not the ambiguous
-		// schema.odd.name. Every node renders a given name identically, so
-		// merging each node's answers is safe, and a name that cannot be
-		// quoted is printed raw rather than failing the run.
-		if quoted, qerr := queries.QuoteIdentifiers(c.Ctx, pool, append([]string{c.SchemaName}, tables...)); qerr == nil {
-			for raw, q := range quoted {
-				quotedOf[raw] = q
-			}
-		} else if !c.QuietMode {
-			logger.Info("could not quote identifiers for display on node %s (names will be printed unquoted): %v", nodeName, qerr)
-		}
-
-		foreign, ferr := queries.GetForeignTablesInSchema(c.Ctx, pool, c.SchemaName)
-		if ferr != nil {
-			pool.Close()
-			return fmt.Errorf("could not list foreign tables in schema on node %s: %w", nodeName, ferr)
-		}
-		if len(foreign) > 0 {
-			logger.Info("Skipping %d foreign table(s) in schema %s on node %s: %s", len(foreign), c.SchemaName, nodeName, strings.Join(foreign, ", "))
-		}
-		views, verr := queries.GetViewsInSchema(c.Ctx, pool, c.SchemaName)
-		if verr != nil {
-			pool.Close()
-			return fmt.Errorf("could not list views in schema on node %s: %w", nodeName, verr)
-		}
-		if len(views) > 0 {
-			logger.Info("Skipping %d view(s) in schema %s on node %s (views are compared as DDL only): %s", len(views), c.SchemaName, nodeName, strings.Join(views, ", "))
-		}
-		pool.Close()
-
-		for _, t := range tables {
-			if tablePresence[t] == nil {
-				tablePresence[t] = make(map[string]bool)
-			}
-			tablePresence[t][nodeName] = true
-		}
+	skip := make([]queries.QualifiedName, len(c.skipTablesList))
+	for i, table := range c.skipTablesList {
+		skip[i] = queries.QualifiedName{Schema: c.SchemaName, Name: table}
 	}
-
-	// Partition into common (all nodes) vs partial (some nodes). A table
-	// named by --skip-tables or --skip-file is not an object of the run in
-	// any mode, so it is not reported as missing either. The check uses the
-	// raw name, not the quoted name for display.
-	var commonTables []string
-	var missingTables []MissingTableInfo
-	for table, presence := range tablePresence {
-		if len(presence) == len(nodeNames) {
-			commonTables = append(commonTables, table)
-		} else {
-			if c.skipsTable(table) {
-				continue
-			}
-			var presentOn, missingFrom []string
-			for _, n := range nodeNames {
-				if presence[n] {
-					presentOn = append(presentOn, n)
-				} else {
-					missingFrom = append(missingFrom, n)
-				}
-			}
-			missingTables = append(missingTables, MissingTableInfo{
-				Table:       schema.Qualify(quotedOf, c.SchemaName, table),
-				PresentOn:   presentOn,
-				MissingFrom: missingFrom,
-			})
-		}
+	// A comparison of the structure or of the names of the objects reads no
+	// rows, so there a partitioned table is an object of its own.
+	found, err := c.findTables(c.tablesOnNode, skip, c.comparesRows())
+	if err != nil {
+		return err
 	}
-	sort.Strings(commonTables)
-	sort.Slice(missingTables, func(i, j int) bool {
-		return missingTables[i].Table < missingTables[j].Table
-	})
-
-	c.tableList = commonTables
-	c.missingTables = missingTables
-
 	// An empty schema is a finding for --compare=data but not for
 	// --compare=structure: nodes agreeing on an empty schema should exit 0,
 	// not the same code an unreachable node gets.
-	if len(tablePresence) == 0 && c.Compare != CompareStructure {
+	if !found && c.Compare != CompareStructure {
 		return fmt.Errorf("no tables found in schema %s", c.SchemaName)
 	}
 	return nil
+}
+
+// comparesRows reports whether the run compares the rows of the tables.
+func (c *SchemaDiffCmd) comparesRows() bool {
+	return !c.DDLOnly && c.Compare != CompareStructure
+}
+
+// skipsTable reports whether the user asked to leave out the table name of the
+// schema.
+func (c *SchemaDiffCmd) skipsTable(name string) bool {
+	return slices.Contains(c.skipTablesList, name)
+}
+
+// tablesOnNode returns the trees of the tables of the schema on one node.
+func (c *SchemaDiffCmd) tablesOnNode(pool *pgxpool.Pool, node string) ([]*queries.RelationTree, bool, error) {
+	schemaExists, err := queries.CheckSchemaExists(c.Ctx, pool, c.SchemaName)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not check if schema exists on node %s: %w", node, err)
+	}
+	if !schemaExists {
+		return nil, false, fmt.Errorf("schema %s not found on node %s", c.SchemaName, node)
+	}
+
+	resolved, err := scope.SchemaProvider{SchemaName: c.SchemaName}.Resolve(c.Ctx, pool)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not resolve tables in schema on node %s: %w", node, err)
+	}
+	tables := make([]queries.QualifiedName, 0, len(resolved.Tables))
+	for _, t := range resolved.Tables {
+		tables = append(tables, queries.QualifiedName{Schema: t.Schema, Name: t.Table})
+	}
+	foreign, err := queries.GetForeignTablesInSchema(c.Ctx, pool, c.SchemaName)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not list foreign tables in schema on node %s: %w", node, err)
+	}
+	for _, f := range foreign {
+		tables = append(tables, queries.QualifiedName{Schema: c.SchemaName, Name: f})
+	}
+	views, err := queries.GetViewsInSchema(c.Ctx, pool, c.SchemaName)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not list views in schema on node %s: %w", node, err)
+	}
+	if len(views) > 0 {
+		logger.Info("Skipping %d view(s) in schema %s on node %s (views are compared as DDL only): %s", len(views), c.SchemaName, node, strings.Join(views, ", "))
+	}
+
+	trees, err := queries.GetRelationTrees(c.Ctx, pool, tables)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not read the tables of schema %s on node %s: %w", c.SchemaName, node, err)
+	}
+	// A table can be gone since the list was read.
+	return slices.DeleteFunc(trees, func(t *queries.RelationTree) bool { return t == nil }), true, nil
 }
 
 // addNodeFailure records in the run summary, when there is one, that the
@@ -411,16 +352,7 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 
 	for _, nodeInfo := range task.ClusterNodes {
 		nodeName := nodeInfo["Name"].(string)
-		nodeWithDBInfo := make(map[string]any)
-		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, task.Database)
-		if portVal, ok := nodeWithDBInfo["Port"]; ok {
-			if portFloat, isFloat := portVal.(float64); isFloat {
-				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
-			}
-		}
-
-		pool, err := auth.GetClusterNodeConnection(task.Ctx, nodeWithDBInfo, auth.ConnectionOptions{PoolSize: task.MaxConnections})
+		pool, err := auth.GetClusterNodeConnection(task.Ctx, task.nodeConnInfo(nodeInfo), task.connOpts())
 		if err != nil {
 			logger.Warn("could not connect to node %s: %v. Skipping.", nodeName, err)
 			task.addNodeFailure(nodeName, err)
@@ -600,38 +532,25 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 
 	for _, nodeInfo := range task.ClusterNodes {
 		nodeName, _ := nodeInfo["Name"].(string)
-
-		nodeWithDBInfo := make(map[string]any)
-		maps.Copy(nodeWithDBInfo, nodeInfo)
-		utils.ApplyDatabaseCredentials(nodeWithDBInfo, task.Database)
-		if portVal, ok := nodeWithDBInfo["Port"]; ok {
-			if portFloat, isFloat := portVal.(float64); isFloat {
-				nodeWithDBInfo["Port"] = strconv.Itoa(int(portFloat))
-			}
-		}
-
-		pool, err := auth.GetClusterNodeConnection(task.Ctx, nodeWithDBInfo, auth.ConnectionOptions{PoolSize: task.MaxConnections})
+		pool, err := auth.GetClusterNodeConnection(task.Ctx, task.nodeConnInfo(nodeInfo), task.connOpts())
 		if err != nil {
 			return fmt.Errorf("could not connect to node %s: %w", nodeName, err)
 		}
 		conns = append(conns, nodeConn{name: nodeName, pool: pool})
 	}
 
-	compareTables := task.tableList
-	if len(task.skipTablesList) > 0 {
-		var skipped []string
-		compareTables = make([]string, 0, len(task.tableList))
-		for _, t := range task.tableList {
-			if task.skipsTable(t) {
-				skipped = append(skipped, t)
-				continue
-			}
-			compareTables = append(compareTables, t)
+	var skipped []string
+	compareTables := make([]string, 0, len(task.tableList))
+	for _, t := range task.tableList {
+		if task.skip[t] {
+			skipped = append(skipped, t.Name)
+			continue
 		}
-		if len(skipped) > 0 && !task.QuietMode {
-			logger.Info("Skipping %d table(s) excluded by --skip-tables/--skip-file in schema %s: %s",
-				len(skipped), task.SchemaName, strings.Join(skipped, ", "))
-		}
+		compareTables = append(compareTables, t.Name)
+	}
+	if len(skipped) > 0 && !task.QuietMode {
+		logger.Info("Skipping %d table(s) excluded by --skip-tables/--skip-file in schema %s: %s",
+			len(skipped), task.SchemaName, strings.Join(skipped, ", "))
 	}
 
 	snapshots := make(map[string]schema.Snapshot, len(conns))
@@ -802,7 +721,7 @@ func (task *SchemaDiffCmd) compareSchema() (DiffSummary, error) {
 	case task.DDLOnly:
 		return DiffSummary{}, task.schemaObjectDiff()
 	default:
-		return task.diffTables("Schema diff", "schema "+task.SchemaName, task.SchemaName+".")
+		return task.diffTables("Schema diff", "schema "+task.SchemaName)
 	}
 }
 

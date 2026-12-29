@@ -45,7 +45,7 @@ type Templates struct {
 	GetIndicesInSchema   *template.Template
 	CheckRepSetExists    *template.Template
 	GetTablesInRepSet    *template.Template
-	GetRelationTree      *template.Template
+	GetRelationTrees     *template.Template
 
 	// Structure-comparison descriptors. Each reads one aspect of table
 	// structure for every table named in $2, scoped to schema $1. Each
@@ -784,22 +784,26 @@ var SQLTemplates = Templates{
 			WHERE n.nspname = $1 AND c.relname = $2
 		);
 	`)),
-	// GetRelationTree walks pg_inherits from one table down to every
-	// descendant in a single query. Depth 0 is the table itself. relkind
-	// tells heap (r), partitioned (p), and foreign (f) relations apart.
-	GetRelationTree: template.Must(template.New("getRelationTree").Parse(`
+	// GetRelationTrees walks pg_inherits from each of the given tables down
+	// to every descendant in a single query. ord is the position of the
+	// table in the arrays $1 and $2. Depth 0 is the table itself. relkind
+	// tells heap (r), partitioned (p), and foreign (f) relations apart. A
+	// session can see the temporary children of other sessions in the
+	// catalog but cannot read them, so temporary descendants are left out.
+	GetRelationTrees: template.Must(template.New("getRelationTrees").Parse(`
 		WITH RECURSIVE tree AS (
-			SELECT c.oid, c.relkind, 0 AS depth, NULL::oid AS parent_oid
-			FROM pg_catalog.pg_class c
-			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = $1 AND c.relname = $2
+			SELECT r.ord, c.oid, c.relkind, 0 AS depth, NULL::oid AS parent_oid
+			FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS r(nspname, relname, ord)
+			JOIN pg_catalog.pg_namespace n ON n.nspname = r.nspname
+			JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = r.relname
 		  UNION ALL
-			SELECT c.oid, c.relkind, t.depth + 1, i.inhparent
+			SELECT t.ord, c.oid, c.relkind, t.depth + 1, i.inhparent
 			FROM tree t
 			JOIN pg_catalog.pg_inherits i ON i.inhparent = t.oid
-			JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+			JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid AND c.relpersistence <> 't'
 		)
 		SELECT
+			t.ord,
 			n.nspname,
 			c.relname,
 			t.relkind::text,
@@ -810,7 +814,7 @@ var SQLTemplates = Templates{
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		LEFT JOIN pg_catalog.pg_class pc ON pc.oid = t.parent_oid
 		LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
-		ORDER BY t.depth, n.nspname, c.relname;
+		ORDER BY t.ord, t.depth, n.nspname, c.relname;
 	`)),
 	// GetRelationsInSchema lists the relations of one schema whose relkind
 	// is in $2. GetTablesInSchema, GetForeignTablesInSchema and
