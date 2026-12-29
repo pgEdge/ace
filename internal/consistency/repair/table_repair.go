@@ -685,22 +685,10 @@ func (t *TableRepairTask) initialiseReport() *RepairReport {
 	now := time.Now()
 	report.Timestamp = now.Format("2006-01-02 15:04:05") + fmt.Sprintf(".%03d", now.Nanosecond()/1e6)
 
-	report.SuppliedArgs = map[string]any{
-		"cluster_name":     t.ClusterName,
-		"diff_file_path":   t.DiffFilePath,
-		"repair_plan_path": t.RepairPlanPath,
-		"source_of_truth":  t.SourceOfTruth,
-		"table_name":       t.QualifiedTableName,
-		"dbname":           t.DBName,
-		"dry_run":          t.DryRun,
-		"quiet":            t.QuietMode,
-		"insert_only":      t.InsertOnly,
-		"upsert_only":      t.UpsertOnly,
-		"fire_triggers":    t.FireTriggers,
-		"generate_report":  t.GenerateReport,
-		"bidirectional":    t.Bidirectional,
-		"recovery_mode":    t.RecoveryMode,
-	}
+	report.SuppliedArgs = t.args()
+	report.SuppliedArgs["cluster_name"] = t.ClusterName
+	report.SuppliedArgs["table_name"] = t.QualifiedTableName
+	report.SuppliedArgs["diff_file_path"] = t.DiffFilePath
 
 	if t.autoSelectedSourceOfTruth != "" {
 		report.Changes["auto_source_of_truth"] = map[string]any{
@@ -767,19 +755,10 @@ func (t *TableRepairTask) Run(skipValidation bool) error {
 		SchemaName:   t.Schema,
 		TableName:    t.Table,
 		DiffFilePath: t.DiffFilePath,
-		TaskContext: map[string]any{
-			"qualified_table":  t.QualifiedTableName,
-			"diff_file":        t.DiffFilePath,
-			"repair_plan_path": t.RepairPlanPath,
-			"source_of_truth":  t.SourceOfTruth,
-			"dry_run":          t.DryRun,
-			"insert_only":      t.InsertOnly,
-			"upsert_only":      t.UpsertOnly,
-			"fire_triggers":    t.FireTriggers,
-			"bidirectional":    t.Bidirectional,
-			"generate_report":  t.GenerateReport,
-		},
+		TaskContext:  t.args(),
 	}
+	start.TaskContext["qualified_table"] = t.QualifiedTableName
+	start.TaskContext["diff_file"] = t.DiffFilePath
 	return taskstore.RunTask("table-repair", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
 		err := t.repair()
 

@@ -54,3 +54,23 @@ func (o *RepairOptions) trim() {
 		*s = strings.TrimSpace(*s)
 	}
 }
+
+// args returns the options by name, for the repair report and for the record of
+// the task. Each of them adds the diff file under its own name.
+func (o *RepairOptions) args() map[string]any {
+	return map[string]any{
+		"dbname":           o.DBName,
+		"repair_plan_path": o.RepairPlanPath,
+		"source_of_truth":  o.SourceOfTruth,
+		"dry_run":          o.DryRun,
+		"generate_report":  o.GenerateReport,
+		"quiet":            o.QuietMode,
+		"insert_only":      o.InsertOnly,
+		"upsert_only":      o.UpsertOnly,
+		"fix_nulls":        o.FixNulls,
+		"bidirectional":    o.Bidirectional,
+		"recovery_mode":    o.RecoveryMode,
+		"preserve_origin":  o.PreserveOrigin,
+		"fire_triggers":    o.FireTriggers,
+	}
+}
