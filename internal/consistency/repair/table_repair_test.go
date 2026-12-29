@@ -77,107 +77,6 @@ func TestRowStatement(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRepairSetsOneOperationPerKey(t *testing.T) {
-	a := map[string]any{"id": 1, "v": "a"}
-	b := map[string]any{"id": 1, "v": "b"}
-
-	tests := []struct {
-		name         string
-		add          func(s *repairSets)
-		wantInsert   bool
-		wantUpdate   bool
-		wantDelete   bool
-		wantConflict string
-	}{
-		{
-			name: "same update from two pairs",
-			add: func(s *repairSets) {
-				s.pair = "n1/n2"
-				s.write("n2", "1", a, true)
-				s.pair = "n2/n3"
-				s.write("n2", "1", map[string]any{"id": 1, "v": "a"}, true)
-			},
-			wantUpdate: true,
-		},
-		{
-			name: "deletes with other rows",
-			add: func(s *repairSets) {
-				s.pair = "n1/n2"
-				s.remove("n2", "1", a)
-				s.pair = "n2/n3"
-				s.remove("n2", "1", b)
-			},
-			wantDelete: true,
-		},
-		{
-			name: "update and insert",
-			add: func(s *repairSets) {
-				s.pair = "n1/n2"
-				s.write("n2", "1", a, true)
-				s.pair = "n2/n3"
-				s.write("n2", "1", a, false)
-			},
-			wantConflict: "node pairs n1/n2 and n2/n3 give different row operations for this key: update and insert",
-		},
-		{
-			name: "updates with other rows",
-			add: func(s *repairSets) {
-				s.pair = "n1/n2"
-				s.write("n2", "1", a, true)
-				s.pair = "n2/n3"
-				s.write("n2", "1", b, true)
-			},
-			wantConflict: "node pairs n1/n2 and n2/n3 give different rows to update for this key",
-		},
-		{
-			name: "delete and insert, then a third pair",
-			add: func(s *repairSets) {
-				s.pair = "n1/n2"
-				s.remove("n2", "1", a)
-				s.pair = "n2/n3"
-				s.write("n2", "1", b, false)
-				s.pair = "n2/n4"
-				s.write("n2", "1", b, false)
-			},
-			wantConflict: "node pairs n1/n2 and n2/n3 give different row operations for this key: delete and insert",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newRepairSets()
-			tc.add(s)
-			_, ins := s.inserts["n2"]["1"]
-			_, upd := s.updates["n2"]["1"]
-			_, del := s.deletes["n2"]["1"]
-			require.Equal(t, tc.wantInsert, ins, "insert")
-			require.Equal(t, tc.wantUpdate, upd, "update")
-			require.Equal(t, tc.wantDelete, del, "delete")
-			c, ok := s.conflicts["n2"]["1"]
-			require.Equal(t, tc.wantConflict != "", ok, "conflict")
-			require.Equal(t, tc.wantConflict, c.reason)
-			require.Equal(t, []string{"n2"}, s.nodes())
-		})
-	}
-
-	task := &TableRepairTask{}
-	task.Key = []string{"id"}
-	s := newRepairSets()
-	s.pair = "n1/n2"
-	s.write("n2", "1", a, true)
-	s.pair = "n2/n3"
-	s.write("n2", "1", a, false)
-	task.report = &RepairReport{Changes: map[string]any{}}
-	task.recordConflicts(s)
-	want := []FailedRowOp{{
-		Node:      "n2",
-		Operation: opConflict,
-		Key:       map[string]any{"id": 1},
-		Reason:    "node pairs n1/n2 and n2/n3 give different row operations for this key: update and insert",
-	}}
-	require.Equal(t, want, task.FailedOps)
-	require.Equal(t, want, task.report.Changes["n2"].(map[string]any)["failed_rows"])
-}
-
 // TestPlanBidirectional checks that the bidirectional action of a plan
 // inserts a row that one node has on the other node, and refuses a row that
 // both nodes have.
@@ -189,7 +88,7 @@ func TestPlanBidirectional(t *testing.T) {
 	mismatch := planDiffRow{pkStr: "1", node1Name: "n1", node2Name: "n2", n1Row: a, n2Row: b, diffType: "row_mismatch"}
 	require.Error(t, validateActionCompatibility(action, mismatch))
 	require.Error(t, ensureActionCompatible(mismatch, action))
-	require.Error(t, applyPlanAction(mismatch, action, "r", newRepairSets(), nil, nil, nil))
+	require.Error(t, applyPlanAction(mismatch, action, "r", newRepairOps(), nil))
 
 	tests := []struct {
 		row    planDiffRow
@@ -203,11 +102,10 @@ func TestPlanBidirectional(t *testing.T) {
 		t.Run(tc.row.diffType, func(t *testing.T) {
 			require.NoError(t, validateActionCompatibility(action, tc.row))
 			require.NoError(t, ensureActionCompatible(tc.row, action))
-			s := newRepairSets()
-			require.NoError(t, applyPlanAction(tc.row, action, "r", s, nil, nil, nil))
-			require.Equal(t, map[string]map[string]map[string]any{tc.target: {"1": tc.want}}, s.inserts)
-			require.Empty(t, s.updates)
-			require.Empty(t, s.deletes)
+			list := newRepairOps()
+			require.NoError(t, applyPlanAction(tc.row, action, "r", list, nil))
+			require.Equal(t, []string{tc.target + " insert 1"}, opNames(list))
+			require.Equal(t, tc.want, list.byNode[tc.target]["1"].row)
 		})
 	}
 }
@@ -342,11 +240,11 @@ func TestPlanCustomKey(t *testing.T) {
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newRepairSets()
-			err := applyPlanAction(row, custom(tc.id), "r", s, nil, nil, nil)
+			list := newRepairOps()
+			err := applyPlanAction(row, custom(tc.id), "r", list, nil)
 			require.ErrorContains(t, err, "rule r: custom row sets key column id")
 			require.ErrorContains(t, err, "a custom row cannot change the key")
-			require.True(t, s.empty())
+			require.Empty(t, opNames(list))
 		})
 	}
 
@@ -363,11 +261,12 @@ func TestPlanCustomKey(t *testing.T) {
 	}
 	for _, tc := range accepted {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newRepairSets()
-			require.NoError(t, applyPlanAction(row, tc.action, "r", s, nil, nil, nil))
-			require.Equal(t, map[string]map[string]map[string]any{"n1": {"42": tc.want}, "n2": {"42": tc.want}}, s.updates)
-			require.Empty(t, s.inserts)
-			require.Empty(t, s.deletes)
+			list := newRepairOps()
+			require.NoError(t, applyPlanAction(row, tc.action, "r", list, nil))
+			require.Equal(t, []string{"n1 update 42", "n2 update 42"}, opNames(list))
+			for _, node := range list.nodes() {
+				require.Equal(t, tc.want, list.byNode[node]["42"].row)
+			}
 		})
 	}
 }

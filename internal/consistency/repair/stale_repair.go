@@ -12,12 +12,11 @@
 package repair
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,42 +49,30 @@ type staleSkipLogger struct {
 	first bool
 }
 
-func (t *TableRepairTask) filterStaleRepairs(ctx context.Context, tx pgx.Tx, nodeName string, rows map[string]map[string]any, colTypes map[string]string, operation string) error {
-	if t.RepairPlan == nil || len(rows) == 0 || t.planStaleChecks == nil {
-		return nil
-	}
-
-	checks := t.planStaleChecks[nodeName]
-	if len(checks) == 0 {
-		return nil
-	}
-
-	candidates := make(map[string]map[string]any)
-	for pk, row := range rows {
-		if _, ok := checks[pk]; ok {
-			candidates[pk] = row
+// dropStale returns ops without the row operations whose stale check fails:
+// the row on the node is newer than the row that the diff saw. It marks them
+// and writes them to the log of skipped rows.
+func (t *TableRepairTask) dropStale(tx pgx.Tx, node string, ops []*rowOp, colTypes map[string]string) ([]*rowOp, error) {
+	var checked []*rowOp
+	for _, op := range ops {
+		if op.stale != nil {
+			checked = append(checked, op)
 		}
 	}
-	if len(candidates) == 0 {
-		return nil
+	if len(checked) == 0 {
+		return ops, nil
 	}
-
-	currentCommitTS, err := fetchCommitTimestamps(ctx, tx, t, nodeName, colTypes, candidates)
+	current, err := t.fetchCommitTimestamps(tx, node, colTypes, checked)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	for pk, row := range candidates {
-		info, ok := checks[pk]
+	for _, op := range checked {
+		currentTS, ok := current[op.key]
 		if !ok {
 			continue
 		}
-		currentTS, ok := currentCommitTS[pk]
-		if !ok {
-			continue
-		}
-
-		diffTS, diffErr := parseCommitTimestamp(info.DiffCommitRaw)
+		diffTS, diffErr := parseCommitTimestamp(op.stale.diffCommitTS)
 		reason := ""
 		if diffErr != nil {
 			reason = "invalid_diff_commit_ts"
@@ -99,35 +86,27 @@ func (t *TableRepairTask) filterStaleRepairs(ctx context.Context, tx pgx.Tx, nod
 		}
 
 		diffTSRaw := ""
-		if diffTS == nil && info.DiffCommitRaw != nil {
-			diffTSRaw = fmt.Sprintf("%v", info.DiffCommitRaw)
+		if diffErr != nil {
+			diffTSRaw = fmt.Sprint(op.stale.diffCommitTS)
 		}
-		pkMap, _ := extractPkMap(t.Key, row)
-		entry := staleRepairSkipEntry{
+		t.logStaleSkip(staleRepairSkipEntry{
 			Timestamp:       time.Now().Format(time.RFC3339Nano),
 			Table:           t.QualifiedTableName,
-			Node:            nodeName,
-			Operation:       operation,
-			Action:          info.Action,
-			Rule:            info.RuleName,
-			DiffType:        info.DiffType,
+			Node:            node,
+			Operation:       op.kind,
+			Action:          op.stale.action,
+			Rule:            op.rule,
+			DiffType:        op.stale.diffType,
 			Reason:          reason,
 			DiffCommitTS:    formatCommitTimestamp(diffTS),
 			DiffCommitTSRaw: diffTSRaw,
 			CurrentCommitTS: formatCommitTimestamp(&currentTS),
-			PK:              pkMap,
-			Row:             row,
-		}
-		t.logStaleSkip(entry)
-
-		delete(rows, pk)
-		delete(checks, pk)
-		if matches, ok := t.planRuleMatches[nodeName]; ok && matches != nil {
-			delete(matches, pk)
-		}
+			PK:              t.keyOf(op.row),
+			Row:             op.row,
+		})
+		op.state = opStale
 	}
-
-	return nil
+	return slices.DeleteFunc(slices.Clone(ops), func(op *rowOp) bool { return op.state == opStale }), nil
 }
 
 // fetchCommitTimestamps reads the current commit timestamp of the rows on a
@@ -141,16 +120,13 @@ func (t *TableRepairTask) filterStaleRepairs(ctx context.Context, tx pgx.Tx, nod
 // function of the type. A cast from text (k::type over a text[]) must not be
 // used: a type can have its own cast from text, which takes the place of the
 // input function.
-func fetchCommitTimestamps(ctx context.Context, tx pgx.Tx, task *TableRepairTask, nodeName string, castTypes map[string]string, rows map[string]map[string]any) (map[string]time.Time, error) {
+func (t *TableRepairTask) fetchCommitTimestamps(tx pgx.Tx, nodeName string, castTypes map[string]string, ops []*rowOp) (map[string]time.Time, error) {
 	results := make(map[string]time.Time)
-	if len(rows) == 0 {
-		return results, nil
-	}
-	n := len(task.Key)
+	n := len(t.Key)
 	types := make([]string, n)
 	keyCols := make([]string, 0, n)
 	conds := make([]string, 0, 2*n)
-	for i, col := range task.Key {
+	for i, col := range t.Key {
 		typ := castTypes[col]
 		if typ == "" {
 			return nil, fmt.Errorf("stale check on %s: no type for primary key column %s", nodeName, col)
@@ -163,25 +139,19 @@ func fetchCommitTimestamps(ctx context.Context, tx pgx.Tx, task *TableRepairTask
 			queries.KeyMatchCond("t", col, fmt.Sprintf("k.k%d", i+1)))
 	}
 
-	pks := make([]string, 0, len(rows))
-	for pk := range rows {
-		pks = append(pks, pk)
-	}
-	sort.Strings(pks)
 	// Each key column of each key is a parameter, and a query can have at
 	// most 65535.
 	batchSize := min(1000, 65535/max(n, 1))
-	for start := 0; start < len(pks); start += batchSize {
-		batch := pks[start:min(start+batchSize, len(pks))]
+	for batch := range slices.Chunk(ops, batchSize) {
 		args := make([]any, 0, n*len(batch))
 		vals := make([]string, len(batch))
-		for j, pk := range batch {
+		for j, op := range batch {
 			var v strings.Builder
 			fmt.Fprintf(&v, "(%d", j+1)
-			for i, col := range task.Key {
-				text, ok := valueText(rows[pk][col])
+			for i, col := range t.Key {
+				text, ok := valueText(op.row[col])
 				if !ok {
-					return nil, fmt.Errorf("stale check on %s: primary key column %s of row %s is NULL", nodeName, col, pk)
+					return nil, fmt.Errorf("stale check on %s: primary key column %s of row %s is NULL", nodeName, col, op.key)
 				}
 				args = append(args, text)
 				fmt.Fprintf(&v, ", $%d::%s", len(args), types[i])
@@ -192,8 +162,8 @@ func fetchCommitTimestamps(ctx context.Context, tx pgx.Tx, task *TableRepairTask
 		query := fmt.Sprintf("SELECT k.pos::bigint, pg_xact_commit_timestamp(t.xmin) "+
 			"FROM (VALUES %s) AS k(pos, %s) JOIN %s AS t ON %s",
 			strings.Join(vals, ", "), strings.Join(keyCols, ", "),
-			pgx.Identifier{task.Schema, task.Table}.Sanitize(), strings.Join(conds, " AND "))
-		res, err := tx.Query(ctx, query, args...) // nosemgrep
+			pgx.Identifier{t.Schema, t.Table}.Sanitize(), strings.Join(conds, " AND "))
+		res, err := tx.Query(t.Ctx, query, args...) // nosemgrep
 		if err != nil {
 			return nil, fmt.Errorf("query current commit timestamp on %s: %w", nodeName, err)
 		}
@@ -209,7 +179,7 @@ func fetchCommitTimestamps(ctx context.Context, tx pgx.Tx, task *TableRepairTask
 				return nil, fmt.Errorf("commit timestamp result has a bad key position %d", pos)
 			}
 			if ts.Valid && ts.InfinityModifier == pgtype.Finite {
-				results[batch[pos-1]] = ts.Time
+				results[batch[pos-1].key] = ts.Time
 			}
 		}
 		res.Close()

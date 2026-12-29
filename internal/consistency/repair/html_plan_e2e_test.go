@@ -142,15 +142,15 @@ func runHTMLPlanOnPage(t *testing.T, diff types.DiffOutput, limit int64, page *h
 		task.castTypes[node] = map[string]string{"id": "bigint", "v": "text"}
 	}
 
-	sets, err := calculatePlanRepairSets(task)
+	list, err := planOps(task)
 	if err != nil {
 		return nil, string(planText), err
 	}
 	got := map[string][]string{}
-	for _, written := range []map[string]map[string]map[string]any{sets.inserts, sets.updates} {
-		for nodeName, rows := range written {
-			for _, row := range rows {
-				got[nodeName] = append(got[nodeName], fmt.Sprint(row["id"]))
+	for _, nodeName := range list.nodes() {
+		for _, op := range list.byNode[nodeName] {
+			if op.kind == opInsert || op.kind == opUpdate {
+				got[nodeName] = append(got[nodeName], fmt.Sprint(op.row["id"]))
 			}
 		}
 	}
