@@ -225,12 +225,11 @@ the hashing, and the anchor node becomes slower than the other nodes.
   ANALYZE, and each changed row can clear the bit of two pages, so the
   second term covers the changes since then. ACE takes the cutter if a
   row filter is set (`--table-filter`, `--against-origin` or `--until`),
-  if the table is partitioned or has child tables, if the table has fewer
-  than 100 blocks of rows, if a key column has no statistics or the number
-  of rows is not known (and advises ANALYZE), if `u <= 5%` or if
-  `rho >= 0.1`. Otherwise it takes the sample. When the cutter runs with
-  `u > 35%`, the log warns that the anchor node will be slower than the
-  other nodes and advises VACUUM.
+  if the table has fewer than 100 blocks of rows, if a key column has no
+  statistics or the number of rows is not known (and advises ANALYZE), if
+  `u <= 5%` or if `rho >= 0.1`. Otherwise it takes the sample. When the
+  cutter runs with `u > 35%`, the log warns that the anchor node will be
+  slower than the other nodes and advises VACUUM.
 
 How much the sample saves depends on how many cutting workers the anchor
 node has against its hash workers. Every node has its own hash workers,
@@ -301,11 +300,11 @@ When the hashes of a block differ on two nodes, ACE finds the rows that differ i
 1. **Key query.** On both nodes ACE runs the same query over the block (the same key range and filter as the block hash). For every row it returns the text of each primary-key column and the 64-bit row hash, the same row hash that the block hash is built from (see [Row and Block Hash](#row-and-block-hash)). Row hashes are only compared for the same key, so 8 bytes are enough: a changed row is missed with a probability of 2^-64. The text of each key column is `value::text` (see [Rule of Equality](#rule-of-equality)), so `1.50` and `1.5` in a `numeric` column are two keys, and `'a'` and `'a  '` in a `bpchar` column are one key. The query has no `ORDER BY`.
 2. **Build.** The block hash query also counts the rows of the block. The node with fewer rows is the build side: ACE puts its keys and row hashes into a map. If the build side has no rows, this step is skipped.
 3. **Probe.** ACE reads the key query of the other node as a stream. A row whose key is not in the map, or whose row hash is different, is a difference. A row with the same key and the same hash is removed from the map, so the map gets smaller during the probe. The keys left in the map at the end exist only on the build side.
-4. **Row read.** ACE reads the full rows of the differing keys from both nodes, 2000 keys per query. Each key text goes to the server as a parameter written as `$n::type`, with the column type without its type modifier: the server reads the text with the input function of the type, and a key text of the other node is never rounded or cut. A cast from text is not used, because a type can have its own cast from text that takes the place of the input function. A row is found only if its key is equal to the key value and both have the same text (`k::text = ($n::type)::text`). The columns of the table come back in the text format of the protocol: every value is the text that the output function of its type gives, and ACE keeps it as it is, without a conversion to a Go type. Each key is looked up in a `LATERAL` subquery with `OFFSET 0`, so the plan is a nested loop with one lookup in the primary-key index per key, never a scan of the whole table. The exception is a table with inheritance children: the index of the parent does not cover them, so for such a table ACE leaves the choice to the planner, which can read each child once for all keys of the batch instead of once per key. The final result uses only the row hashes from the server: a key with rows on both nodes and different hashes is a changed row, a key with a row on one node only is a missing row, and a key whose rows are equal again (they changed during the run) is not reported.
+4. **Row read.** ACE reads the full rows of the differing keys from both nodes, 2000 keys per query. Each key text goes to the server as a parameter written as `$n::type`, with the column type without its type modifier: the server reads the text with the input function of the type, and a key text of the other node is never rounded or cut. A cast from text is not used, because a type can have its own cast from text that takes the place of the input function. A row is found only if its key is equal to the key value and both have the same text (`k::text = ($n::type)::text`). The columns of the table come back in the text format of the protocol: every value is the text that the output function of its type gives, and ACE keeps it as it is, without a conversion to a Go type. Each key is looked up in a `LATERAL` subquery with `OFFSET 0`, so the plan is a nested loop with one lookup in the primary-key index per key, never a scan of the whole table. The final result uses only the row hashes from the server: a key with rows on both nodes and different hashes is a changed row, a key with a row on one node only is a missing row, and a key whose rows are equal again (they changed during the run) is not reported.
 
 The client compares bytes for equality only. It never orders key values and never converts them to Go types.
 
-In an inheritance tree the parent and a child can hold rows with the same key. The map and the row read treat the rows of a key as a multiset, so each such row is compared.
+A key has one row: ACE reads only the rows that the table stores itself, and its primary key covers all of them. When a node gives two rows with one key, the primary-key index of the table is damaged, and the comparison of the table stops with an error that names the node and the key.
 
 **Memory.** The keys of one block are limited by `table_diff.key_map_max_memory_mb`, 512 MB by default; 0 means no limit. Before the build, ACE estimates the memory from the row count and the average key width in `pg_stats`; during the build and the probe it counts the bytes of the keys it holds. When a block needs more, the run stops with an error that names the table, the block, the nodes, the row counts and the setting. Several blocks are compared at the same time, so the total memory can be the number of workers times the limit. With the default block sizes and keys of a normal size the limit is not reached.
 

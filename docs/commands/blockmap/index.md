@@ -27,6 +27,8 @@ Every block list has a generation: the time at which build started to store it, 
 
 ## How table-diff uses a block list
 
+`table-diff`, `schema-diff` and `repset-diff` use the block lists of each table that they compare, in the way that this section describes for table-diff. A partitioned table has no block list of its own: build one for each partition, and `table-diff` with the name of the partitioned table then uses the block list of each partition that has one and compares the other partitions as whole tables.
+
 When the table has a block list on every selected node, `table-diff`:
 
 1. runs the structural check of the block lists of the table (see Structure of a block list) before any other step, so a broken block list always stops table-diff. It reads each block list together with its generation and judges the lists only when they have one generation; otherwise it reads them again;

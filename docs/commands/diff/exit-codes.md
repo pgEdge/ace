@@ -18,7 +18,7 @@ The log text and the text and HTML reports are for people. Their words and forma
 Rules:
 
 - When some objects could not be compared and other objects differ, the code is `3`: the result is not complete, and this is the more important fact. The summary still counts the objects that differ.
-- An object that exists on some nodes only is a difference.
+- An object that the command finds itself and that exists on some nodes only is a difference. The table or the schema that you name must exist on every selected node; otherwise the code is `1`.
 - An object that the command was asked to compare, but could not read or compare, makes the result incomplete. A table that the user cannot read is such an object.
 - A run whose only results are objects that it could not read or compare has no verdict, so its code is `1`; a run that has nothing to compare and no such objects is complete and found no differences, so its code is `0`.
 - A table that you exclude with `--skip-tables` or `--skip-file` is not an object of the run. It is not compared or counted, and it is not a difference or a failure, also when it exists on some nodes only.
@@ -34,7 +34,7 @@ When a run ends, the command writes its summary as a JSON file in the working di
 
 | Command | Base name |
 |---|---|
-| `table-diff`, `blockmap table-diff`, `table-rerun`, `mtree table-diff` | `<schema>_<table>_diffs-<timestamp>`: the name of the result directory, when the run writes one |
+| `table-diff`, `blockmap table-diff`, `table-rerun`, `mtree table-diff` | `<schema>_<table>_diffs-<timestamp>`: the name of the result directory, when the run writes one. A `table-diff` of a partitioned table or of a table with child tables uses the name of this table; `results` has the result directories |
 | `schema-diff` | `schema-diff_<schema>-<timestamp>` |
 | `repset-diff` | `repset-diff_<repset>-<timestamp>` |
 | `spock-diff` | the name of its report, `spock_diffs-<timestamp>`, when it writes one, and `spock-diff-<timestamp>` otherwise |
@@ -77,8 +77,8 @@ The counts are the same for every command:
 
 What an object is depends on the command:
 
-- `table-diff`, `blockmap table-diff`, `table-rerun` and `mtree table-diff`: the table.
-- `schema-diff` and `repset-diff`: each table.
+- `table-rerun` and `mtree table-diff`: the table.
+- `table-diff`, `blockmap table-diff`, `schema-diff` and `repset-diff`: each table that stores rows. For a [partitioned table](table-diff.md#partitioned-tables-and-inheritance) this is each partition.
 - `schema-diff --ddl-only`: each table, view, function and index. An object that every node has is identical, and any other object is missing.
 - `schema-diff --compare=structure`: each table, and each object outside a table that has a finding, such as a type.
 - `spock-diff`: each pair of nodes.
