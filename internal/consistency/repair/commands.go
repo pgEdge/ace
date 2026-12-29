@@ -12,11 +12,8 @@
 package repair
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -26,19 +23,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/pkg/logger"
-)
-
-// Kinds of row operations.
-const (
-	opInsert = "insert"
-	opUpdate = "update"
-	opDelete = "delete"
-	// opFixNulls sets the columns of a row that are NULL on the node to the
-	// values of the other node.
-	opFixNulls = "update_nulls"
-	// opConflict marks a key that got no row operation, because two node
-	// pairs of a repair plan gave different ones.
-	opConflict = "conflict"
 )
 
 // commandSize is the largest number of row operations in one command. One
@@ -60,136 +44,6 @@ type FailedRowOp struct {
 	// operations of one command fail together. A conflict is not sent to the
 	// node and has the number 0.
 	Command int `json:"command"`
-}
-
-// repairSets holds the row operations of a repair: for each node, the rows to
-// insert, to update and to delete, by key text. A key has at most one row
-// operation on a node.
-//
-// With more than two nodes, a repair plan can give one key on one node a row
-// operation from two node pairs. The diffs of the pairs are taken at
-// different times, so the pairs can see the row on the node differently. If
-// the two row operations are not the same, the key gets no row operation on
-// this node: it goes to conflicts, and repair reports it as a failed row.
-type repairSets struct {
-	inserts map[string]map[string]map[string]any
-	updates map[string]map[string]map[string]any
-	deletes map[string]map[string]map[string]any
-
-	conflicts map[string]map[string]rowConflict
-
-	// pair is the node pair whose row operations are added now, and pairs
-	// holds the pair that gave each row operation.
-	pair  string
-	pairs map[string]map[string]string
-}
-
-// rowConflict is a key that has no row operation on a node because two node
-// pairs gave different ones. row is the row of the first row operation.
-type rowConflict struct {
-	row    map[string]any
-	reason string
-}
-
-// newRepairSets returns empty row operation sets.
-func newRepairSets() *repairSets {
-	return &repairSets{
-		inserts:   make(map[string]map[string]map[string]any),
-		updates:   make(map[string]map[string]map[string]any),
-		deletes:   make(map[string]map[string]map[string]any),
-		conflicts: make(map[string]map[string]rowConflict),
-		pairs:     make(map[string]map[string]string),
-	}
-}
-
-// addRow sets row as the row of key pk on node in target.
-func addRow(target map[string]map[string]map[string]any, node, pk string, row map[string]any) {
-	if target[node] == nil {
-		target[node] = make(map[string]map[string]any)
-	}
-	target[node][pk] = row
-}
-
-// write adds row as the new content of key pk on node: an UPDATE if node has
-// the row, an INSERT if it does not.
-func (s *repairSets) write(node, pk string, row map[string]any, onNode bool) {
-	if onNode {
-		s.add(opUpdate, node, pk, row)
-	} else {
-		s.add(opInsert, node, pk, row)
-	}
-}
-
-// remove adds a delete of key pk on node; row is the row that the diff saw
-// there.
-func (s *repairSets) remove(node, pk string, row map[string]any) {
-	s.add(opDelete, node, pk, row)
-}
-
-// add adds the row operation op of key pk on node. If the key already has a
-// row operation on node, the new one must be the same: the same kind and,
-// for an insert or an update, the same row. Otherwise the key moves to
-// conflicts and keeps no row operation on node.
-func (s *repairSets) add(op, node, pk string, row map[string]any) {
-	if _, ok := s.conflicts[node][pk]; ok {
-		return
-	}
-	sets := map[string]map[string]map[string]map[string]any{opInsert: s.inserts, opUpdate: s.updates, opDelete: s.deletes}
-	for _, prevOp := range []string{opInsert, opUpdate, opDelete} {
-		prev, ok := sets[prevOp][node][pk]
-		if !ok {
-			continue
-		}
-		if prevOp == op && (op == opDelete || reflect.DeepEqual(prev, row)) {
-			return
-		}
-		delete(sets[prevOp][node], pk)
-		reason := fmt.Sprintf("node pairs %s and %s give different row operations for this key: %s and %s",
-			s.pairs[node][pk], s.pair, prevOp, op)
-		if prevOp == op {
-			reason = fmt.Sprintf("node pairs %s and %s give different rows to %s for this key",
-				s.pairs[node][pk], s.pair, op)
-		}
-		if s.conflicts[node] == nil {
-			s.conflicts[node] = make(map[string]rowConflict)
-		}
-		s.conflicts[node][pk] = rowConflict{row: prev, reason: reason}
-		return
-	}
-	addRow(sets[op], node, pk, row)
-	if s.pairs[node] == nil {
-		s.pairs[node] = make(map[string]string)
-	}
-	s.pairs[node][pk] = s.pair
-}
-
-// nodes returns the names of the nodes that have row operations or
-// conflicts, sorted.
-func (s *repairSets) nodes() []string {
-	seen := make(map[string]struct{})
-	for _, m := range []map[string]map[string]map[string]any{s.inserts, s.updates, s.deletes} {
-		for node, rows := range m {
-			if len(rows) > 0 {
-				seen[node] = struct{}{}
-			}
-		}
-	}
-	for node, keys := range s.conflicts {
-		if len(keys) > 0 {
-			seen[node] = struct{}{}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for node := range seen {
-		out = append(out, node)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// empty reports whether s has no row operations and no conflicts.
-func (s *repairSets) empty() bool {
-	return len(s.nodes()) == 0
 }
 
 // rowStatement returns the SQL text and the parameters of one row operation
@@ -300,30 +154,24 @@ func (t *TableRepairTask) keyOf(row map[string]any) map[string]any {
 	return key
 }
 
-// applyRows applies the row operations of the kind op on node. It sends them
-// in commands of at most commandSize rows. Each command runs in its own
-// transaction, and each row operation of it must change exactly one row.
-// Otherwise the command is rolled back, all its row operations are recorded
-// in FailedOps, and the next command runs. origins, if not empty, holds the
-// origin of each row for --preserve-origin: rows of one origin go into the
-// same commands, and each command gets the origin of its rows. applyRows
-// returns the rows that were applied.
+// applyRows applies ops, row operations of one kind on node, and marks the
+// applied ones. It sends them in commands of at most commandSize rows. Each
+// command runs in its own transaction, and each row operation of it must
+// change exactly one row. Otherwise the command is rolled back, all its row
+// operations are recorded in FailedOps, and the next command runs. Rows of
+// one origin go into the same commands, and each command gets the origin of
+// its rows.
 //
 // An error that does not come from a row (the connection, the session or
-// transaction setup, the replication origin) stops
-// applyRows: it returns the rows applied so far and the error, and does not
-// record the other rows as failed.
-func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]any, colTypes map[string]string, origins map[string]rowOrigin) (applied []map[string]any, err error) {
-	if len(rows) == 0 {
-		return nil, nil
+// transaction setup, the replication origin) stops applyRows: it returns the
+// error and does not record the other rows as failed.
+func (t *TableRepairTask) applyRows(node, kind string, ops []*rowOp, colTypes map[string]string) (err error) {
+	if len(ops) == 0 {
+		return nil
 	}
-	if t.commandSeq == nil {
-		t.commandSeq = make(map[string]int)
-	}
-
 	conn, err := t.connOf(node)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sessionOrigin := ""
 	defer func() {
@@ -335,31 +183,29 @@ func (t *TableRepairTask) applyRows(node, op string, rows map[string]map[string]
 		// up in its session would go to those commands, so the repair
 		// stops instead.
 		if resetErr := queries.ResetReplicationOriginSession(t.Ctx, conn); resetErr != nil && err == nil {
-			err = fmt.Errorf("%s on %s: cannot reset the replication origin session: %w", op, node, resetErr)
+			err = fmt.Errorf("%s on %s: cannot reset the replication origin session: %w", kind, node, resetErr)
 		}
 	}()
 
-	groups := groupUpsertsByOrigin(rows, origins)
+	groups := groupByOrigin(ops)
+	if n := len(groups[rowOrigin{}]); n > 0 && t.PreserveOrigin && kind != opDelete {
+		logger.Warn("preserve-origin: %s on %s: %d rows have no replication origin in the diff and are written as local changes", kind, node, n)
+	}
 	for _, origin := range sortedOrigins(groups) {
-		group := groups[origin]
-		keys := sortedKeys(group)
 		// The rows without an origin come first, so the session has no origin
 		// for them.
 		if origin.node != sessionOrigin {
 			if err := t.setSessionOrigin(conn, &sessionOrigin, origin.node); err != nil {
-				return applied, fmt.Errorf("%s on %s: %w", op, node, err)
+				return fmt.Errorf("%s on %s: %w", kind, node, err)
 			}
 		}
-		for start := 0; start < len(keys); start += commandSize {
-			batch := keys[start:min(start+commandSize, len(keys))]
-			done, err := t.runCommand(conn, node, op, batch, group, colTypes, origin)
-			applied = append(applied, done...)
-			if err != nil {
-				return applied, err
+		for command := range slices.Chunk(groups[origin], commandSize) {
+			if err := t.runCommand(conn, node, kind, command, colTypes, origin); err != nil {
+				return err
 			}
 		}
 	}
-	return applied, nil
+	return nil
 }
 
 // setSessionOrigin makes origin the replication origin of the session of
@@ -388,30 +234,30 @@ func (t *TableRepairTask) setSessionOrigin(conn *pgxpool.Conn, current *string, 
 	return nil
 }
 
-// runCommand runs one command: the row operations of keys, in one
-// transaction. It returns the applied rows. If a row of the command failed,
-// every row of it is in FailedOps; rows dropped by the stale check are only
-// logged. An error in the setup or the end of the transaction does not come
-// from a row; runCommand returns it, and records no row. If COMMIT gets no
-// answer from the server, the command may or may not be committed: its rows
-// go to InDoubtOps, and runCommand returns an error.
-func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, op string, keys []string, rows map[string]map[string]any, colTypes map[string]string, origin rowOrigin) ([]map[string]any, error) {
+// runCommand runs one command: ops in one transaction. It marks the row
+// operations that were applied. If a row of the command failed, every row of
+// it is in FailedOps; rows dropped by the stale check are only logged. An
+// error in the setup or the end of the transaction does not come from a row;
+// runCommand returns it, and records no row. If COMMIT gets no answer from
+// the server, the command may or may not be committed: its rows go to
+// InDoubtOps, and runCommand returns an error.
+func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, kind string, ops []*rowOp, colTypes map[string]string, origin rowOrigin) error {
 	t.commandSeq[node]++
 	cmd := t.commandSeq[node]
 	// setupErr wraps an error that does not come from a row; it stops the
 	// repair.
-	setupErr := func(err error) ([]map[string]any, error) {
-		return nil, fmt.Errorf("%s command %d on %s: %w", op, cmd, node, err)
+	setupErr := func(err error) error {
+		return fmt.Errorf("%s command %d on %s: %w", kind, cmd, node, err)
 	}
-	fail := func(keys []string, culprit, reason string) {
-		for _, pk := range keys {
+	fail := func(culprit *rowOp, reason string) {
+		for _, op := range ops {
 			r := reason
-			if culprit != "" && pk != culprit {
-				r = fmt.Sprintf("rolled back with its command: the row %s failed", culprit)
+			if culprit != nil && op != culprit {
+				r = fmt.Sprintf("rolled back with its command: the row %s failed", culprit.key)
 			}
-			t.FailedOps = append(t.FailedOps, FailedRowOp{Node: node, Operation: op, Key: t.keyOf(rows[pk]), Reason: r, Command: cmd})
+			t.FailedOps = append(t.FailedOps, FailedRowOp{Node: node, Operation: kind, Key: t.keyOf(op.row), Reason: r, Command: cmd})
 		}
-		t.logFailedCommand(node, op, keys, reason)
+		logFailedCommand(node, kind, ops, reason)
 	}
 
 	tx, err := conn.Begin(t.Ctx)
@@ -438,58 +284,54 @@ func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, op string, keys [
 
 	// The stale check of a repair plan drops the rows whose target row is
 	// newer than the diff, and logs them.
-	batch := make(map[string]map[string]any, len(keys))
-	for _, pk := range keys {
-		batch[pk] = rows[pk]
-	}
-	if err := t.filterStaleRepairs(t.Ctx, tx, node, batch, colTypes, op); err != nil {
+	if ops, err = t.dropStale(tx, node, ops, colTypes); err != nil {
 		return setupErr(err)
 	}
-	keys = sortedKeys(batch)
-	if len(keys) == 0 {
-		return nil, nil
+	if len(ops) == 0 {
+		return nil
 	}
 
 	b := &pgx.Batch{}
-	for _, pk := range keys {
-		sql, args, err := t.rowStatement(op, batch[pk], colTypes)
+	for _, op := range ops {
+		sql, args, err := t.rowStatement(kind, op.row, colTypes)
 		if err != nil {
-			fail(keys, pk, err.Error())
-			return nil, nil
+			fail(op, err.Error())
+			return nil
 		}
 		b.Queue(sql, args...)
 	}
 	// After the first failed statement the server rejects all later ones of
 	// the transaction, so only the first failure names the row at fault.
 	br := tx.SendBatch(t.Ctx, b)
-	culprit, reason := "", ""
-	for _, pk := range keys {
+	var culprit *rowOp
+	reason := ""
+	for _, op := range ops {
 		tag, err := br.Exec()
 		if err != nil {
 			if !rejectedByServer(err) {
 				_ = br.Close()
 				return setupErr(err)
 			}
-			culprit, reason = pk, err.Error()
+			culprit, reason = op, err.Error()
 			break
 		}
 		if n := tag.RowsAffected(); n != 1 {
-			culprit, reason = pk, fmt.Sprintf("%s changed %d rows, want 1", op, n)
+			culprit, reason = op, fmt.Sprintf("%s changed %d rows, want 1", kind, n)
 			break
 		}
 	}
 	// An error that only the end of the batch reports belongs to the command,
 	// not to one row of it.
-	if err := br.Close(); culprit == "" && err != nil {
+	if err := br.Close(); culprit == nil && err != nil {
 		if !rejectedByServer(err) {
 			return setupErr(err)
 		}
-		fail(keys, "", err.Error())
-		return nil, nil
+		fail(nil, err.Error())
+		return nil
 	}
-	if culprit != "" {
-		fail(keys, culprit, reason)
-		return nil, nil
+	if culprit != nil {
+		fail(culprit, reason)
+		return nil
 	}
 
 	if spockActive {
@@ -501,24 +343,23 @@ func (t *TableRepairTask) runCommand(conn *pgxpool.Conn, node, op string, keys [
 		// The server rolled the transaction back, for example on a deferred
 		// constraint: this is a failure of the rows.
 		if rejectedByServer(err) {
-			fail(keys, "", fmt.Sprintf("commit failed: %v", err))
-			return nil, nil
+			fail(nil, fmt.Sprintf("commit failed: %v", err))
+			return nil
 		}
 		// No answer: the server may have committed before the connection
 		// broke, so the rows are neither applied nor failed.
 		reason := fmt.Sprintf("the result of the commit is unknown: %v", err)
-		for _, pk := range keys {
-			t.InDoubtOps = append(t.InDoubtOps, FailedRowOp{Node: node, Operation: op, Key: t.keyOf(rows[pk]), Reason: reason, Command: cmd})
+		for _, op := range ops {
+			t.InDoubtOps = append(t.InDoubtOps, FailedRowOp{Node: node, Operation: kind, Key: t.keyOf(op.row), Reason: reason, Command: cmd})
 		}
-		t.logFailedCommand(node, op, keys, reason)
+		logFailedCommand(node, kind, ops, reason)
 		return setupErr(fmt.Errorf("%s; run table-diff to see the state of its rows", reason))
 	}
 
-	out := make([]map[string]any, 0, len(keys))
-	for _, pk := range keys {
-		out = append(out, batch[pk])
+	for _, op := range ops {
+		op.state = opApplied
 	}
-	return out, nil
+	return nil
 }
 
 // rejectedByServer reports whether err is an answer of the server that a
@@ -533,57 +374,33 @@ func rejectedByServer(err error) bool {
 // logFailedCommand logs a failed command with the keys of its rows. The
 // other values of the rows are not logged: they can be large, and they can
 // hold data that must not go to a log file.
-func (t *TableRepairTask) logFailedCommand(node, op string, keys []string, reason string) {
-	shown := keys
+func logFailedCommand(node, kind string, ops []*rowOp, reason string) {
+	var keys []string
+	for _, op := range ops[:min(len(ops), maxLoggedKeys)] {
+		keys = append(keys, op.key)
+	}
 	more := ""
-	if len(shown) > maxLoggedKeys {
-		shown = shown[:maxLoggedKeys]
-		more = fmt.Sprintf(" and %d more", len(keys)-maxLoggedKeys)
+	if len(ops) > maxLoggedKeys {
+		more = fmt.Sprintf(" and %d more", len(ops)-maxLoggedKeys)
 	}
 	logger.Error("table-repair: %s of %d rows on %s failed: %s; keys: %s%s",
-		op, len(keys), node, reason, strings.Join(shown, ", "), more)
+		kind, len(ops), node, reason, strings.Join(keys, ", "), more)
 }
 
-// recordConflicts records the conflicts of sets in FailedOps, logs their keys
-// and adds them to the repair report. They are known before any command runs,
-// so the report has them even if a later setup error stops the repair before
-// it reaches their node.
-func (t *TableRepairTask) recordConflicts(sets *repairSets) {
-	nodes := make([]string, 0, len(sets.conflicts))
-	for node := range sets.conflicts {
-		nodes = append(nodes, node)
-	}
-	sort.Strings(nodes)
-	for _, node := range nodes {
-		keys := make([]string, 0, len(sets.conflicts[node]))
-		for pk := range sets.conflicts[node] {
-			keys = append(keys, pk)
+// recordConflicts records the conflicts of the list in FailedOps, logs their
+// keys and adds them to the repair report. They are known before any command
+// runs, so the report has them even if a later setup error stops the repair
+// before it reaches their node.
+func (t *TableRepairTask) recordConflicts(list *repairOps) {
+	for _, node := range list.nodes() {
+		conflicts := list.of(node, opConflict)
+		if len(conflicts) == 0 {
+			continue
 		}
-		sort.Strings(keys)
-		for _, pk := range keys {
-			c := sets.conflicts[node][pk]
-			t.FailedOps = append(t.FailedOps, FailedRowOp{Node: node, Operation: opConflict, Key: t.keyOf(c.row), Reason: c.reason})
+		for _, op := range conflicts {
+			t.FailedOps = append(t.FailedOps, FailedRowOp{Node: node, Operation: opConflict, Key: t.keyOf(op.row), Reason: op.reason})
 		}
-		t.logFailedCommand(node, opConflict, keys, "node pairs of the repair plan give different row operations")
-		t.reportNodeChanges(node, nil, nil, nil)
+		logFailedCommand(node, opConflict, conflicts, "node pairs give different row operations")
+		t.reportNodeChanges(node, list)
 	}
-}
-
-// sortedKeys returns the keys of rows in byte order, so that the commands of
-// a node hold the same rows in every run of the same diff.
-func sortedKeys(rows map[string]map[string]any) []string {
-	keys := make([]string, 0, len(rows))
-	for pk := range rows {
-		keys = append(keys, pk)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// sortedOrigins returns the origins of groups in a fixed order: by origin
-// node, then by commit timestamp.
-func sortedOrigins(groups map[rowOrigin]map[string]map[string]any) []rowOrigin {
-	return slices.SortedFunc(maps.Keys(groups), func(a, b rowOrigin) int {
-		return cmp.Or(cmp.Compare(a.node, b.node), a.commitTS.Compare(b.commitTS))
-	})
 }

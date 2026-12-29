@@ -24,6 +24,7 @@ import (
 
 type planDiffRow struct {
 	pkStr          string
+	pair           string // name of the node pair
 	pkMap          map[string]any
 	node1Name      string
 	node2Name      string
@@ -31,6 +32,8 @@ type planDiffRow struct {
 	n2Row          map[string]any
 	n1Meta         map[string]any
 	n2Meta         map[string]any
+	n1Origin       rowOrigin // set only with --preserve-origin
+	n2Origin       rowOrigin
 	diffType       string   // missing_on_n1, missing_on_n2, row_mismatch
 	columnsChanged []string // only set for mismatches
 }
@@ -41,16 +44,19 @@ type staleActionSummary struct {
 	Mode planner.RepairApplyMode  `json:"mode,omitempty"`
 }
 
+// planStaleCheck is the check of a repair plan that the row on a node did not
+// change after the diff.
 type planStaleCheck struct {
-	DiffCommitRaw any
-	RuleName      string
-	Action        staleActionSummary
-	DiffType      string
+	// diffCommitTS is the commit timestamp of the row on the node in the diff
+	// result, or nil if there is none.
+	diffCommitTS any
+	action       staleActionSummary
+	diffType     string
 }
 
-// calculatePlanRepairSets returns the row operations that the repair plan
-// gives for the rows of the diff report.
-func calculatePlanRepairSets(task *TableRepairTask) (*repairSets, error) {
+// planOps returns the row operations that the repair plan gives for the rows
+// of the diff result.
+func planOps(task *TableRepairTask) (*repairOps, error) {
 	if task.RepairPlan == nil {
 		return nil, fmt.Errorf("repair plan is nil")
 	}
@@ -61,12 +67,8 @@ func calculatePlanRepairSets(task *TableRepairTask) (*repairSets, error) {
 		return nil, fmt.Errorf("repair plan does not contain table %s", tableKey)
 	}
 
-	sets := newRepairSets()
-	task.planRuleMatches = make(map[string]map[string]string)
-	task.planStaleChecks = make(map[string]map[string]planStaleCheck)
-
+	ops := newRepairOps()
 	for _, p := range task.diff.pairs {
-		sets.pair = p.name
 		diffRows, err := buildPlanDiffRows(task, p)
 		if err != nil {
 			return nil, err
@@ -110,13 +112,13 @@ func calculatePlanRepairSets(task *TableRepairTask) (*repairSets, error) {
 		}
 
 		for i, d := range diffRows {
-			if err := applyPlanAction(d, actions[i].action, actions[i].ruleName, sets, task.planRuleMatches, task.planStaleChecks, cmp); err != nil {
+			if err := applyPlanAction(d, actions[i].action, actions[i].ruleName, ops, cmp); err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	return sets, nil
+	return ops, nil
 }
 
 // buildPlanDiffRows returns a plan row for each entry of the pair. The kind
@@ -124,18 +126,24 @@ func calculatePlanRepairSets(task *TableRepairTask) (*repairSets, error) {
 func buildPlanDiffRows(task *TableRepairTask, p *diffPair) ([]planDiffRow, error) {
 	diffRows := make([]planDiffRow, 0, len(p.entries))
 	for _, e := range p.entries {
-		d := planDiffRow{pkStr: e.key, node1Name: p.node1, node2Name: p.node2}
+		d := planDiffRow{pkStr: e.key, pair: p.name, node1Name: p.node1, node2Name: p.node2}
 		for _, side := range []struct {
-			node string
-			raw  *diffRow
-			row  *map[string]any
-			meta *map[string]any
-		}{{p.node1, e.row1, &d.n1Row, &d.n1Meta}, {p.node2, e.row2, &d.n2Row, &d.n2Meta}} {
+			node   string
+			raw    *diffRow
+			row    *map[string]any
+			meta   *map[string]any
+			origin *rowOrigin
+		}{{p.node1, e.row1, &d.n1Row, &d.n1Meta, &d.n1Origin}, {p.node2, e.row2, &d.n2Row, &d.n2Meta, &d.n2Origin}} {
 			if side.raw == nil {
 				continue
 			}
 			*side.meta = side.raw.meta
 			*side.row = side.raw.columns
+			origin, err := task.originOf(side.raw)
+			if err != nil {
+				return nil, fmt.Errorf("node %s row %s: %w", side.node, e.key, err)
+			}
+			*side.origin = origin
 			if d.pkMap == nil {
 				pkMap, err := extractPkMap(task.Key, *side.row)
 				if err != nil {
@@ -402,91 +410,74 @@ func allowStaleRepairs(action *planner.RepairPlanAction) bool {
 	return *action.AllowStaleRepairs
 }
 
-// recordPlanStaleCheck records for the row operation of row on nodeName the
-// commit timestamp that the diff saw, so that the repair can skip the row if
-// it changed on the node after the diff. Actions that allow stale repairs
-// record nothing.
-func recordPlanStaleCheck(staleChecks map[string]map[string]planStaleCheck, nodeName, pkStr string, row planDiffRow, action *planner.RepairPlanAction, ruleName string) {
-	if staleChecks == nil || action == nil {
-		return
-	}
+// staleCheckOf returns the stale check of action for the row operation of row
+// on node: the repair skips the row if it changed on the node after the diff.
+// It returns nil if the action allows stale repairs.
+func staleCheckOf(node string, row planDiffRow, action *planner.RepairPlanAction) *planStaleCheck {
 	if allowStaleRepairs(action) {
-		return
+		return nil
 	}
-	var meta map[string]any
-	switch nodeName {
-	case row.node1Name:
-		meta = row.n1Meta
-	case row.node2Name:
+	meta := row.n1Meta
+	if node == row.node2Name {
 		meta = row.n2Meta
 	}
-	var diffCommit any
-	if meta != nil {
-		if v, ok := meta["commit_ts"]; ok {
-			diffCommit = v
-		}
-	}
-	if staleChecks[nodeName] == nil {
-		staleChecks[nodeName] = make(map[string]planStaleCheck)
-	}
-	staleChecks[nodeName][pkStr] = planStaleCheck{
-		DiffCommitRaw: diffCommit,
-		RuleName:      ruleName,
-		Action: staleActionSummary{
+	return &planStaleCheck{
+		diffCommitTS: meta["commit_ts"],
+		action: staleActionSummary{
 			Type: action.Type,
 			From: strings.TrimSpace(action.From),
 			Mode: action.Mode,
 		},
-		DiffType: row.diffType,
+		diffType: row.diffType,
 	}
 }
 
-// applyPlanAction adds the row operations of action for one diff row to
-// sets. A row goes to a node as an UPDATE if the node had the row at diff
-// time, and as an INSERT if it did not.
-func applyPlanAction(row planDiffRow, action *planner.RepairPlanAction, ruleName string, sets *repairSets, matches map[string]map[string]string, staleChecks map[string]map[string]planStaleCheck, cmp *comparer) error {
+// applyPlanAction adds the row operations of action for one diff row to ops.
+// A row goes to a node as an update if the node had the row at diff time, and
+// as an insert if it did not. A custom row has no origin: its values can come
+// from several rows.
+func applyPlanAction(row planDiffRow, action *planner.RepairPlanAction, ruleName string, ops *repairOps, cmp *comparer) error {
+	add := func(node, kind string, values map[string]any, origin rowOrigin) {
+		ops.add(&rowOp{node: node, kind: kind, key: row.pkStr, row: values, pair: row.pair, origin: origin,
+			rule: ruleName, stale: staleCheckOf(node, row, action)})
+	}
+	writeN1 := func(values map[string]any, origin rowOrigin) {
+		add(row.node1Name, writeKind(row.n1Row != nil), values, origin)
+	}
+	writeN2 := func(values map[string]any, origin rowOrigin) {
+		add(row.node2Name, writeKind(row.n2Row != nil), values, origin)
+	}
+
 	switch action.Type {
 	case planner.RepairActionKeepN1:
 		if row.n1Row == nil {
 			return fmt.Errorf("keep_n1 specified but row missing on %s (pk %s)", row.node1Name, row.pkStr)
 		}
-		sets.write(row.node2Name, row.pkStr, copyMap(row.n1Row), row.n2Row != nil)
-		recordPlanStaleCheck(staleChecks, row.node2Name, row.pkStr, row, action, ruleName)
-		recordMatch(matches, row.node2Name, row.pkStr, ruleName)
+		writeN2(row.n1Row, row.n1Origin)
 	case planner.RepairActionKeepN2:
 		if row.n2Row == nil {
 			return fmt.Errorf("keep_n2 specified but row missing on %s (pk %s)", row.node2Name, row.pkStr)
 		}
-		sets.write(row.node1Name, row.pkStr, copyMap(row.n2Row), row.n1Row != nil)
-		recordPlanStaleCheck(staleChecks, row.node1Name, row.pkStr, row, action, ruleName)
-		recordMatch(matches, row.node1Name, row.pkStr, ruleName)
+		writeN1(row.n2Row, row.n2Origin)
 	case planner.RepairActionApplyFrom:
-		from := strings.ToLower(strings.TrimSpace(action.From))
-		mode := action.Mode
-		if mode == "" {
-			mode = planner.RepairApplyModeReplace
-		}
-		switch from {
+		insertOnly := action.Mode == planner.RepairApplyModeInsert
+		switch strings.ToLower(strings.TrimSpace(action.From)) {
 		case "n1":
 			if row.n1Row == nil {
 				return fmt.Errorf("apply_from n1 specified but row missing on %s (pk %s)", row.node1Name, row.pkStr)
 			}
-			if mode == planner.RepairApplyModeInsert && row.n2Row != nil {
+			if insertOnly && row.n2Row != nil {
 				return nil
 			}
-			sets.write(row.node2Name, row.pkStr, copyMap(row.n1Row), row.n2Row != nil)
-			recordPlanStaleCheck(staleChecks, row.node2Name, row.pkStr, row, action, ruleName)
-			recordMatch(matches, row.node2Name, row.pkStr, ruleName)
+			writeN2(row.n1Row, row.n1Origin)
 		case "n2":
 			if row.n2Row == nil {
 				return fmt.Errorf("apply_from n2 specified but row missing on %s (pk %s)", row.node2Name, row.pkStr)
 			}
-			if mode == planner.RepairApplyModeInsert && row.n1Row != nil {
+			if insertOnly && row.n1Row != nil {
 				return nil
 			}
-			sets.write(row.node1Name, row.pkStr, copyMap(row.n2Row), row.n1Row != nil)
-			recordPlanStaleCheck(staleChecks, row.node1Name, row.pkStr, row, action, ruleName)
-			recordMatch(matches, row.node1Name, row.pkStr, ruleName)
+			writeN1(row.n2Row, row.n2Origin)
 		default:
 			return fmt.Errorf("apply_from requires from to be n1 or n2 (pk %s)", row.pkStr)
 		}
@@ -494,13 +485,9 @@ func applyPlanAction(row planDiffRow, action *planner.RepairPlanAction, ruleName
 		// A row that only one node has is inserted on the other node.
 		switch {
 		case row.n1Row != nil && row.n2Row == nil:
-			sets.write(row.node2Name, row.pkStr, copyMap(row.n1Row), false)
-			recordPlanStaleCheck(staleChecks, row.node2Name, row.pkStr, row, action, ruleName)
-			recordMatch(matches, row.node2Name, row.pkStr, ruleName)
+			writeN2(row.n1Row, row.n1Origin)
 		case row.n2Row != nil && row.n1Row == nil:
-			sets.write(row.node1Name, row.pkStr, copyMap(row.n2Row), false)
-			recordPlanStaleCheck(staleChecks, row.node1Name, row.pkStr, row, action, ruleName)
-			recordMatch(matches, row.node1Name, row.pkStr, ruleName)
+			writeN1(row.n2Row, row.n2Origin)
 		default:
 			return fmt.Errorf("bidirectional needs a row on one node only (pk %s)", row.pkStr)
 		}
@@ -509,47 +496,21 @@ func applyPlanAction(row planDiffRow, action *planner.RepairPlanAction, ruleName
 		if err != nil {
 			return fmt.Errorf("rule %s: %w", ruleName, err)
 		}
-		sets.write(row.node1Name, row.pkStr, copyMap(customRow), row.n1Row != nil)
-		sets.write(row.node2Name, row.pkStr, copyMap(customRow), row.n2Row != nil)
-		recordPlanStaleCheck(staleChecks, row.node1Name, row.pkStr, row, action, ruleName)
-		recordPlanStaleCheck(staleChecks, row.node2Name, row.pkStr, row, action, ruleName)
-		recordMatch(matches, row.node1Name, row.pkStr, ruleName)
-		recordMatch(matches, row.node2Name, row.pkStr, ruleName)
+		writeN1(customRow, rowOrigin{})
+		writeN2(customRow, rowOrigin{})
 	case planner.RepairActionSkip:
 		return nil
 	case planner.RepairActionDelete:
 		if row.n1Row != nil {
-			sets.remove(row.node1Name, row.pkStr, row.n1Row)
-			recordPlanStaleCheck(staleChecks, row.node1Name, row.pkStr, row, action, ruleName)
-			recordMatch(matches, row.node1Name, row.pkStr, ruleName)
+			add(row.node1Name, opDelete, row.n1Row, rowOrigin{})
 		}
 		if row.n2Row != nil {
-			sets.remove(row.node2Name, row.pkStr, row.n2Row)
-			recordPlanStaleCheck(staleChecks, row.node2Name, row.pkStr, row, action, ruleName)
-			recordMatch(matches, row.node2Name, row.pkStr, ruleName)
+			add(row.node2Name, opDelete, row.n2Row, rowOrigin{})
 		}
 	default:
 		return fmt.Errorf("action %s not supported in execution", action.Type)
 	}
 	return nil
-}
-
-func recordMatch(matches map[string]map[string]string, node, pk, rule string) {
-	if matches == nil {
-		return
-	}
-	if matches[node] == nil {
-		matches[node] = make(map[string]string)
-	}
-	matches[node][pk] = rule
-}
-
-func copyMap(src map[string]any) map[string]any {
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
 }
 
 // lookupValue returns the value of a column of the row of source ("n1" or

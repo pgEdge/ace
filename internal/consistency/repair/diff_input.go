@@ -92,23 +92,6 @@ type diffPair struct {
 	entries      []diffEntry
 }
 
-// rowsOf returns the rows that node has in the entries of p, by key.
-func (p *diffPair) rowsOf(node string) map[string]*diffRow {
-	out := make(map[string]*diffRow)
-	for _, e := range p.entries {
-		row := e.row1
-		if node == p.node2 {
-			row = e.row2
-		} else if node != p.node1 {
-			return out
-		}
-		if row != nil {
-			out[e.key] = row
-		}
-	}
-	return out
-}
-
 // other returns the node of p that is not node, and false if node is not a
 // node of p.
 func (p *diffPair) other(node string) (string, bool) {

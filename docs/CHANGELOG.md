@@ -625,6 +625,15 @@ All notable changes to ACE will be captured in this document. This project follo
   selected nodes, and refuses a list with one node before it connects, as
   `table-diff` and `schema-diff` do. At least one selected node must have
   the replication set.
+- **`table-repair --preserve-origin` could write a row with the origin of
+  another row.** Repair looked for the replication origin and the commit
+  timestamp by the key of a row after it had chosen the row to write. With a
+  repair plan it could take them from the old row of the target, and with
+  a source of truth and more than two nodes from a later version of the
+  source row. Spock resolves conflicts by the commit timestamp, so such a
+  row could later win or lose a conflict that it should not. Now the origin
+  comes from the row that gives the values. A row that a `custom` action of
+  a repair plan builds has no origin and is written as a new local change.
 - **`table-repair` wrote NULL into columns named `commit_ts` or
   `node_origin`.** The diff commands kept the commit timestamp and the
   origin of a row under these names next to the columns of the table, so
