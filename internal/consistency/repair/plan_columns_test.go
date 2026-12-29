@@ -77,6 +77,18 @@ version: 1
 tables:
   public.t: {default_action: {type: custom, custom_row: {vv: "x"}}}
 `, "table_default", "vv"},
+		{"global default", `
+version: 1
+default_action: {type: custom, custom_row: {vv: "x"}}
+tables:
+  public.t: {}
+`, "global_default", "vv"},
+		{"global default that the table replaces", `
+version: 1
+default_action: {type: custom, custom_row: {vv: "x"}}
+tables:
+  public.t: {default_action: {type: skip}}
+`, "", ""},
 		{"another table", `
 version: 1
 tables:
@@ -92,6 +104,61 @@ tables:
 			}
 			require.ErrorContains(t, err, c.part+" of the repair plan names the column \""+c.column+"\"")
 			require.ErrorContains(t, err, "public.t")
+		})
+	}
+}
+
+// TestCheckPlanColumns_OverrideKey checks that the pk of a row override must
+// name exactly the columns of the primary key.
+func TestCheckPlanColumns_OverrideKey(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		key  []string
+		pk   string
+		want string
+	}{
+		{"key", []string{"id"}, "{id: 1}", ""},
+		{"composite key in another order", []string{"id", "v"}, "{v: a, id: 1}", ""},
+		{"misspelled", []string{"id"}, "{idd: 1}", "has the pk columns (idd), but table public.t has the primary key (id)"},
+		{"incomplete", []string{"id", "v"}, "{id: 1}", "has the pk columns (id), but table public.t has the primary key (id, v)"},
+		{"column outside the key", []string{"id"}, "{id: 1, v: a}", "has the pk columns (id, v), but table public.t has the primary key (id)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			task := commitTSTask(t, true, `
+version: 1
+tables:
+  public.t:
+    default_action: {type: keep_n1}
+    row_overrides:
+      - pk: `+c.pk+`
+        action: {type: skip}
+`)
+			task.Key = c.key
+			err := task.checkPlanColumns()
+			if c.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "row_override_0 of the repair plan "+c.want)
+		})
+	}
+}
+
+// TestCheckPlanColumns_TemplateForm checks that a template of a wrong form is
+// refused before any row is read.
+func TestCheckPlanColumns_TemplateForm(t *testing.T) {
+	for _, template := range []string{"{{v}}", "{{n3.v}}", "{{n1.a.b}}", "{{n1.}}", "{{}}"} {
+		t.Run(template, func(t *testing.T) {
+			err := commitTSTask(t, true, `
+version: 1
+tables:
+  public.t:
+    rules:
+      - name: merge
+        diff_type: [row_mismatch]
+        action: {type: custom, custom_row: {v: "`+template+`"}}
+`).checkPlanColumns()
+			require.ErrorContains(t, err, "merge of the repair plan: custom_row.v: template "+template+" is not {{n1.column}} or {{n2.column}}")
 		})
 	}
 }

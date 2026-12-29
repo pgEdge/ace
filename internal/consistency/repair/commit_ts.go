@@ -82,7 +82,9 @@ type planPart struct {
 	when *parser.WhenExpr
 	// changed is columns_changed of a rule.
 	changed []string
-	action  *planner.RepairPlanAction
+	// pk is the key of a row override, or nil.
+	pk     map[string]planner.PlanValue
+	action *planner.RepairPlanAction
 }
 
 // planParts returns the parts of the repair plan that apply to the table. A
@@ -95,7 +97,7 @@ func (t *TableRepairTask) planParts() []planPart {
 	var parts []planPart
 	for i := range table.RowOverrides {
 		o := &table.RowOverrides[i]
-		parts = append(parts, planPart{name: planRuleName(o.Name, "row_override", i), action: &o.Action})
+		parts = append(parts, planPart{name: planRuleName(o.Name, "row_override", i), pk: o.PK, action: &o.Action})
 	}
 	for i := range table.Rules {
 		r := &table.Rules[i]
@@ -111,6 +113,7 @@ func (t *TableRepairTask) planParts() []planPart {
 
 // columns returns the names of the columns whose values p reads: in its
 // condition, in the templates of custom_row and as the key of pick_freshest.
+// checkPlanColumns refuses a template of a wrong form before.
 func (p planPart) columns() []string {
 	columns := slices.Clone(p.when.Columns())
 	if p.action.Type != planner.RepairActionCustom {
@@ -118,8 +121,9 @@ func (p planPart) columns() []string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.action.CustomRow)) {
 		if inner, ok := templateOf(p.action.CustomRow[name]); ok {
-			_, column, _ := strings.Cut(inner, ".")
-			columns = append(columns, strings.TrimSpace(column))
+			if _, column, err := parseTemplate(inner); err == nil {
+				columns = append(columns, column)
+			}
 		}
 	}
 	if h := p.action.CustomHelpers; h != nil && h.PickFreshest != nil {
