@@ -838,8 +838,9 @@ func testTableRepair_FixNulls_DryRun(t *testing.T, env *testEnv) {
 				require.NoError(t, err, "Table repair (fix-nulls dry-run) failed")
 			})
 
-			assert.Contains(t, output, "fix-nulls")
-			assert.Contains(t, output, "Would update")
+			for _, node := range []string{env.ServiceN1, env.ServiceN2} {
+				assert.Contains(t, output, fmt.Sprintf("Node %s: Would INSERT 0 rows, UPDATE 2 rows and DELETE 0 rows.", node))
+			}
 
 			// Ensure data unchanged
 			row1N1 := getNameCity(t, ctx, env.N1Pool, qualifiedTableName, 1, "CUST-1")

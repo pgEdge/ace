@@ -161,6 +161,17 @@ All notable changes to ACE will be captured in this document. This project follo
   `would_insert_into_<node>`. `--bidirectional` does not need a source of
   truth any more when `--insert-only` is not set: it never used one.
 
+- **`table-repair --fix-nulls` does not choose between two values.** With
+  more than two nodes, two nodes can have different values where a third
+  one has a NULL. Repair took the value of the first node pair without a
+  message. Now the row is not changed, and it is reported as a failed row
+  with the operation `conflict`. The dry run and the repair report have the
+  form of the other modes: the dry run prints the number of rows for each
+  node, without the names of the columns, and the report lists
+  `would_update` instead of `would_update_rows`. A row in `would_update` and
+  `updated_rows` has its key and the columns to set side by side, without
+  the field `updates`.
+
 - **Every value of a diff is the text that the server prints for it.**
   `table-diff` and `mtree table-diff` read the rows that differ in the
   text format of the protocol, and keep each value as the output of its
@@ -463,6 +474,10 @@ All notable changes to ACE will be captured in this document. This project follo
   `mtree table-diff`.
 
 ### Changed
+- **The report of `table-repair` lists the deletes that it skipped.** With
+  `--insert-only` or `--upsert-only`, the rows that exist only on a target
+  stay there. The report of a repair now lists them for each node as
+  `skipped_deletes`. Before, only the report of a dry run had this list.
 - **The diff commands work with `track_commit_timestamp` off.** Before,
   `table-diff`, `mtree table-diff` and `table-rerun` failed at the first
   row that differs when the setting was off on a node. Now they read the

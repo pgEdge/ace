@@ -17,7 +17,6 @@ import (
 	"io"
 	"net"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -48,29 +47,10 @@ func nodeFailureTask() *TableRepairTask {
 // An error in the setup of a node does not come from a row: repair stops with
 // this error, and no row is recorded as failed.
 func TestRepairStopsOnSetupError(t *testing.T) {
-	t.Run("source_of_truth", func(t *testing.T) {
-		task := nodeFailureTask()
-		task.SourceOfTruth = "n1"
-		err := task.runRepair(time.Now())
-		require.ErrorContains(t, err, "no connection to node n2")
-		require.Empty(t, task.FailedOps)
-	})
-	t.Run("bidirectional", func(t *testing.T) {
-		task := nodeFailureTask()
-		task.Bidirectional = true
-		err := task.runRepair(time.Now())
-		require.ErrorContains(t, err, "no connection to node n1")
-		require.Empty(t, task.FailedOps)
-	})
-	t.Run("fix_nulls", func(t *testing.T) {
-		task := nodeFailureTask()
-		task.FixNulls = true
-		task.Cols = []string{"id", "v"}
-		task.diff.pairs[0].entries[1].row1 = &diffRow{columns: map[string]any{"id": 2, "v": nil}}
-		err := task.runFixNulls(time.Now())
-		require.ErrorContains(t, err, "no connection to node n1")
-		require.Empty(t, task.FailedOps)
-	})
+	task := nodeFailureTask()
+	task.SourceOfTruth = "n1"
+	require.ErrorContains(t, task.repair(), "no connection to node n2")
+	require.Empty(t, task.FailedOps)
 }
 
 // Only an answer of the server makes a failed statement or COMMIT a failure

@@ -520,25 +520,6 @@ func RowKeyFromStrings(parts []string) string {
 	return strings.Join(encoded, "|")
 }
 
-// StringifyKey renders the primary-key columns of a row into the in-memory key
-// that matches that row against the same row on another node. The parts are
-// encoded with RowKeyFromStrings, so a value that itself contains the
-// delimiter cannot collide with a different composite key.
-//
-// Like every RowKeyFromStrings result, this is a matching key and not a pkey
-// value: it must not reach SQL, a report or repair.
-func StringifyKey(row map[string]any, pkeyCols []string) (string, error) {
-	pkeyParts := make([]string, len(pkeyCols))
-	for i, pkeyCol := range pkeyCols {
-		val, ok := row[pkeyCol]
-		if !ok {
-			return "", fmt.Errorf("pkey column %s not found in row", pkeyCol)
-		}
-		pkeyParts[i] = fmt.Sprintf("%v", val)
-	}
-	return RowKeyFromStrings(pkeyParts), nil
-}
-
 // RowMetadataKey is the key of the metadata in a row of a diff result: the
 // commit timestamp and the replication origin of the row.
 const RowMetadataKey = "_spock_metadata_"
@@ -599,9 +580,13 @@ func OrderedMapToMap(om types.OrderedMap) map[string]any {
 	return m
 }
 
-// StringifyOrderedMapKey is StringifyKey for an OrderedMap. It must stay
-// byte-for-byte compatible with StringifyKey: the two are used interchangeably
-// on one map, so a row keyed by either has to be found by the other.
+// StringifyOrderedMapKey renders the primary-key columns of a row into the
+// in-memory key that matches that row against the same row on another node. The
+// parts are encoded with RowKeyFromStrings, so a value that itself contains the
+// delimiter cannot collide with a different composite key.
+//
+// Like every RowKeyFromStrings result, this is a matching key and not a pkey
+// value: it must not reach SQL or a report.
 func StringifyOrderedMapKey(row types.OrderedMap, pkeyCols []string) (string, error) {
 	pkeyParts := make([]string, len(pkeyCols))
 	for i, pkeyCol := range pkeyCols {

@@ -49,26 +49,15 @@ func TestRowKeyFromStringsIsUnambiguous(t *testing.T) {
 		"the same parts must always encode to the same row key")
 }
 
-// StringifyKey and StringifyOrderedMapKey key the same maps in the diff and
-// repair paths -- a row inserted under one has to be found under the other --
-// and both must inherit the unambiguous encoding, or a pkey value containing
+// A key must inherit the unambiguous encoding, or a pkey value that contains
 // the delimiter merges two distinct rows into one.
-func TestStringifyKeyEncodingIsSharedAndUnambiguous(t *testing.T) {
+func TestStringifyOrderedMapKeyIsUnambiguous(t *testing.T) {
 	pkeyCols := []string{"a", "b"}
-
-	split1 := map[string]any{"a": "x|y", "b": "z"}
-	split2 := map[string]any{"a": "x", "b": "y|z"}
-
-	key1, err := StringifyKey(split1, pkeyCols)
+	key1, err := StringifyOrderedMapKey(types.OrderedMap{{Key: "a", Value: "x|y"}, {Key: "b", Value: "z"}}, pkeyCols)
 	require.NoError(t, err)
-	key2, err := StringifyKey(split2, pkeyCols)
+	key2, err := StringifyOrderedMapKey(types.OrderedMap{{Key: "a", Value: "x"}, {Key: "b", Value: "y|z"}}, pkeyCols)
 	require.NoError(t, err)
 	require.NotEqual(t, key1, key2, "rows whose pkey values differ must not share a key")
-
-	ordered := types.OrderedMap{{Key: "a", Value: "x|y"}, {Key: "b", Value: "z"}}
-	orderedKey, err := StringifyOrderedMapKey(ordered, pkeyCols)
-	require.NoError(t, err)
-	require.Equal(t, key1, orderedKey, "the two stringifiers must agree on the same row")
 }
 
 // These keys reach operators: repair interpolates them into "row missing on %s

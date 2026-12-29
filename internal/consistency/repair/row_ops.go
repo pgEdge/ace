@@ -54,11 +54,12 @@ type rowOp struct {
 	kind string
 	// key is the key text of the row.
 	key string
-	// row holds values by column: the row to write, or the row that the diff
-	// saw on the node for a delete. Several operations can share it, so it
-	// must not be changed.
+	// row holds values by column: the row to write, the key and the columns
+	// to set for a NULL fix, or the row that the diff saw on the node for a
+	// delete. Several operations can share it, so it must not be changed.
 	row map[string]any
-	// pair is the node pair of the diff that gave the row operation.
+	// pair is the node pair of the diff that gave the row operation. A NULL
+	// fix with columns from several node pairs names all of them.
 	pair string
 	// origin is the replication origin of the row that gave the values. It is
 	// set only with --preserve-origin.
@@ -112,6 +113,8 @@ func (r *repairOps) add(op *rowOp) {
 	case prev.kind == opConflict:
 	case prev.kind != op.kind:
 		prev.conflict(op, fmt.Sprintf("different row operations for this key: %s and %s", prev.kind, op.kind))
+	case op.kind == opFixNulls:
+		prev.mergeNullFix(op)
 	case op.kind != opDelete && !reflect.DeepEqual(prev.row, op.row):
 		prev.conflict(op, fmt.Sprintf("different rows to %s for this key", op.kind))
 	default:
@@ -141,6 +144,30 @@ func (op *rowOp) merge(other *rowOp) {
 	}
 }
 
+// mergeNullFix adds the columns of other, the NULL fix of another node pair
+// for the same row. Two values for one column are a conflict. If the two
+// fixes set different columns and their rows have different origins, the
+// update has no origin, because it can have only one. So an update never has
+// an origin whose rows do not give all its values.
+func (op *rowOp) mergeNullFix(other *rowOp) {
+	if reflect.DeepEqual(op.row, other.row) {
+		op.merge(other)
+		return
+	}
+	for _, col := range slices.Sorted(maps.Keys(other.row)) {
+		if v, ok := op.row[col]; ok && !reflect.DeepEqual(v, other.row[col]) {
+			op.conflict(other, fmt.Sprintf("different values for the NULL in column %s of this key", col))
+			return
+		}
+	}
+	op.row = maps.Clone(op.row)
+	maps.Copy(op.row, other.row)
+	op.pair += ", " + other.pair
+	if op.origin != other.origin {
+		op.origin = rowOrigin{}
+	}
+}
+
 // nodes returns the names of the nodes that have row operations, sorted.
 func (r *repairOps) nodes() []string {
 	var out []string
@@ -153,12 +180,12 @@ func (r *repairOps) nodes() []string {
 	return out
 }
 
-// of returns the row operations of the kind on node, in the byte order of
+// of returns the row operations of the kinds on node, in the byte order of
 // their keys, so that every run of the same diff has them in the same order.
-func (r *repairOps) of(node, kind string) []*rowOp {
+func (r *repairOps) of(node string, kinds ...string) []*rowOp {
 	var out []*rowOp
 	for _, op := range r.byNode[node] {
-		if op.kind == kind {
+		if slices.Contains(kinds, op.kind) {
 			out = append(out, op)
 		}
 	}
@@ -236,4 +263,28 @@ func applied(ops []*rowOp) []*rowOp {
 		}
 	}
 	return out
+}
+
+// opCounts are numbers of rows by what happened to them.
+type opCounts struct {
+	inserted, updated, deleted int
+}
+
+// appliedOn returns the numbers of the rows that were changed on node.
+func (r *repairOps) appliedOn(node string) opCounts {
+	var c opCounts
+	for _, op := range r.byNode[node] {
+		if op.state != opApplied {
+			continue
+		}
+		switch op.kind {
+		case opInsert:
+			c.inserted++
+		case opUpdate, opFixNulls:
+			c.updated++
+		case opDelete:
+			c.deleted++
+		}
+	}
+	return c
 }
