@@ -77,6 +77,8 @@ type TableDiffOptions struct {
 	Until         string `json:"until"`
 }
 
+// TableDiffTask compares the rows that one table stores. It does not read the
+// rows of partitions and inheritance children.
 type TableDiffTask struct {
 	DiffCommand
 	TableDiffOptions
@@ -372,7 +374,7 @@ func (t *TableDiffTask) estimateRowCount(pool *pgxpool.Pool, nodeName string) (i
 	schemaIdent := pgx.Identifier{t.Schema}.Sanitize()
 	tableIdent := pgx.Identifier{t.Table}.Sanitize()
 
-	query := fmt.Sprintf("EXPLAIN (FORMAT JSON) SELECT 1 FROM %s.%s", schemaIdent, tableIdent)
+	query := fmt.Sprintf("EXPLAIN (FORMAT JSON) SELECT 1 FROM ONLY %s.%s", schemaIdent, tableIdent)
 	if strings.TrimSpace(t.EffectiveFilter) != "" {
 		query = fmt.Sprintf("%s WHERE %s", query, t.EffectiveFilter)
 	}
@@ -398,7 +400,7 @@ func (t *TableDiffTask) ensureFilterHasRows(pool *pgxpool.Pool, nodeName string)
 
 	schemaIdent := pgx.Identifier{t.Schema}.Sanitize()
 	tableIdent := pgx.Identifier{t.Table}.Sanitize()
-	sql := fmt.Sprintf("SELECT 1 FROM %s.%s WHERE %s LIMIT 1", schemaIdent, tableIdent, t.EffectiveFilter)
+	sql := fmt.Sprintf("SELECT 1 FROM ONLY %s.%s WHERE %s LIMIT 1", schemaIdent, tableIdent, t.EffectiveFilter)
 
 	var one int
 	if err := pool.QueryRow(t.Ctx, sql).Scan(&one); err != nil { // nosemgrep
@@ -663,10 +665,10 @@ func (t *TableDiffTask) readTree(conn *pgxpool.Pool, node string) (*queries.Rela
 }
 
 // RunChecks connects to every node and checks that the table can be compared:
-// the privileges of the user, the same columns and key on every node. It reads
-// the column types, the cast types and the collations of every node and warns
-// about key collations that differ. With skipValidation the options are not
-// validated first.
+// the table stores rows itself, the privileges of the user, the same columns
+// and key on every node. It reads the column types, the cast types and the
+// collations of every node and warns about key collations that differ. With
+// skipValidation the options are not validated first.
 func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 	if !skipValidation {
 		if err = t.Validate(); err != nil {
@@ -700,8 +702,12 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 			}
 			defer conn.Close()
 
-			if _, err := t.readTree(conn, hostname); err != nil {
+			tree, err := t.readTree(conn, hostname)
+			if err != nil {
 				return err
+			}
+			if reason := tree.NoRowsReason(); reason != "" {
+				return fmt.Errorf("'%s.%s' %s (node %s).", schema, table, reason, hostname)
 			}
 
 			// Checked before the key and columns, so a table the user cannot

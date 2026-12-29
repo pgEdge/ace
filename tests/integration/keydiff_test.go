@@ -319,7 +319,7 @@ func TestKeyDiffBuildSide(t *testing.T) {
 }
 
 // TestKeyDiffInheritance checks a parent and a child with rows of the same
-// key: the primary key of the parent does not cover the child.
+// key: a comparison of the parent does not see the rows of the child.
 func TestKeyDiffInheritance(t *testing.T) {
 	ctx := context.Background()
 	env := newSpockEnv()
@@ -334,21 +334,17 @@ func TestKeyDiffInheritance(t *testing.T) {
 			fmt.Sprintf("INSERT INTO %s VALUES (1, 'p1'), (2, 'p2')", pIdent),
 			fmt.Sprintf("INSERT INTO %s VALUES (1, 'c1')", cIdent))
 	}
-	keydiffExec(t, ctx, env, env.N2Pool, fmt.Sprintf("DELETE FROM ONLY %s WHERE id = 1", cIdent))
+	keydiffExec(t, ctx, env, env.N2Pool,
+		fmt.Sprintf("DELETE FROM ONLY %s WHERE id = 1", cIdent),
+		fmt.Sprintf("UPDATE ONLY %s SET v = 'x2' WHERE id = 2", pIdent))
 
 	tbl, s1, s2 := keydiffTable(t, ctx, env, parent)
-	for _, scan := range []bool{false, true} {
-		for _, batch := range []int{0, 1, 2} {
-			tbl.ScanChildren = scan
-			res, err := compareRows(ctx, tbl, keydiff.Block{},
-				s1, s2,
-				keydiff.Options{BatchSize: batch})
-			require.NoError(t, err)
-			require.Equal(t, []string{"c1"}, columnValues(t, res.Only1, "v"), "scan %v, batch %d", scan, batch)
-			require.Empty(t, res.Only2)
-			require.Empty(t, res.Changed)
-		}
-	}
+	res, err := compareRows(ctx, tbl, keydiff.Block{}, s1, s2, keydiff.Options{})
+	require.NoError(t, err)
+	require.Empty(t, res.Only1, "the row c1 of the child is not a row of the parent")
+	require.Empty(t, res.Only2)
+	require.Len(t, res.Changed, 1)
+	require.Equal(t, 1, res.DiffKeys)
 }
 
 // TestKeyDiffReadFilter checks that the row read applies the filter of the
@@ -489,30 +485,9 @@ func planScans(plan map[string]any, rels map[string]bool) (seq, index bool) {
 	return seq, index
 }
 
-// seqScanPerKey reports whether a Seq Scan runs on the inner side of a
-// nested loop, that is once for every key.
-func seqScanPerKey(plan map[string]any, inner bool) bool {
-	nodeType, _ := plan["Node Type"].(string)
-	if inner && nodeType == "Seq Scan" {
-		return true
-	}
-	subs, _ := plan["Plans"].([]any)
-	for _, sub := range subs {
-		m, ok := sub.(map[string]any)
-		if !ok {
-			continue
-		}
-		rel, _ := m["Parent Relationship"].(string)
-		if seqScanPerKey(m, inner || (nodeType == "Nested Loop" && rel == "Inner")) {
-			return true
-		}
-	}
-	return false
-}
-
 // TestKeyDiffReadUsesIndex checks that the row read by key never scans the
 // whole table, for a plain table, a text key with a non-default collation
-// and a partitioned table.
+// and a table with a child that has no index.
 func TestKeyDiffReadUsesIndex(t *testing.T) {
 	ctx := context.Background()
 	env := newSpockEnv()
@@ -522,11 +497,7 @@ func TestKeyDiffReadUsesIndex(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup []string
-		rels  []string
 		key   func(i int) string
-		// scanChildren: the table has a child without an index, and the
-		// read must not scan it once per key.
-		scanChildren bool
 	}{
 		{
 			name: "plain",
@@ -545,27 +516,13 @@ func TestKeyDiffReadUsesIndex(t *testing.T) {
 			key: func(i int) string { return "k" + strconv.Itoa(i*401) },
 		},
 		{
-			// The child has no index on the key: without the lookup fence
-			// the planner reads it once for all keys.
 			name: "inheritance",
 			setup: []string{
 				"CREATE TABLE %[1]s (id bigint PRIMARY KEY, v text)",
 				"CREATE TABLE %[3]s_c () INHERITS (%[1]s)",
+				"INSERT INTO %[1]s SELECT g, md5(g::text) FROM generate_series(1, %[2]d) g",
 				"INSERT INTO %[3]s_c SELECT g, md5(g::text) FROM generate_series(1, %[2]d) g",
 				"ANALYZE %[3]s_c",
-			},
-			key:          func(i int) string { return strconv.Itoa(i * 401) },
-			scanChildren: true,
-		},
-		{
-			name: "partitioned",
-			setup: []string{
-				"CREATE TABLE %[1]s (id bigint PRIMARY KEY, v text) PARTITION BY RANGE (id)",
-				"CREATE TABLE %[3]s_p1 PARTITION OF %[1]s FOR VALUES FROM (MINVALUE) TO (250000)",
-				"CREATE TABLE %[3]s_p2 PARTITION OF %[1]s FOR VALUES FROM (250000) TO (500000)",
-				"CREATE TABLE %[3]s_p3 PARTITION OF %[1]s FOR VALUES FROM (500000) TO (750000)",
-				"CREATE TABLE %[3]s_p4 PARTITION OF %[1]s FOR VALUES FROM (750000) TO (MAXVALUE)",
-				"INSERT INTO %[1]s SELECT g, md5(g::text) FROM generate_series(1, %[2]d) g",
 			},
 			key: func(i int) string { return strconv.Itoa(i * 401) },
 		},
@@ -588,8 +545,7 @@ func TestKeyDiffReadUsesIndex(t *testing.T) {
 			require.NoError(t, err)
 			key, err := queries.GetPrimaryKey(ctx, env.N1Pool, testSchema, table)
 			require.NoError(t, err)
-			tbl := keydiff.Table{Schema: testSchema, Name: table, Key: key, Cols: cols,
-				ScanChildren: tc.scanChildren}
+			tbl := keydiff.Table{Schema: testSchema, Name: table, Key: key, Cols: cols}
 			cast1, err := queries.GetCastTypes(ctx, env.N1Pool, testSchema, table)
 			require.NoError(t, err)
 			q, err := tbl.ReadQuery(cast1, "", keys, queries.HashFormBytes)
@@ -606,18 +562,9 @@ func TestKeyDiffReadUsesIndex(t *testing.T) {
 			require.NoError(t, json.Unmarshal(planJSON, &plans))
 			require.NotEmpty(t, plans)
 
-			rels := map[string]bool{table: true}
-			for _, p := range []string{"_p1", "_p2", "_p3", "_p4"} {
-				rels[table+p] = true
-			}
-			if tc.scanChildren {
-				require.False(t, seqScanPerKey(plans[0]["Plan"].(map[string]any), false),
-					"the row read scans the child once per key: %s", planJSON)
-			} else {
-				seq, index := planScans(plans[0]["Plan"].(map[string]any), rels)
-				require.False(t, seq, "the row read scans the table sequentially: %s", planJSON)
-				require.True(t, index, "the row read does not use an index: %s", planJSON)
-			}
+			seq, index := planScans(plans[0]["Plan"].(map[string]any), map[string]bool{table: true, table + "_c": true})
+			require.False(t, seq, "the row read scans the table sequentially: %s", planJSON)
+			require.True(t, index, "the row read does not use an index: %s", planJSON)
 
 			// The read must also return the rows.
 			rowsRead, err := env.N1Pool.Query(ctx, q, ids...) // nosemgrep

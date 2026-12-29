@@ -211,7 +211,7 @@ func TestBlockHashSQL(t *testing.T) {
 			includeLower:   true,
 			includeUpper:   true,
 			wantQueryContains: []string{
-				`FROM "public"."events" AS _tbl_`,
+				`FROM ONLY "public"."events" AS _tbl_`,
 				`WHERE "event_id" >= $1::bigint AND "event_id" < $2::bigint`,
 				`SELECT encode(CASE WHEN count(*) = 0 THEN decode(repeat('00', 32), 'hex') ELSE sha256(convert_to(count(*)::text || ',' || sum(hashint8extended(`,
 				`hashtextextended(_tbl_."amount"::text COLLATE "C", 1)`,
@@ -229,7 +229,7 @@ func TestBlockHashSQL(t *testing.T) {
 			includeLower:   true,
 			includeUpper:   true,
 			wantQueryContains: []string{
-				`FROM "commerce"."line_items" AS _tbl_`,
+				`FROM ONLY "commerce"."line_items" AS _tbl_`,
 				`WHERE ROW("order_id", "item_seq") >= ROW($1::bigint, $2::bigint) AND ROW("order_id", "item_seq") < ROW($3::bigint, $4::bigint)`,
 				`hashtextextended(_tbl_."item_seq"::text COLLATE "C", 1)`,
 			},
@@ -240,7 +240,7 @@ func TestBlockHashSQL(t *testing.T) {
 			table:             `events "2026"`,
 			primaryKeyCols:    []string{"event_id"},
 			allCols:           []string{"event_id"},
-			wantQueryContains: []string{`FROM "my-schema"."events ""2026""" AS _tbl_`},
+			wantQueryContains: []string{`FROM ONLY "my-schema"."events ""2026""" AS _tbl_`},
 		},
 		{
 			name:           "empty primary key columns",

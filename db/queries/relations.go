@@ -38,19 +38,6 @@ type RelationTree struct {
 	Descendants []RelationInfo // ordered by depth, then name
 }
 
-// HasForeign reports whether the root or any descendant is a foreign table.
-func (t *RelationTree) HasForeign() bool {
-	if t.Root.RelKind == "f" {
-		return true
-	}
-	for _, d := range t.Descendants {
-		if d.RelKind == "f" {
-			return true
-		}
-	}
-	return false
-}
-
 // ForeignRelations lists the qualified names of every foreign relation in
 // the tree, root first, then in tree order.
 func (t *RelationTree) ForeignRelations() []string {
@@ -167,15 +154,14 @@ func buildRelationTree(relations []RelationInfo) (*RelationTree, error) {
 	return tree, nil
 }
 
-// UnsupportedReason says why ACE cannot compare the tree's root relation, or
-// returns "" for a heap or partitioned table whose tree holds no foreign
-// relations. Only relkinds r and p are comparable; every other kind gets a
+// UnsupportedReason says why ACE cannot work with the tree's root relation,
+// or returns "" for a heap or partitioned table. Every other kind gets a
 // message naming what it is. The text reads as a predicate on the table
 // name, e.g. "'s.t' is a foreign table; ...".
 func (t *RelationTree) UnsupportedReason() string {
 	switch t.Root.RelKind {
 	case "r", "p":
-		// comparable; fall through to the foreign-descendant check below
+		return ""
 	case "f":
 		return "is a foreign table; its rows live outside PostgreSQL and it cannot have a primary key, so ACE has nothing to compare"
 	case "v", "m":
@@ -191,11 +177,33 @@ func (t *RelationTree) UnsupportedReason() string {
 	default:
 		return fmt.Sprintf("is not a table (relkind %q); ACE compares tables", t.Root.RelKind)
 	}
-	if t.HasForeign() {
-		return fmt.Sprintf("has foreign relations in its inheritance tree (%s); ACE does not yet compare tables with foreign children or partitions",
-			strings.Join(t.ForeignRelations(), ", "))
+}
+
+// maxNamed is the largest number of relations that a message names. A table
+// can have thousands of partitions.
+const maxNamed = 10
+
+// NoRowsReason says why the root relation has no rows of its own that ACE can
+// compare or repair, or returns "" for a heap table. A query with ONLY on a
+// partitioned table gives no rows and no error, so a command that reads the
+// rows of one table must refuse it.
+func (t *RelationTree) NoRowsReason() string {
+	if t.Root.RelKind != "p" {
+		return t.UnsupportedReason()
 	}
-	return ""
+	leaves := t.HeapLeaves()
+	if len(leaves) == 0 {
+		return "is a partitioned table with no partitions that store rows"
+	}
+	names := make([]string, 0, maxNamed+1)
+	for i, l := range leaves {
+		if i == maxNamed {
+			names = append(names, fmt.Sprintf("and %d more", len(leaves)-maxNamed))
+			break
+		}
+		names = append(names, l.Qualified())
+	}
+	return fmt.Sprintf("is a partitioned table and stores no rows; its rows are in its partitions (%s)", strings.Join(names, ", "))
 }
 
 // HotTableHint looks for a table named "_<table>" next to a view. Some
@@ -214,7 +222,7 @@ func HotTableHint(ctx context.Context, db DBQuerier, schema, table string) (stri
 // hotTableHintText renders the hint for a candidate hot table, or "" when
 // there is none or ACE would refuse it anyway.
 func hotTableHintText(schema, table string, hot *RelationTree) string {
-	if hot == nil || (hot.Root.RelKind != "r" && hot.Root.RelKind != "p") || hot.UnsupportedReason() != "" {
+	if hot == nil || hot.UnsupportedReason() != "" {
 		return ""
 	}
 	return fmt.Sprintf(" A table named '%s' also exists. It may be the table behind this view (tiering extensions such as coldfront use this layout); if so, compare '%s' instead.",

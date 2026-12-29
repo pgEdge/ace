@@ -62,7 +62,7 @@ func compareTablesByName(a, b queries.QualifiedName) int {
 func (c *TableSetCommand) findTables(source tableSource, skip []queries.QualifiedName, storing bool) (found bool, err error) {
 	tablesOf := func(tree *queries.RelationTree) []queries.QualifiedName {
 		if !storing {
-			if tree.Root.RelKind != "r" && tree.Root.RelKind != "p" {
+			if tree.UnsupportedReason() != "" {
 				return nil
 			}
 			return []queries.QualifiedName{{Schema: tree.Root.Schema, Name: tree.Root.Name}}

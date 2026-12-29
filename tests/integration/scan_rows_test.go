@@ -285,12 +285,10 @@ func TestTableDiffRerunKeepsTheFilter(t *testing.T) {
 	require.Equal(t, original.Summary.EffectiveFilter, rerun.Summary.EffectiveFilter)
 }
 
-// TestTableDiffRerunInheritedKey runs a rerun of a diff of an inheritance
-// tree whose parent and child both have a row with the key 1, different on
-// each node. The diff gives two entries of the key. The rerun must read the
-// key once and give the same two entries, and a rerun of its result must
-// give them again, not twice as many.
-func TestTableDiffRerunInheritedKey(t *testing.T) {
+// TestTableDiffRerunParent runs a diff and a rerun of an inheritance parent
+// whose child has a row with the same key, other on each node. Both must see
+// only the row of the parent.
+func TestTableDiffRerunParent(t *testing.T) {
 	ctx := context.Background()
 	env := newSpockEnv()
 	parent := pgx.Identifier{testSchema, "ace_rerun_inh_parent"}.Sanitize()
@@ -312,19 +310,16 @@ func TestTableDiffRerunInheritedKey(t *testing.T) {
 	nodes := []string{env.ServiceN1, env.ServiceN2}
 	pairKey := env.pairKey()
 	diffFile := env.runTableDiff(t, qualifiedTable, nodes)
-	require.Equal(t, 2, readDiffReport(t, diffFile).Summary.DiffRowsCount[pairKey])
+	require.Equal(t, 1, readDiffReport(t, diffFile).Summary.DiffRowsCount[pairKey])
 
-	for run := 1; run <= 2; run++ {
-		task := env.newTableDiffTask(t, qualifiedTable, nodes)
-		task.DiffFilePath = diffFile
-		require.NoError(t, task.ExecuteRerunTask())
-		require.NotEmpty(t, task.DiffFilePath, "rerun %d must find the differences", run)
-		report := readDiffReport(t, task.DiffFilePath)
-		require.Equal(t, 2, report.Summary.DiffRowsCount[pairKey], "rerun %d", run)
-		for _, node := range nodes {
-			require.Len(t, report.NodeDiffs[pairKey].Rows[node], 2, "rows of %s after rerun %d", node, run)
-		}
-		diffFile = task.DiffFilePath
+	task := env.newTableDiffTask(t, qualifiedTable, nodes)
+	task.DiffFilePath = diffFile
+	require.NoError(t, task.ExecuteRerunTask())
+	require.NotEmpty(t, task.DiffFilePath, "the rerun must find the difference")
+	report := readDiffReport(t, task.DiffFilePath)
+	require.Equal(t, 1, report.Summary.DiffRowsCount[pairKey])
+	for _, node := range nodes {
+		require.Len(t, report.NodeDiffs[pairKey].Rows[node], 1, "rows of %s", node)
 	}
 }
 

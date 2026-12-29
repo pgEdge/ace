@@ -360,7 +360,7 @@ func TestKeyQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`SELECT "id"::text, "amount"::text, hashint8extended(`, `FROM "public"."t" WHERE "id" >= $1`} {
+	for _, want := range []string{`SELECT "id"::text, "amount"::text, hashint8extended(`, `FROM ONLY "public"."t" WHERE "id" >= $1`} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("key query %q does not contain %q", q, want)
 		}
@@ -403,7 +403,7 @@ func TestReadQuery(t *testing.T) {
 		`"id"::text COLLATE "C" = (_ace_keys._ace_k1)::text AND ` +
 			`"name"::text COLLATE "C" = (_ace_keys._ace_k2)::text`,
 		"AS _ace_row_hash",
-		`FROM "public"."t" AS _ace_t WHERE`,
+		`FROM ONLY "public"."t" AS _ace_t WHERE`,
 	} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("read query %q does not contain %q", q, want)
@@ -431,7 +431,7 @@ func TestReadQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(q, "LATERAL") || strings.Contains(q, "OFFSET 0") ||
-		!strings.Contains(q, `JOIN "public"."t" AS _ace_t ON "id" = _ace_keys._ace_k1`) {
+		!strings.Contains(q, `JOIN ONLY "public"."t" AS _ace_t ON "id" = _ace_keys._ace_k1`) {
 		t.Fatalf("read query with children is not a plain join: %q", q)
 	}
 	tbl.ScanChildren = false

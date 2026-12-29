@@ -122,7 +122,7 @@ func TestCutQueries(t *testing.T) {
 		`(x > 0)`,
 		`OFFSET $5 LIMIT 1`,
 		`_ace_b._ace_i < $6`,
-		`FROM "public"."t" AS _ace_t`,
+		`FROM ONLY "public"."t" AS _ace_t`,
 	} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("chunkSQL(hi) does not contain %q:\n%s", want, sql)
@@ -141,7 +141,7 @@ func TestCutQueries(t *testing.T) {
 		t.Errorf("chunkSQL(no hi) has an upper bound:\n%s", sql)
 	}
 
-	if got := firstSQL(simple, false); got != `SELECT "id" FROM "s"."t" ORDER BY "id" LIMIT 1` {
+	if got := firstSQL(simple, false); got != `SELECT "id" FROM ONLY "s"."t" ORDER BY "id" LIMIT 1` {
 		t.Errorf("firstSQL(no hi) = %s", got)
 	}
 	if got := firstSQL(simple, true); !strings.Contains(got, `WHERE "id" < $1::bigint`) {

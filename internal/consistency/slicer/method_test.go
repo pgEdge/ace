@@ -229,7 +229,7 @@ func TestSampleBlocksSQL(t *testing.T) {
 		`WHERE _ace_rn % 10 = 0 OR _ace_rn = _ace_n`,
 		`lag(_ace_blk) OVER _ace_w = _ace_blk`,
 		`ORDER BY _ace_rn`,
-		`FROM "s"."t"`,
+		`FROM ONLY "s"."t"`,
 	} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("sample SQL has no %q:\n%s", want, sql)

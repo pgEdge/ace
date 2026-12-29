@@ -69,7 +69,7 @@ func (t Table) keyQuery(where string, form queries.HashForm) (string, error) {
 	if strings.TrimSpace(where) == "" {
 		where = "TRUE"
 	}
-	return fmt.Sprintf("SELECT %s FROM %s WHERE %s", strings.Join(exprs, ", "), t.qualifiedName(), where), nil
+	return fmt.Sprintf("SELECT %s FROM ONLY %s WHERE %s", strings.Join(exprs, ", "), t.qualifiedName(), where), nil
 }
 
 // keyQueryFormats asks for the key texts in the text format and for the row
@@ -200,7 +200,7 @@ func (t Table) ReadQuery(castTypes map[string]string, filter string, nKeys int, 
 		return fmt.Sprintf(
 			"SELECT %[1]s.%[2]s::bigint, %[5]s "+
 				"FROM (VALUES %[3]s) AS %[1]s(%[4]s) "+
-				"JOIN %[6]s AS %[8]s ON %[7]s",
+				"JOIN ONLY %[6]s AS %[8]s ON %[7]s",
 			keysAlias, posCol,
 			keys.String(),
 			strings.Join(keyCols, ", "),
@@ -214,7 +214,7 @@ func (t Table) ReadQuery(castTypes map[string]string, filter string, nKeys int, 
 		"SELECT %[1]s.%[2]s::bigint, _ace_row.* "+
 			"FROM (VALUES %[3]s) AS %[1]s(%[4]s) "+
 			"CROSS JOIN LATERAL ("+
-			"SELECT %[5]s FROM %[6]s AS %[8]s WHERE %[7]s OFFSET 0"+
+			"SELECT %[5]s FROM ONLY %[6]s AS %[8]s WHERE %[7]s OFFSET 0"+
 			") AS _ace_row",
 		keysAlias, posCol,
 		keys.String(),

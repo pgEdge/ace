@@ -140,7 +140,7 @@ func countRange(t *testing.T, pool *pgxpool.Pool, cfg Config, b Block) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sql := "SELECT count(*) FROM " + cfg.tableIdent() + " WHERE " + where
+	sql := "SELECT count(*) FROM " + cfg.from() + " WHERE " + where
 	var n int64
 	if err := pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", sql, err)
@@ -334,17 +334,6 @@ func TestSlicerOnDB(t *testing.T) {
 			},
 			key: []string{"id"}, blockSize: 1, chunkRows: 20, workers: 1, wantSource: SourceSample,
 		},
-		{
-			name: "partitioned table",
-			setup: []string{
-				`CREATE TABLE ace_slicer_test.t (id int PRIMARY KEY, v text) PARTITION BY RANGE (id)`,
-				`CREATE TABLE ace_slicer_test.t_1 PARTITION OF ace_slicer_test.t FOR VALUES FROM (MINVALUE) TO (5000)`,
-				`CREATE TABLE ace_slicer_test.t_2 PARTITION OF ace_slicer_test.t FOR VALUES FROM (5000) TO (MAXVALUE)`,
-				`INSERT INTO ace_slicer_test.t SELECT g, 'x' FROM generate_series(1, 12000) g`,
-				`ANALYZE ace_slicer_test.t`,
-			},
-			key: []string{"id"}, blockSize: 900, workers: 2, wantSource: SourceHistogram,
-		},
 	}
 
 	for i, sc := range scenarios {
@@ -463,27 +452,50 @@ func TestCutConcurrentWrites(t *testing.T) {
 	}
 }
 
-// TestPartitionedWithoutStatistics takes the sample path on a partitioned
-// table: TABLESAMPLE on the parent and pages summed over partitions.
-func TestPartitionedWithoutStatistics(t *testing.T) {
+// TestParentWithChildren cuts a table that has an inheritance child with other
+// keys. Only the rows of the parent count: in the size of the table, in the
+// histogram, in the sample and in the blocks.
+func TestParentWithChildren(t *testing.T) {
 	pool := testPool(t)
-	exec(t, pool, `DROP TABLE IF EXISTS ace_slicer_test.p`)
-	exec(t, pool, `CREATE TABLE ace_slicer_test.p (id int PRIMARY KEY) PARTITION BY RANGE (id)`)
-	exec(t, pool, `CREATE TABLE ace_slicer_test.p_1 PARTITION OF ace_slicer_test.p FOR VALUES FROM (MINVALUE) TO (100000) WITH (autovacuum_enabled = false)`)
-	exec(t, pool, `CREATE TABLE ace_slicer_test.p_2 PARTITION OF ace_slicer_test.p FOR VALUES FROM (100000) TO (MAXVALUE) WITH (autovacuum_enabled = false)`)
-	exec(t, pool, `INSERT INTO ace_slicer_test.p SELECT g FROM generate_series(1, 400000) g`)
-	t.Cleanup(func() { exec(t, pool, `DROP TABLE IF EXISTS ace_slicer_test.p`) })
+	ctx := context.Background()
+	exec(t, pool, `DROP TABLE IF EXISTS ace_slicer_test.inh CASCADE`)
+	exec(t, pool, `CREATE TABLE ace_slicer_test.inh (id int PRIMARY KEY) WITH (autovacuum_enabled = false)`)
+	exec(t, pool, `CREATE TABLE ace_slicer_test.inh_child () INHERITS (ace_slicer_test.inh) WITH (autovacuum_enabled = false)`)
+	exec(t, pool, `INSERT INTO ace_slicer_test.inh SELECT g FROM generate_series(1, 5000) g`)
+	exec(t, pool, `INSERT INTO ace_slicer_test.inh_child SELECT g FROM generate_series(100001, 300000) g`)
+	t.Cleanup(func() { exec(t, pool, `DROP TABLE IF EXISTS ace_slicer_test.inh CASCADE`) })
 
-	cfg := Config{Schema: "ace_slicer_test", Table: "p", Key: []string{"id"}, BlockSize: 10000, Workers: 2}
-	plan, blocks, st := runSlicer(t, pool, cfg)
-	if plan.Source != SourceSample {
-		t.Fatalf("source %q (%s), want sample", plan.Source, plan.Reason)
+	cfg := Config{Schema: "ace_slicer_test", Table: "inh", Key: []string{"id"}, BlockSize: 100, Workers: 2}
+	for _, analyze := range []bool{false, true} {
+		if analyze {
+			exec(t, pool, `ANALYZE ace_slicer_test.inh`)
+		}
+		stats, err := readStats(ctx, pool, &cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.pages < 1 || stats.pages > 100 {
+			t.Errorf("analyze=%v: %d pages, want the pages of the parent only", analyze, stats.pages)
+		}
+		if n := len(stats.bounds); analyze && (n == 0 || stats.bounds[n-1] != "5000") {
+			t.Errorf("the histogram is not the one of the parent: %d bounds", n)
+		}
+		_, blocks, st := runSlicer(t, pool, cfg)
+		checkBlocks(t, pool, cfg, blocks, st)
+		if st.Rows != 5000 {
+			t.Errorf("analyze=%v: the blocks have %d rows, want the 5000 of the parent", analyze, st.Rows)
+		}
 	}
-	if plan.SamplePercent >= 100 {
-		t.Fatalf("sample percent %v: pages of the partitions were not counted", plan.SamplePercent)
+
+	c := typed(t, pool, cfg)
+	c.BlockSize = 10
+	sample, err := ReadSample(ctx, pool, c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	checkBlocks(t, pool, cfg, blocks, st)
-	t.Logf("%d parts, sample %.3g%%, %d blocks", len(plan.Parts), plan.SamplePercent, len(blocks))
+	if sample.keys != 5000 {
+		t.Errorf("the sample has %d keys, want the 5000 of the parent", sample.keys)
+	}
 }
 
 // TestCutPlanUsesIndex checks that with the plan guard the chunk query and
