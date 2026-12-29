@@ -121,6 +121,10 @@ func (s *DiffSummary) taskContext(total int) map[string]any {
 		"tables_diffed":  len(s.MatchedTables) + len(s.DifferedTables),
 		"tables_failed":  len(s.FailedTables),
 		"tables_skipped": len(s.SkippedTables),
+		"tables_missing": len(s.MissingTables),
+	}
+	if len(s.ResultDirs) > 0 {
+		ctx["diff_result_dirs"] = s.ResultDirs
 	}
 	if len(s.FailedTables) > 0 {
 		names := make([]string, len(s.FailedTables))

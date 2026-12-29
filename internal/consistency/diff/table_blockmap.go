@@ -22,13 +22,13 @@ import (
 	"github.com/pgedge/ace/pkg/logger"
 )
 
-// CompareWithBlockLists runs table-diff on task, which passed its checks. When
+// compareWithBlockLists runs table-diff on task, which passed its checks. When
 // the table has a usable block list, it first compares the block lists and
 // lets table-diff compare only the rows of the blocks that differ. Some
 // problems with the block lists stop table-diff with an error. Without a block
 // list, or after any other problem with it, table-diff compares the whole
 // table. The run timeout of table-diff applies to the comparison of the rows.
-func CompareWithBlockLists(task *TableDiffTask) error {
+func compareWithBlockLists(task *TableDiffTask) error {
 	filter, ok, skipped, err := narrowWithBlockmap(task)
 	if err != nil {
 		return err

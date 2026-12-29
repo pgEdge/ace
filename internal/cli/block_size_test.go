@@ -58,7 +58,7 @@ func TestBlockSizeFlagDefault(t *testing.T) {
 
 func TestNewTaskBlockSize(t *testing.T) {
 	for name, got := range map[string]int{
-		"table-diff":  diff.NewTableDiffTask().BlockSize,
+		"table-diff":  diff.NewTableDiffCmd().BlockSize,
 		"schema-diff": diff.NewSchemaDiffTask().BlockSize,
 		"repset-diff": diff.NewRepsetDiffTask().BlockSize,
 		"blockmap":    blockmap.NewTask().BlockSize,

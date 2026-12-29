@@ -161,7 +161,7 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 		return Job{}, err
 	}
 
-	base := diff.NewTableDiffTask()
+	base := diff.NewTableDiffCmd()
 	args.apply(cfg, def, &base.DiffCommand)
 	base.TableDiffOptions = args.TableDiffOptions
 	base.QualifiedTableName = def.TableName

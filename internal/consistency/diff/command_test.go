@@ -101,7 +101,7 @@ func TestCommandsRefuseWrongCommonOptions(t *testing.T) {
 		{"output", func(c *DiffCommand) { c.Output = "xml" }, "invalid output"},
 	}
 	for _, tc := range cases {
-		td, sd, rd := NewTableDiffTask(), NewSchemaDiffTask(), NewRepsetDiffTask()
+		td, sd, rd := NewTableDiffCmd(), NewSchemaDiffTask(), NewRepsetDiffTask()
 		td.QualifiedTableName, sd.SchemaName, rd.RepsetName = "s.t", "s", "r"
 		for name, cmd := range map[string]struct {
 			common   *DiffCommand
@@ -187,7 +187,7 @@ func TestCloneForScheduleKeepsOptions(t *testing.T) {
 	}
 	store := taskstore.StoreOptions{SkipDBUpdate: true, TaskStorePath: "/tmp/store.db"}
 
-	td, sd, rd := NewTableDiffTask(), NewSchemaDiffTask(), NewRepsetDiffTask()
+	td, sd, rd := NewTableDiffCmd(), NewSchemaDiffTask(), NewRepsetDiffTask()
 	for _, c := range []*DiffCommand{&td.DiffCommand, &sd.DiffCommand, &rd.DiffCommand} {
 		c.ClusterName = "c"
 		c.DiffOptions = opts

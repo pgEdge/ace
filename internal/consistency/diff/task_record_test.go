@@ -70,7 +70,7 @@ func TestSchemaDiffRecord(t *testing.T) {
 func TestDiffSummaryTaskContext(t *testing.T) {
 	var empty DiffSummary
 	require.Equal(t, map[string]any{
-		"tables_total": 4, "tables_diffed": 0, "tables_failed": 0, "tables_skipped": 0,
+		"tables_total": 4, "tables_diffed": 0, "tables_failed": 0, "tables_skipped": 0, "tables_missing": 0,
 	}, empty.taskContext(4))
 
 	s := DiffSummary{
@@ -78,9 +78,12 @@ func TestDiffSummaryTaskContext(t *testing.T) {
 		DifferedTables: []string{"s.b", "s.c"},
 		FailedTables:   []FailedTableInfo{{Table: "s.d"}},
 		SkippedTables:  []string{"s.e", "s.f (no SELECT privilege on n1)"},
+		MissingTables:  []MissingTableInfo{{Table: "s.g"}},
+		ResultDirs:     []string{"s_b_diffs-1", "s_c_diffs-1"},
 	}
 	require.Equal(t, map[string]any{
-		"tables_total": 6, "tables_diffed": 3, "tables_failed": 1, "tables_skipped": 2,
-		"failed_tables": []string{"s.d"},
+		"tables_total": 6, "tables_diffed": 3, "tables_failed": 1, "tables_skipped": 2, "tables_missing": 1,
+		"failed_tables":    []string{"s.d"},
+		"diff_result_dirs": []string{"s_b_diffs-1", "s_c_diffs-1"},
 	}, s.taskContext(6))
 }

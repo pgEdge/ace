@@ -721,7 +721,7 @@ func (task *SchemaDiffCmd) compareSchema() (DiffSummary, error) {
 	case task.DDLOnly:
 		return DiffSummary{}, task.schemaObjectDiff()
 	default:
-		return task.diffTables("Schema diff", "schema "+task.SchemaName)
+		return task.diffTables("Schema diff", "schema "+task.SchemaName, task.newTableDiff)
 	}
 }
 

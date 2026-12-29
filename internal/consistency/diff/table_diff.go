@@ -639,6 +639,29 @@ func warnKeyCollations(table string, key []string, nodes []namedCollations) {
 	}
 }
 
+// readTree returns the tree of the table on one node. A relation that is not a
+// table is an error that says what it is.
+func (t *TableDiffTask) readTree(conn *pgxpool.Pool, node string) (*queries.RelationTree, error) {
+	tree, err := queries.GetRelationTree(t.Ctx, conn, t.Schema, t.Table)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read inheritance tree for %s.%s on node %s: %w", t.Schema, t.Table, node, err)
+	}
+	if tree == nil {
+		return nil, fmt.Errorf("table '%s.%s' not found on %s", t.Schema, t.Table, node)
+	}
+	if reason := tree.UnsupportedReason(); reason != "" {
+		hint := ""
+		if tree.Root.RelKind == "v" || tree.Root.RelKind == "m" {
+			hint, err = queries.HotTableHint(t.Ctx, conn, t.Schema, t.Table)
+			if err != nil {
+				return nil, fmt.Errorf("failed to look up the hot table for view %s.%s on node %s: %w", t.Schema, t.Table, node, err)
+			}
+		}
+		return nil, fmt.Errorf("'%s.%s' %s (node %s).%s", t.Schema, t.Table, reason, node, hint)
+	}
+	return tree, nil
+}
+
 // RunChecks connects to every node and checks that the table can be compared:
 // the privileges of the user, the same columns and key on every node. It reads
 // the column types, the cast types and the collations of every node and warns
@@ -677,22 +700,8 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 			}
 			defer conn.Close()
 
-			tree, err := queries.GetRelationTree(t.Ctx, conn, schema, table)
-			if err != nil {
-				return fmt.Errorf("failed to read inheritance tree for %s.%s on node %s: %w", schema, table, hostname, err)
-			}
-			if tree == nil {
-				return fmt.Errorf("table '%s.%s' not found on %s", schema, table, hostname)
-			}
-			if reason := tree.UnsupportedReason(); reason != "" {
-				hint := ""
-				if tree.Root.RelKind == "v" || tree.Root.RelKind == "m" {
-					hint, err = queries.HotTableHint(t.Ctx, conn, schema, table)
-					if err != nil {
-						return fmt.Errorf("failed to look up the hot table for view %s.%s on node %s: %w", schema, table, hostname, err)
-					}
-				}
-				return fmt.Errorf("'%s.%s' %s (node %s).%s", schema, table, reason, hostname, hint)
+			if _, err := t.readTree(conn, hostname); err != nil {
+				return err
 			}
 
 			// Checked before the key and columns, so a table the user cannot
@@ -869,17 +878,6 @@ func (t *TableDiffTask) diagnoseSchemaMismatch(
 	fmt.Fprintf(&b, "table '%s.%s' schema differs between nodes %s and %s:\n", schemaName, table, refHostname, curHostname)
 	b.WriteString(schema.FormatDivergences(divergences))
 	return errors.New(b.String())
-}
-
-// CloneForSchedule returns a new task with the options of t, for one run of a
-// schedule.
-func (t *TableDiffTask) CloneForSchedule(ctx context.Context) *TableDiffTask {
-	cloned := NewTableDiffTask()
-	cloned.inherit(ctx, &t.DiffCommand)
-	cloned.QualifiedTableName = t.QualifiedTableName
-	cloned.Mode = t.Mode
-	cloned.TableDiffOptions = t.TableDiffOptions
-	return cloned
 }
 
 // compareWorkers returns the number of comparison tasks that run at the
