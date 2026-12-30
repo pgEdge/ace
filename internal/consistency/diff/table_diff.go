@@ -585,7 +585,6 @@ func (t *TableDiffTask) Validate() error {
 		}
 		combinedMap := make(map[string]any)
 		maps.Copy(combinedMap, nodeMap)
-		utils.ApplyDatabaseCredentials(combinedMap, t.Database)
 		clusterNodes = append(clusterNodes, combinedMap)
 	}
 
@@ -688,7 +687,6 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 	}
 	for _, nodeInfo := range t.ClusterNodes {
 		hostname, _ := nodeInfo["Name"].(string)
-		user, _ := nodeInfo["DBUser"].(string)
 
 		if !utils.Contains(t.NodeList, hostname) {
 			continue
@@ -711,6 +709,7 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 
 			// Checked before the key and columns, so a table the user cannot
 			// read is reported as such even if it would also fail those.
+			user := conn.Config().ConnConfig.User
 			actualPrivs, err := queries.CheckUserPrivileges(t.Ctx, conn, user, schema, table)
 			if err != nil {
 				return fmt.Errorf("failed to check user privileges on node %s: %w", hostname, err)

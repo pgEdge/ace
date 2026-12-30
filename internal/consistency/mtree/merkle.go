@@ -1234,7 +1234,6 @@ func (m *MerkleTreeTask) validateCommon() error {
 		}
 		combinedMap := make(map[string]any)
 		maps.Copy(combinedMap, nodeMap)
-		utils.ApplyDatabaseCredentials(combinedMap, m.Database)
 		combinedMap["Host"] = nodeMap["Host"]
 		clusterNodes = append(clusterNodes, combinedMap)
 	}
@@ -1326,10 +1325,7 @@ func (m *MerkleTreeTask) Validate() error {
 			return fmt.Errorf("failed to connect to node %s for privilege check: %w", nodeInfo["Name"], err)
 		}
 
-		dbUser, _ := nodeInfo["DBUser"].(string)
-		if dbUser == "" {
-			dbUser = m.Database.DBUser
-		}
+		dbUser := pool.Config().ConnConfig.User
 		privs, err := queries.CheckUserPrivileges(m.Ctx, pool, dbUser, m.Schema, m.Table)
 		pool.Close()
 		if err != nil {

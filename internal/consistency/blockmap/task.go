@@ -220,8 +220,7 @@ func (allNodes) GetNodes() string      { return "all" }
 func (allNodes) GetNodeList() []string { return nil }
 
 // validateCommon reads the cluster and keeps the nodes of the task in
-// ClusterNodes, with the credentials of the database. A command that changes
-// the structure reads every node of the cluster and returns an error if the
+// ClusterNodes. A command that changes the structure reads every node of the cluster and returns an error if the
 // task does not select all of them.
 func (t *Task) validateCommon() error {
 	if t.ClusterName == "" {
@@ -272,7 +271,7 @@ func (t *Task) validateCommon() error {
 }
 
 // selectNodes returns the nodes of the cluster that are in nodeList, or
-// all nodes for an empty nodeList, with the credentials of the database.
+// all nodes for an empty nodeList.
 func (t *Task) selectNodes(nodeList []string) []map[string]any {
 	var clusterNodes []map[string]any
 	for _, nodeMap := range t.ClusterNodes {
@@ -282,7 +281,6 @@ func (t *Task) selectNodes(nodeList []string) []map[string]any {
 		}
 		combined := make(map[string]any)
 		maps.Copy(combined, nodeMap)
-		utils.ApplyDatabaseCredentials(combined, t.Database)
 		combined["Host"] = nodeMap["Host"]
 		clusterNodes = append(clusterNodes, combined)
 	}

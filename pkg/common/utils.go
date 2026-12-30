@@ -177,8 +177,6 @@ func loadClusterInfoFromServiceFile(t ClusterConfigProvider) (bool, error) {
 	presentNodes := make(map[string]struct{})
 
 	currentDBName := t.GetDBName()
-	var resolvedDB types.Database
-	dbSet := false
 
 	for _, nodeName := range nodeNames {
 		if len(nodeList) > 0 && !Contains(nodeList, nodeName) {
@@ -214,63 +212,32 @@ func loadClusterInfoFromServiceFile(t ClusterConfigProvider) (bool, error) {
 
 		user := strings.TrimSpace(opts["user"])
 
-		if !dbSet {
-			resolvedDB = types.Database{
-				DBName: dbName,
-				DBUser: user,
-			}
-			if dbName != "" {
-				t.SetDBName(dbName)
-			}
-			dbSet = true
+		// Every value comes from the sections of this node. A value that they
+		// do not have stays empty: the driver then takes its default, as psql
+		// does, for example the password from the password file.
+		db := types.Database{DBName: dbName, DBUser: user}
+		if cfg := config.Get(); cfg != nil && cfg.CertAuth.UseCertAuth {
+			db.SSLMode = strings.TrimSpace(opts["sslmode"])
+			db.SSLCert = strings.TrimSpace(opts["sslcert"])
+			db.SSLKey = strings.TrimSpace(opts["sslkey"])
+			db.SSLRootCert = strings.TrimSpace(opts["sslrootcert"])
 		} else {
-			if resolvedDB.DBName == "" {
-				resolvedDB.DBName = dbName
-			}
-			if resolvedDB.DBUser == "" {
-				resolvedDB.DBUser = user
-			}
+			db.DBPassword = strings.TrimSpace(opts["password"])
 		}
-
-		cfg := config.Cfg
-		useCertAuth := cfg != nil && cfg.CertAuth.UseCertAuth
-
-		password := ""
-		if !useCertAuth {
-			password = strings.TrimSpace(opts["password"])
-			if password != "" {
-				resolvedDB.DBPassword = password
-			}
-		} else {
-			if mode := strings.TrimSpace(opts["sslmode"]); mode != "" {
-				resolvedDB.SSLMode = mode
-			}
-			if cert := strings.TrimSpace(opts["sslcert"]); cert != "" {
-				resolvedDB.SSLCert = cert
-			}
-			if key := strings.TrimSpace(opts["sslkey"]); key != "" {
-				resolvedDB.SSLKey = key
-			}
-			if root := strings.TrimSpace(opts["sslrootcert"]); root != "" {
-				resolvedDB.SSLRootCert = root
-			}
+		if len(clusterNodes) == 0 {
+			t.SetDBName(db.DBName)
+			t.SetDatabase(db)
 		}
 
 		nodeMap := map[string]any{
-			"Name":        nodeName,
-			"Service":     fmt.Sprintf("%s.%s", clusterName, nodeName),
-			"PublicIP":    host,
-			"Host":        host,
-			"Port":        port,
-			"IsActive":    "yes",
-			"DBName":      dbName,
-			"DBUser":      user,
-			"DBPassword":  password,
-			"SSLMode":     resolvedDB.SSLMode,
-			"SSLCert":     resolvedDB.SSLCert,
-			"SSLKey":      resolvedDB.SSLKey,
-			"SSLRootCert": resolvedDB.SSLRootCert,
+			"Name":     nodeName,
+			"Service":  fmt.Sprintf("%s.%s", clusterName, nodeName),
+			"PublicIP": host,
+			"Host":     host,
+			"Port":     port,
+			"IsActive": "yes",
 		}
+		setDatabaseCredentials(nodeMap, db)
 		clusterNodes = append(clusterNodes, nodeMap)
 		selectedNames = append(selectedNames, nodeName)
 		presentNodes[nodeName] = struct{}{}
@@ -296,11 +263,6 @@ func loadClusterInfoFromServiceFile(t ClusterConfigProvider) (bool, error) {
 		t.SetNodeList(toSet)
 	}
 
-	if !dbSet {
-		return false, fmt.Errorf("no database information found for cluster %s in %s", clusterName, servicePath)
-	}
-
-	t.SetDatabase(resolvedDB)
 	t.SetClusterNodes(clusterNodes)
 	return true, nil
 }
@@ -381,24 +343,20 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 			config.ClusterName, clusterName)
 	}
 
+	// The file has one description of each database, for all nodes.
+	var db types.Database
 	currentDBName := t.GetDBName()
 	if currentDBName == "" && len(config.PGEdge.Databases) > 0 {
-		db := config.PGEdge.Databases[0]
+		db = config.PGEdge.Databases[0]
 		t.SetDBName(db.DBName)
-		t.SetDatabase(db)
 	} else if currentDBName != "" {
-		foundDB := false
-		for _, db := range config.PGEdge.Databases {
-			if db.DBName == currentDBName {
-				t.SetDatabase(db)
-				foundDB = true
-				break
-			}
-		}
-		if !foundDB {
+		i := slices.IndexFunc(config.PGEdge.Databases, func(d types.Database) bool { return d.DBName == currentDBName })
+		if i < 0 {
 			return fmt.Errorf("database %s not found in cluster configuration", currentDBName)
 		}
+		db = config.PGEdge.Databases[i]
 	}
+	t.SetDatabase(db)
 
 	clusterNodes := []map[string]any{}
 	nodeList := t.GetNodeList()
@@ -414,6 +372,7 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 					"Port":     node.Port,
 					"IsActive": node.IsActive,
 				}
+				setDatabaseCredentials(nodeMap, db)
 				clusterNodes = append(clusterNodes, nodeMap)
 			}
 		}
@@ -442,6 +401,7 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 						"Port":     node.Port,
 						"IsActive": node.IsActive,
 					}
+					setDatabaseCredentials(nodeMap, db)
 					clusterNodes = append(clusterNodes, nodeMap)
 				}
 			}
@@ -452,33 +412,16 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 	return nil
 }
 
-// ApplyDatabaseCredentials ensures the provided map has the database level
-// connection details (user/password/ssl). Existing non-empty values are left
-// untouched so node-specific overrides are preserved.
-func ApplyDatabaseCredentials(dst map[string]any, db types.Database) {
-	if dst == nil {
-		return
-	}
-
-	setIfEmpty := func(key, val string) {
-		if val == "" {
-			return
-		}
-		if existing, ok := dst[key]; ok {
-			if s, ok := existing.(string); ok && strings.TrimSpace(s) != "" {
-				return
-			}
-		}
-		dst[key] = val
-	}
-
-	setIfEmpty("DBName", db.DBName)
-	setIfEmpty("DBUser", db.DBUser)
-	setIfEmpty("DBPassword", db.DBPassword)
-	setIfEmpty("SSLMode", db.SSLMode)
-	setIfEmpty("SSLCert", db.SSLCert)
-	setIfEmpty("SSLKey", db.SSLKey)
-	setIfEmpty("SSLRootCert", db.SSLRootCert)
+// setDatabaseCredentials writes the database, the user and the ways to log in
+// of db to the description of a node.
+func setDatabaseCredentials(node map[string]any, db types.Database) {
+	node["DBName"] = db.DBName
+	node["DBUser"] = db.DBUser
+	node["DBPassword"] = db.DBPassword
+	node["SSLMode"] = db.SSLMode
+	node["SSLCert"] = db.SSLCert
+	node["SSLKey"] = db.SSLKey
+	node["SSLRootCert"] = db.SSLRootCert
 }
 
 func SafeCut(s string, n int) string {

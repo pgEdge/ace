@@ -128,7 +128,6 @@ func (t *SpockDiffTask) Validate() error {
 		}
 		combinedMap := make(map[string]any)
 		maps.Copy(combinedMap, nodeMap)
-		utils.ApplyDatabaseCredentials(combinedMap, t.Database)
 		clusterNodes = append(clusterNodes, combinedMap)
 	}
 
