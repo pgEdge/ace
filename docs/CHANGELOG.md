@@ -689,6 +689,12 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **`schema-diff`, `repset-diff` and `table-diff` of a partitioned table read
+  the cluster configuration again for each table.** If the configuration
+  changed during a run, the tables of one report were compared on different
+  nodes. Also, `schema-diff` and `repset-diff` failed at each table when the
+  nodes in `pg_service.conf` have databases with different names. Now a run
+  selects its nodes once, at the start.
 - **A node in `pg_service.conf` could get the user, the password or the TLS
   settings of another node.** When the sections of a node did not have one of
   these values, ACE took it from another node of the cluster. So a node whose

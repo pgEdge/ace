@@ -48,8 +48,8 @@ func NewTableDiffCmd() *TableDiffCmd {
 	return &TableDiffCmd{TableSetCommand: newTableSetCommand(taskstore.TaskTypeTableDiff)}
 }
 
-// newTableDiff returns the table-diff of one table with the options of c.
-// table is the full name of the table.
+// newTableDiff returns the table-diff of one table with the options and the
+// selected nodes of c. table is the full name of the table.
 func (c *TableDiffCmd) newTableDiff(table string) *TableDiffTask {
 	task := c.TableSetCommand.newTableDiff(table)
 	task.TableDiffOptions = c.TableDiffOptions

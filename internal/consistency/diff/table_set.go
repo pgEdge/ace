@@ -98,11 +98,12 @@ func (c *TableSetCommand) parseSkipList() error {
 	return nil
 }
 
-// newTableDiff returns the table-diff of one table with the options of c.
-// table is the full name of the table.
+// newTableDiff returns the table-diff of one table with the options and the
+// selected nodes of c. table is the full name of the table.
 func (c *TableSetCommand) newTableDiff(table string) *TableDiffTask {
 	task := NewTableDiffTask()
 	task.inherit(c.Ctx, &c.DiffCommand)
+	task.ClusterNodes = c.ClusterNodes
 	task.QualifiedTableName = table
 	return task
 }
@@ -115,9 +116,11 @@ func (c *TableSetCommand) compareRows(task *TableDiffTask) error {
 	return task.ExecuteTask()
 }
 
-// diffTable runs all steps of task.
+// diffTable runs all steps of task on the nodes that the command selected. It
+// does not read the cluster configuration again, so every table of the run is
+// compared on the same nodes.
 func (c *TableSetCommand) diffTable(task *TableDiffTask) error {
-	if err := task.Validate(); err != nil {
+	if err := task.CheckOptions(config.Get()); err != nil {
 		return err
 	}
 	if err := task.RunChecks(true); err != nil {
