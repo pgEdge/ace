@@ -41,9 +41,8 @@ type ClusterConfigProvider interface {
 	GetNodes() string
 	GetNodeList() []string
 	SetNodeList([]string)
-	SetDatabase(types.Database)
-	GetClusterNodes() []map[string]any
-	SetClusterNodes([]map[string]any)
+	GetClusterNodes() []types.Node
+	SetClusterNodes([]types.Node)
 }
 
 func findPgServiceFile() (string, error) {
@@ -172,7 +171,7 @@ func loadClusterInfoFromServiceFile(t ClusterConfigProvider) (bool, error) {
 	nodeList := t.GetNodeList()
 	nodesFilter := t.GetNodes()
 
-	clusterNodes := []map[string]any{}
+	clusterNodes := []types.Node{}
 	selectedNames := []string{}
 	presentNodes := make(map[string]struct{})
 
@@ -226,19 +225,9 @@ func loadClusterInfoFromServiceFile(t ClusterConfigProvider) (bool, error) {
 		}
 		if len(clusterNodes) == 0 {
 			t.SetDBName(db.DBName)
-			t.SetDatabase(db)
 		}
 
-		nodeMap := map[string]any{
-			"Name":     nodeName,
-			"Service":  fmt.Sprintf("%s.%s", clusterName, nodeName),
-			"PublicIP": host,
-			"Host":     host,
-			"Port":     port,
-			"IsActive": "yes",
-		}
-		setDatabaseCredentials(nodeMap, db)
-		clusterNodes = append(clusterNodes, nodeMap)
+		clusterNodes = append(clusterNodes, types.Node{Name: nodeName, Host: host, Port: port, Database: db})
 		selectedNames = append(selectedNames, nodeName)
 		presentNodes[nodeName] = struct{}{}
 	}
@@ -356,9 +345,8 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 		}
 		db = config.PGEdge.Databases[i]
 	}
-	t.SetDatabase(db)
 
-	clusterNodes := []map[string]any{}
+	clusterNodes := []types.Node{}
 	nodeList := t.GetNodeList()
 	nodesFilter := t.GetNodes()
 
@@ -366,19 +354,12 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 		for i := range config.NodeGroups {
 			node := config.NodeGroups[i]
 			if node.IsActive == "on" || node.IsActive == "yes" {
-				nodeMap := map[string]any{
-					"Name":     node.Name,
-					"PublicIP": node.PublicIP,
-					"Port":     node.Port,
-					"IsActive": node.IsActive,
-				}
-				setDatabaseCredentials(nodeMap, db)
-				clusterNodes = append(clusterNodes, nodeMap)
+				clusterNodes = append(clusterNodes, types.Node{Name: node.Name, Host: node.PublicIP, Port: node.Port, Database: db})
 			}
 		}
 		var activeNodeNames []string
 		for _, cn := range clusterNodes {
-			activeNodeNames = append(activeNodeNames, cn["Name"].(string))
+			activeNodeNames = append(activeNodeNames, cn.Name)
 		}
 		t.SetNodeList(activeNodeNames)
 
@@ -395,14 +376,7 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 				}
 
 				if found {
-					nodeMap := map[string]any{
-						"Name":     node.Name,
-						"PublicIP": node.PublicIP,
-						"Port":     node.Port,
-						"IsActive": node.IsActive,
-					}
-					setDatabaseCredentials(nodeMap, db)
-					clusterNodes = append(clusterNodes, nodeMap)
+					clusterNodes = append(clusterNodes, types.Node{Name: node.Name, Host: node.PublicIP, Port: node.Port, Database: db})
 				}
 			}
 		}
@@ -410,18 +384,6 @@ func ReadClusterInfo(t ClusterConfigProvider) error {
 	t.SetClusterNodes(clusterNodes)
 
 	return nil
-}
-
-// setDatabaseCredentials writes the database, the user and the ways to log in
-// of db to the description of a node.
-func setDatabaseCredentials(node map[string]any, db types.Database) {
-	node["DBName"] = db.DBName
-	node["DBUser"] = db.DBUser
-	node["DBPassword"] = db.DBPassword
-	node["SSLMode"] = db.SSLMode
-	node["SSLCert"] = db.SSLCert
-	node["SSLKey"] = db.SSLKey
-	node["SSLRootCert"] = db.SSLRootCert
 }
 
 func SafeCut(s string, n int) string {

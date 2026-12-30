@@ -25,7 +25,7 @@ func TestTableDiffAgainstOriginWithUntil(t *testing.T) {
 
 	// Create table across nodes and add to default repset
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool, pgCluster.Node3Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		createSQL := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, payload TEXT);`, qualified)
 		if _, err := pool.Exec(ctx, createSQL); err != nil {
 			t.Fatalf("failed to create table on %s: %v", nodeName, err)

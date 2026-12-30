@@ -86,7 +86,7 @@ func (c *TableSetCommand) findTables(source tableSource, skip []queries.Qualifie
 	nodes := make([]nodeTables, 0, len(c.ClusterNodes))
 	union := make(map[queries.QualifiedName]bool)
 	for _, nodeInfo := range c.ClusterNodes {
-		name := nodeInfo["Name"].(string)
+		name := nodeInfo.Name
 		pool, err := auth.GetClusterNodeConnection(c.Ctx, nodeInfo, c.connOpts())
 		if err != nil {
 			return false, fmt.Errorf("could not connect to node %s: %w", name, err)

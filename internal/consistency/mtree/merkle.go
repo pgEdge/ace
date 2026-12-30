@@ -180,8 +180,8 @@ type MerkleTreeTask struct {
 // row. The bounds of Range are the texts of the key columns. Seq is the
 // position of the range in the list of the pair, in key order.
 type CompareRangesWorkItem struct {
-	Node1 map[string]any
-	Node2 map[string]any
+	Node1 types.Node
+	Node2 types.Node
 	Range queries.KeyRange
 	Seq   int
 }
@@ -426,9 +426,9 @@ func (m *MerkleTreeTask) compareRangesWorker(wg *sync.WaitGroup, jobs <-chan Com
 			bar.Increment()
 			continue
 		}
-		nodePairKey := fmt.Sprintf("%s/%s", work.Node1["Name"], work.Node2["Name"])
+		nodePairKey := fmt.Sprintf("%s/%s", work.Node1.Name, work.Node2.Name)
 
-		node1Name := work.Node1["Name"].(string)
+		node1Name := work.Node1.Name
 		pool1, ok := pools[node1Name]
 		if !ok {
 			m.recordCompareErr(fmt.Errorf("no connection pool for node %s; cannot compare %s", node1Name, nodePairKey))
@@ -436,7 +436,7 @@ func (m *MerkleTreeTask) compareRangesWorker(wg *sync.WaitGroup, jobs <-chan Com
 			continue
 		}
 
-		node2Name := work.Node2["Name"].(string)
+		node2Name := work.Node2.Name
 		pool2, ok := pools[node2Name]
 		if !ok {
 			m.recordCompareErr(fmt.Errorf("no connection pool for node %s; cannot compare %s", node2Name, nodePairKey))
@@ -490,13 +490,13 @@ func (m *MerkleTreeTask) countDiffRows(n int) {
 // short row hash of every row in these ranges; full rows are read only for
 // the keys that differ.
 func (m *MerkleTreeTask) processWorkItem(work CompareRangesWorkItem, pool1, pool2 *pgxpool.Pool) error {
-	logger.Debug("Processing range %d for %s and %s", work.Seq, work.Node1["Name"], work.Node2["Name"])
-	node1Name, _ := work.Node1["Name"].(string)
-	node2Name, _ := work.Node2["Name"].(string)
+	logger.Debug("Processing range %d for %s and %s", work.Seq, work.Node1.Name, work.Node2.Name)
+	node1Name := work.Node1.Name
+	node2Name := work.Node2.Name
 
 	// Stable per-pair key: getNodePairs emits each pair once in a fixed order,
 	// so this is not canonicalised (unlike table_diff.pairKeyFor).
-	nodePairKey := fmt.Sprintf("%s/%s", work.Node1["Name"], work.Node2["Name"])
+	nodePairKey := fmt.Sprintf("%s/%s", work.Node1.Name, work.Node2.Name)
 
 	// The row read of each node casts the key texts to the types of that
 	// node. The leaves have no row counts, so the first node is the build
@@ -578,7 +578,7 @@ func (m *MerkleTreeTask) loadNodeOriginNames() error {
 
 	var lastErr error
 	for _, nodeInfo := range m.ClusterNodes {
-		nodeName, _ := nodeInfo["Name"].(string)
+		nodeName := nodeInfo.Name
 		if nodeName == "" {
 			continue
 		}
@@ -656,7 +656,7 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 			return err
 		}
 		if exists && initialised == nil {
-			initialised = m.alreadyInitialisedError(nodeInfo["Name"], "no node was changed")
+			initialised = m.alreadyInitialisedError(nodeInfo.Name, "no node was changed")
 		}
 	}
 	if initialised != nil {
@@ -673,13 +673,13 @@ func (m *MerkleTreeTask) MtreeInit() (err error) {
 // nodeHasAceSchema reports whether the schema of ACE exists on the node. A
 // schema that mtree init did not create is an error. It only reads the
 // catalog.
-func (m *MerkleTreeTask) nodeHasAceSchema(nodeInfo map[string]any) (bool, error) {
+func (m *MerkleTreeTask) nodeHasAceSchema(nodeInfo types.Node) (bool, error) {
 	pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
 	if err != nil {
-		return false, fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+		return false, fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo.Name, err)
 	}
 	defer pool.Close()
-	return m.checkAceSchema(pool, nodeInfo["Name"])
+	return m.checkAceSchema(pool, nodeInfo.Name)
 }
 
 // alreadyInitialisedError is the error of mtree init on a node that has the
@@ -712,21 +712,21 @@ const initRaceChanged = "nothing was changed on this node, but the nodes before 
 //
 // Each iteration runs inside this function so deferred Close/Rollback
 // calls fire per-node rather than at MtreeInit return.
-func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, slotName string) error {
-	logger.Info("Initialising Merkle tree objects on node: %s", nodeInfo["Name"])
+func (m *MerkleTreeTask) initOneNode(nodeInfo types.Node, publicationName, slotName string) error {
+	logger.Info("Initialising Merkle tree objects on node: %s", nodeInfo.Name)
 
 	pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
 	if err != nil {
-		return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+		return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo.Name, err)
 	}
 	defer pool.Close()
 
-	exists, err := m.checkAceSchema(pool, nodeInfo["Name"])
+	exists, err := m.checkAceSchema(pool, nodeInfo.Name)
 	if err != nil {
 		return err
 	}
 	if exists {
-		return m.alreadyInitialisedError(nodeInfo["Name"], initRaceChanged)
+		return m.alreadyInitialisedError(nodeInfo.Name, initRaceChanged)
 	}
 	// One transaction: no one sees the schema before it has the mark and
 	// before other roles lose their privileges on it. Another mtree init
@@ -740,10 +740,10 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == duplicateSchema ||
 		(pgErr.Code == uniqueViolation && pgErr.ConstraintName == schemaNameIndex)) {
-		return m.alreadyInitialisedError(nodeInfo["Name"], initRaceChanged)
+		return m.alreadyInitialisedError(nodeInfo.Name, initRaceChanged)
 	}
 	if err != nil {
-		return fmt.Errorf("failed to create schema %s on node %s: %w", m.aceSchema(), nodeInfo["Name"], err)
+		return fmt.Errorf("failed to create schema %s on node %s: %w", m.aceSchema(), nodeInfo.Name, err)
 	}
 
 	var pubCommitLSN string
@@ -776,12 +776,12 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 		}
 		return tx.Commit(m.Ctx)
 	}(); err != nil {
-		return fmt.Errorf("phase A failed on node %s: %w", nodeInfo["Name"], err)
+		return fmt.Errorf("phase A failed on node %s: %w", nodeInfo.Name, err)
 	}
 
 	slotLSN, err := cdc.SetupReplicationSlot(m.Ctx, nodeInfo)
 	if err != nil {
-		return fmt.Errorf("phase B (replication slot) failed on node %s: %w", nodeInfo["Name"], err)
+		return fmt.Errorf("phase B (replication slot) failed on node %s: %w", nodeInfo.Name, err)
 	}
 
 	if err := func() (err error) {
@@ -803,12 +803,12 @@ func (m *MerkleTreeTask) initOneNode(nodeInfo map[string]any, publicationName, s
 		// slot of the same name, so a re-run reaps it — but try a best
 		// effort drop here too to keep the cluster tidy.
 		if dropErr := queries.DropReplicationSlot(m.Ctx, pool, slotName); dropErr != nil {
-			logger.Warn("failed to drop orphaned slot %s on node %s: %v", slotName, nodeInfo["Name"], dropErr)
+			logger.Warn("failed to drop orphaned slot %s on node %s: %v", slotName, nodeInfo.Name, dropErr)
 		}
-		return fmt.Errorf("phase C failed on node %s: %w", nodeInfo["Name"], err)
+		return fmt.Errorf("phase C failed on node %s: %w", nodeInfo.Name, err)
 	}
 
-	logger.Info("Merkle tree objects initialised on node: %s", nodeInfo["Name"])
+	logger.Info("Merkle tree objects initialised on node: %s", nodeInfo.Name)
 	return nil
 }
 
@@ -841,8 +841,8 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 		// task reads the configuration again when it runs. A node that the
 		// check did not see stops the task before any node is changed.
 		for _, nodeInfo := range m.ClusterNodes {
-			if m.held.node(fmt.Sprint(nodeInfo["Name"])) == nil {
-				return fmt.Errorf("teardown did not check node %s for other mtree commands; no node was changed", nodeInfo["Name"])
+			if m.held.node(nodeInfo.Name) == nil {
+				return fmt.Errorf("teardown did not check node %s for other mtree commands; no node was changed", nodeInfo.Name)
 			}
 		}
 	}
@@ -862,8 +862,8 @@ func (m *MerkleTreeTask) MtreeTeardown() (err error) {
 // the node is changed. The check and the drop use the schema name that the
 // task read once: a reload of the configuration between them must not make
 // the drop hit a schema that was not checked.
-func (m *MerkleTreeTask) teardownOneNode(nodeInfo map[string]any) error {
-	nodeName := nodeInfo["Name"]
+func (m *MerkleTreeTask) teardownOneNode(nodeInfo types.Node) error {
+	nodeName := nodeInfo.Name
 	// After the check of other commands, teardown works on the connection
 	// of that check: the drop goes to the server that was checked, also if
 	// the cluster information changed in the meantime, and it needs no
@@ -998,27 +998,27 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 	cfg := config.Get().MTree.CDC
 
 	for _, nodeInfo := range m.ClusterNodes {
-		logger.Info("Tearing down Merkle tree objects for table '%s' on node: %s", m.QualifiedTableName, nodeInfo["Name"])
+		logger.Info("Tearing down Merkle tree objects for table '%s' on node: %s", m.QualifiedTableName, nodeInfo.Name)
 
 		// All work on the node goes through the connection that holds the
 		// table: the pool may have no other connection.
-		conn, err := m.heldConn(fmt.Sprint(nodeInfo["Name"]))
+		conn, err := m.heldConn(nodeInfo.Name)
 		if err != nil {
 			return err
 		}
 
 		isSimple, err := queries.GetSimplePrimaryKey(m.Ctx, conn, m.Schema, m.Table)
 		if err != nil {
-			logger.Warn("could not determine primary key type for table %s on node %s, assuming composite: %v", m.QualifiedTableName, nodeInfo["Name"], err)
+			logger.Warn("could not determine primary key type for table %s on node %s, assuming composite: %v", m.QualifiedTableName, nodeInfo.Name, err)
 		} else {
 			m.SimplePrimaryKey = isSimple
 		}
 
-		m.removeFromPublication(conn, cfg.PublicationName, nodeInfo["Name"])
+		m.removeFromPublication(conn, cfg.PublicationName, nodeInfo.Name)
 
 		tx, err := conn.Begin(m.Ctx)
 		if err != nil {
-			return fmt.Errorf("failed to begin transaction on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to begin transaction on node %s: %w", nodeInfo.Name, err)
 		}
 		defer tx.Rollback(m.Ctx)
 
@@ -1026,39 +1026,39 @@ func (m *MerkleTreeTask) MtreeTeardownTable() (err error) {
 		mtreeTableName := mtreeTableIdentifier.Sanitize()
 		err = queries.DropMtreeTable(m.Ctx, tx, mtreeTableName)
 		if err != nil {
-			logger.Warn("Could not drop merkle tree table '%s' on node %s (may not exist): %v", mtreeTableName, nodeInfo["Name"], err)
+			logger.Warn("Could not drop merkle tree table '%s' on node %s (may not exist): %v", mtreeTableName, nodeInfo.Name, err)
 		} else {
-			logger.Info("Merkle tree table '%s' dropped on node %s", mtreeTableName, nodeInfo["Name"])
+			logger.Info("Merkle tree table '%s' dropped on node %s", mtreeTableName, nodeInfo.Name)
 		}
 
 		err = queries.RemoveTableFromCDCMetadata(m.Ctx, tx, m.QualifiedTableName, cfg.PublicationName)
 		if err != nil {
-			logger.Warn("Could not update CDC metadata on node %s, skipping update: %v", nodeInfo["Name"], err)
+			logger.Warn("Could not update CDC metadata on node %s, skipping update: %v", nodeInfo.Name, err)
 		} else {
-			logger.Info("CDC metadata updated to remove table %s on node %s", m.QualifiedTableName, nodeInfo["Name"])
+			logger.Info("CDC metadata updated to remove table %s on node %s", m.QualifiedTableName, nodeInfo.Name)
 		}
 
 		err = queries.DeleteMetadata(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("failed to delete metadata for table %s on node %s: %w", m.QualifiedTableName, nodeInfo["Name"], err)
+			return fmt.Errorf("failed to delete metadata for table %s on node %s: %w", m.QualifiedTableName, nodeInfo.Name, err)
 		}
-		logger.Info("Metadata for table %s deleted on node %s", m.QualifiedTableName, nodeInfo["Name"])
+		logger.Info("Metadata for table %s deleted on node %s", m.QualifiedTableName, nodeInfo.Name)
 
 		if !m.SimplePrimaryKey {
 			compositeTypeName := m.keyTypeName()
 			err = queries.DropCompositeType(m.Ctx, tx, compositeTypeName)
 			if err != nil {
-				logger.Warn("Could not drop composite type '%s' on node %s (may not exist): %v", compositeTypeName, nodeInfo["Name"], err)
+				logger.Warn("Could not drop composite type '%s' on node %s (may not exist): %v", compositeTypeName, nodeInfo.Name, err)
 			} else {
-				logger.Info("Composite type '%s' dropped on node %s", compositeTypeName, nodeInfo["Name"])
+				logger.Info("Composite type '%s' dropped on node %s", compositeTypeName, nodeInfo.Name)
 			}
 		}
 
 		if err := tx.Commit(m.Ctx); err != nil {
-			return fmt.Errorf("failed to commit transaction on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to commit transaction on node %s: %w", nodeInfo.Name, err)
 		}
 
-		logger.Info("Merkle tree objects for table '%s' torn down on node: %s", m.QualifiedTableName, nodeInfo["Name"])
+		logger.Info("Merkle tree objects for table '%s' torn down on node: %s", m.QualifiedTableName, nodeInfo.Name)
 	}
 	return nil
 }
@@ -1154,24 +1154,14 @@ func (m *MerkleTreeTask) validateTeardownTable() error {
 	return nil
 }
 
-func (m *MerkleTreeTask) GetClusterName() string              { return m.ClusterName }
-func (m *MerkleTreeTask) GetDBName() string                   { return m.DBName }
-func (m *MerkleTreeTask) SetDBName(name string)               { m.DBName = name }
-func (m *MerkleTreeTask) GetNodes() string                    { return m.Nodes }
-func (m *MerkleTreeTask) GetNodeList() []string               { return m.NodeList }
-func (m *MerkleTreeTask) SetNodeList(nl []string)             { m.NodeList = nl }
-func (m *MerkleTreeTask) SetDatabase(db types.Database)       { m.Database = db }
-func (m *MerkleTreeTask) GetClusterNodes() []map[string]any   { return m.ClusterNodes }
-func (m *MerkleTreeTask) SetClusterNodes(cn []map[string]any) { m.ClusterNodes = cn }
-
-func (m *MerkleTreeTask) GetNode(nodeName string) (map[string]interface{}, error) {
-	for _, node := range m.ClusterNodes {
-		if name, ok := node["Name"].(string); ok && name == nodeName {
-			return node, nil
-		}
-	}
-	return nil, fmt.Errorf("node %s not found in cluster configuration", nodeName)
-}
+func (m *MerkleTreeTask) GetClusterName() string          { return m.ClusterName }
+func (m *MerkleTreeTask) GetDBName() string               { return m.DBName }
+func (m *MerkleTreeTask) SetDBName(name string)           { m.DBName = name }
+func (m *MerkleTreeTask) GetNodes() string                { return m.Nodes }
+func (m *MerkleTreeTask) GetNodeList() []string           { return m.NodeList }
+func (m *MerkleTreeTask) SetNodeList(nl []string)         { m.NodeList = nl }
+func (m *MerkleTreeTask) GetClusterNodes() []types.Node   { return m.ClusterNodes }
+func (m *MerkleTreeTask) SetClusterNodes(cn []types.Node) { m.ClusterNodes = cn }
 
 func NewMerkleTreeTask() *MerkleTreeTask {
 	return &MerkleTreeTask{
@@ -1224,25 +1214,19 @@ func (m *MerkleTreeTask) validateCommon() error {
 
 	logger.Info("Cluster %s exists", m.ClusterName)
 
-	var clusterNodes []map[string]any
-	for _, nodeMap := range m.ClusterNodes {
-		if len(nodeList) > 0 {
-			nameVal, _ := nodeMap["Name"].(string)
-			if !utils.Contains(nodeList, nameVal) {
-				continue
-			}
+	var clusterNodes []types.Node
+	for _, node := range m.ClusterNodes {
+		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
+			continue
 		}
-		combinedMap := make(map[string]any)
-		maps.Copy(combinedMap, nodeMap)
-		combinedMap["Host"] = nodeMap["Host"]
-		clusterNodes = append(clusterNodes, combinedMap)
+		clusterNodes = append(clusterNodes, node)
 	}
 
 	if m.Nodes != "all" && len(nodeList) > 1 {
 		for _, n := range nodeList {
 			found := false
 			for _, node := range clusterNodes {
-				if name, ok := node["Name"].(string); ok && name == n {
+				if node.Name == n {
 					found = true
 					break
 				}
@@ -1254,7 +1238,7 @@ func (m *MerkleTreeTask) validateCommon() error {
 	} else if len(nodeList) == 0 {
 		m.NodeList = []string{}
 		for _, node := range clusterNodes {
-			m.NodeList = append(m.NodeList, node["Name"].(string))
+			m.NodeList = append(m.NodeList, node.Name)
 		}
 	}
 
@@ -1322,22 +1306,22 @@ func (m *MerkleTreeTask) Validate() error {
 	for _, nodeInfo := range m.ClusterNodes {
 		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.userConnOpts())
 		if err != nil {
-			return fmt.Errorf("failed to connect to node %s for privilege check: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to connect to node %s for privilege check: %w", nodeInfo.Name, err)
 		}
 
 		dbUser := pool.Config().ConnConfig.User
 		privs, err := queries.CheckUserPrivileges(m.Ctx, pool, dbUser, m.Schema, m.Table)
 		pool.Close()
 		if err != nil {
-			return fmt.Errorf("failed to check user privileges on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to check user privileges on node %s: %w", nodeInfo.Name, err)
 		}
 		if !privs.SchemaUsage {
 			return fmt.Errorf("user \"%s\" does not have USAGE on schema \"%s\" on node \"%s\"",
-				dbUser, m.Schema, nodeInfo["Name"])
+				dbUser, m.Schema, nodeInfo.Name)
 		}
 		if !privs.TableSelect {
 			return fmt.Errorf("user \"%s\" does not have SELECT privilege on table \"%s.%s\" on node \"%s\"%s",
-				dbUser, m.Schema, m.Table, nodeInfo["Name"], privs.SelectHint())
+				dbUser, m.Schema, m.Table, nodeInfo.Name, privs.SelectHint())
 		}
 	}
 
@@ -1413,59 +1397,59 @@ func (m *MerkleTreeTask) RunChecks(skipValidation bool) error {
 	encodings := make(map[string]string)
 
 	for _, nodeInfo := range m.ClusterNodes {
-		nodeName, _ := nodeInfo["Name"].(string)
+		nodeName := nodeInfo.Name
 		pool, err := auth.GetClusterNodeConnection(m.Ctx, nodeInfo, m.connOpts())
 		if err != nil {
-			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to get connection pool for node %s: %w", nodeInfo.Name, err)
 		}
 		defer pool.Close()
 
 		tx, err := pool.Begin(m.Ctx)
 		if err != nil {
-			return fmt.Errorf("failed to begin transaction for checks on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to begin transaction for checks on node %s: %w", nodeInfo.Name, err)
 		}
 		defer tx.Rollback(m.Ctx)
 
 		tree, err := queries.GetRelationTree(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("failed to read inheritance tree on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to read inheritance tree on node %s: %w", nodeInfo.Name, err)
 		}
 		if tree == nil {
-			return fmt.Errorf("table '%s' not found on %s", m.QualifiedTableName, nodeInfo["Name"])
+			return fmt.Errorf("table '%s' not found on %s", m.QualifiedTableName, nodeInfo.Name)
 		}
 		if reason := tree.UnsupportedReason(); reason != "" {
 			hint := ""
 			if tree.Root.RelKind == "v" || tree.Root.RelKind == "m" {
 				hint, err = queries.HotTableHint(m.Ctx, tx, m.Schema, m.Table)
 				if err != nil {
-					return fmt.Errorf("failed to look up the hot table for view %s on node %s: %w", m.QualifiedTableName, nodeInfo["Name"], err)
+					return fmt.Errorf("failed to look up the hot table for view %s on node %s: %w", m.QualifiedTableName, nodeInfo.Name, err)
 				}
 			}
-			return fmt.Errorf("'%s' %s (node %s).%s", m.QualifiedTableName, reason, nodeInfo["Name"], hint)
+			return fmt.Errorf("'%s' %s (node %s).%s", m.QualifiedTableName, reason, nodeInfo.Name, hint)
 		}
 		if reason := mtreeParentReason(tree); reason != "" {
-			return fmt.Errorf("'%s' %s (node %s)", m.QualifiedTableName, reason, nodeInfo["Name"])
+			return fmt.Errorf("'%s' %s (node %s)", m.QualifiedTableName, reason, nodeInfo.Name)
 		}
 
 		currentColsSlice, colTypes, err := queries.GetColumns(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("failed to get columns on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to get columns on node %s: %w", nodeInfo.Name, err)
 		}
 		castTypes, err := queries.GetCastTypes(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("failed to get cast types on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to get cast types on node %s: %w", nodeInfo.Name, err)
 		}
 		collations, err := queries.GetCollationOrders(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("failed to get collations on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to get collations on node %s: %w", nodeInfo.Name, err)
 		}
 		currentKeySlice, err := queries.GetPrimaryKey(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("failed to get primary key on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("failed to get primary key on node %s: %w", nodeInfo.Name, err)
 		}
 
 		if len(currentColsSlice) == 0 {
-			return fmt.Errorf("table '%s' has no columns on %s", m.QualifiedTableName, nodeInfo["Name"])
+			return fmt.Errorf("table '%s' has no columns on %s", m.QualifiedTableName, nodeInfo.Name)
 		}
 		if len(currentKeySlice) == 0 {
 			return fmt.Errorf("no primary key found for '%s'", m.QualifiedTableName)
@@ -1582,7 +1566,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	defer release()
 	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
 	for _, nodeInfo := range m.ClusterNodes {
-		name := nodeInfo["Name"].(string)
+		name := nodeInfo.Name
 		pool, err := m.heldPool(name)
 		if err != nil {
 			return err
@@ -1605,26 +1589,26 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	}
 
 	for _, nodeInfo := range m.ClusterNodes {
-		pool := pools[nodeInfo["Name"].(string)]
+		pool := pools[nodeInfo.Name]
 
 		// ACE does not use a schema that mtree init did not create, and does
 		// not upgrade a metadata table of an earlier release. Check every
 		// node before any node is changed. The checks only read the catalog.
 		// A node without a metadata table is fine: the build creates it.
-		if _, err := m.checkAceSchema(pool, nodeInfo["Name"]); err != nil {
+		if _, err := m.checkAceSchema(pool, nodeInfo.Name); err != nil {
 			return err
 		}
 		if err := queries.CheckMetadataTable(m.Ctx, pool); err != nil && !isMissingTreeErr(err) {
-			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("node %s: %w", nodeInfo.Name, err)
 		}
 		if m.Analyse {
 			ok, err := queries.CanAnalyzeTable(m.Ctx, pool, m.Schema, m.Table)
 			if err != nil {
-				return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
+				return fmt.Errorf("node %s: %w", nodeInfo.Name, err)
 			}
 			if !ok {
 				return fmt.Errorf("node %s: the role of ACE may not run ANALYZE on %s; the server would skip the table",
-					nodeInfo["Name"], m.QualifiedTableName)
+					nodeInfo.Name, m.QualifiedTableName)
 			}
 		}
 	}
@@ -1634,7 +1618,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	// node stops the build.
 	if m.Analyse {
 		for _, nodeInfo := range m.ClusterNodes {
-			name := nodeInfo["Name"].(string)
+			name := nodeInfo.Name
 			logger.Info("Running ANALYZE on %s on node %s", m.QualifiedTableName, name)
 			if err := queries.AnalyzeTable(m.Ctx, pools[name], m.Schema, m.Table); err != nil {
 				return fmt.Errorf("node %s: %w", name, err)
@@ -1644,13 +1628,13 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 
 	logger.Info("Getting row estimates from all nodes...")
 	var maxRows int64
-	var refNode map[string]any
+	var refNode types.Node
 	successfulEstimates := 0
 	for _, nodeInfo := range m.ClusterNodes {
-		pool := pools[nodeInfo["Name"].(string)]
+		pool := pools[nodeInfo.Name]
 		count, err := queries.GetRowCountEstimate(m.Ctx, pool, m.Schema, m.Table)
 		if err != nil {
-			logger.Warn("Warning: Could not get row estimate from node %s: %v", nodeInfo["Name"], err)
+			logger.Warn("Warning: Could not get row estimate from node %s: %v", nodeInfo.Name, err)
 			continue
 		}
 		successfulEstimates++
@@ -1658,7 +1642,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		// Seed refNode on the first successful estimate so an all-empty table
 		// (every count == 0) still resolves a reference node instead of being
 		// mistaken for a total estimate failure below.
-		if refNode == nil || count > maxRows {
+		if refNode.Name == "" || count > maxRows {
 			maxRows = count
 			refNode = nodeInfo
 		}
@@ -1671,12 +1655,12 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 	if maxRows == 0 {
 		return fmt.Errorf("table %s has 0 rows on all nodes; add data before building a Merkle tree", m.QualifiedTableName)
 	}
-	refName := refNode["Name"].(string)
+	refName := refNode.Name
 	logger.Info("Using node %s as the reference for defining block ranges.", refName)
 
 	nodeNames := make([]string, 0, len(m.ClusterNodes))
 	for _, nodeInfo := range m.ClusterNodes {
-		nodeNames = append(nodeNames, nodeInfo["Name"].(string))
+		nodeNames = append(nodeNames, nodeInfo.Name)
 	}
 
 	// The shape of the table on every node at the start, checked before the
@@ -1858,7 +1842,7 @@ func (m *MerkleTreeTask) BuildMtree() (err error) {
 		// the end of the iteration. The transaction runs on the connection
 		// that holds the table; the pools stay open until the release.
 		if err := func() error {
-			name := nodeInfo["Name"].(string)
+			name := nodeInfo.Name
 			logger.Info("Processing node: %s", name)
 			conn, err := m.heldConn(name)
 			if err != nil {
@@ -2068,7 +2052,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	// undone: the table is then stored in another file.
 	columnsChangedOn := make(map[string]queries.TableShape)
 	for _, nodeInfo := range m.ClusterNodes {
-		conn, err := m.heldConn(fmt.Sprint(nodeInfo["Name"]))
+		conn, err := m.heldConn(nodeInfo.Name)
 		if err != nil {
 			return err
 		}
@@ -2076,28 +2060,28 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		// ACE does not use a schema that mtree init did not create, and does
 		// not upgrade a metadata table of an earlier release. The checks
 		// only read the catalog, so a refused node is not changed.
-		if _, err := m.checkAceSchema(conn, nodeInfo["Name"]); err != nil {
+		if _, err := m.checkAceSchema(conn, nodeInfo.Name); err != nil {
 			return err
 		}
 		if err := queries.CheckMetadataTable(m.Ctx, conn); err != nil {
 			if isMissingTreeErr(err) {
-				return m.missingTreeError(nodeInfo["Name"], err)
+				return m.missingTreeError(nodeInfo.Name, err)
 			}
-			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("node %s: %w", nodeInfo.Name, err)
 		}
 
 		blockSize, err = queries.GetBlockSizeFromMetadata(m.Ctx, conn, m.Schema, m.Table)
 		if err != nil {
 			if isMissingTreeErr(err) {
-				return m.missingTreeError(nodeInfo["Name"], err)
+				return m.missingTreeError(nodeInfo.Name, err)
 			}
-			return fmt.Errorf("error getting block size from metadata on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("error getting block size from metadata on node %s: %w", nodeInfo.Name, err)
 		}
 
 		// Refuse a tree of another version before any CDC work and before
 		// any node is changed. A tree of another basis encoding is computed
 		// again below.
-		if err := m.checkHashVersion(conn, nodeInfo["Name"], true /* allowOtherBasis */); err != nil {
+		if err := m.checkHashVersion(conn, nodeInfo.Name, true /* allowOtherBasis */); err != nil {
 			return err
 		}
 		// Refuse a tree that no longer fits the table before any CDC work.
@@ -2111,7 +2095,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		// run: after a change of the key at a later moment, this run can
 		// count changes for wrong leaves and compare stale trees. Only the
 		// next run sees the change and marks the tree as not valid.
-		nodeName := fmt.Sprint(nodeInfo["Name"])
+		nodeName := nodeInfo.Name
 		cur, columnsChanged, err := m.checkTreeShape(conn, nodeName)
 		if err != nil {
 			return err
@@ -2119,7 +2103,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if columnsChanged {
 			columnsChangedOn[nodeName] = cur
 		}
-		if err := m.checkBoundTypes(conn, nodeInfo["Name"]); err != nil {
+		if err := m.checkBoundTypes(conn, nodeInfo.Name); err != nil {
 			return err
 		}
 
@@ -2169,7 +2153,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 		defer releaseDrain()
 		for i, nodeInfo := range m.ClusterNodes {
-			name := fmt.Sprint(nodeInfo["Name"])
+			name := nodeInfo.Name
 			if m.underListen(name) {
 				// mtree listen reads the slot of the node and keeps its
 				// trees; the command works on the tree that it keeps.
@@ -2203,10 +2187,10 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 				continue
 			}
 			wg.Add(1)
-			go func(i int, nodeInfo map[string]any) {
+			go func(i int, nodeInfo types.Node) {
 				defer wg.Done()
 				if err := cdc.UpdateFromCDC(ctx, nodeInfo); err != nil {
-					name := fmt.Sprintf("%v", nodeInfo["Name"])
+					name := fmt.Sprintf("%v", nodeInfo.Name)
 					// The slot is held by another active consumer, for
 					// example an 'mtree listen' of an earlier ACE. Skip
 					// the CDC catch-up of this node (best effort) and
@@ -2246,8 +2230,8 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	}
 
 	for _, nodeInfo := range m.ClusterNodes {
-		fmt.Printf("\nUpdating Merkle tree on node: %s\n", nodeInfo["Name"])
-		name := fmt.Sprint(nodeInfo["Name"])
+		fmt.Printf("\nUpdating Merkle tree on node: %s\n", nodeInfo.Name)
+		name := nodeInfo.Name
 		pool, err := m.heldPool(name)
 		if err != nil {
 			return err
@@ -2275,11 +2259,11 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		hashVersion, err := queries.GetHashVersion(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
 			if isMissingTreeErr(err) {
-				return m.missingTreeError(nodeInfo["Name"], err)
+				return m.missingTreeError(nodeInfo.Name, err)
 			}
-			return fmt.Errorf("error getting hash version on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("error getting hash version on node %s: %w", nodeInfo.Name, err)
 		}
-		if err := m.hashVersionError(hashVersion, nodeInfo["Name"]); err != nil {
+		if err := m.hashVersionError(hashVersion, nodeInfo.Name); err != nil {
 			return err
 		}
 		// The lock waits for the apply transactions of CDC that hold the
@@ -2288,14 +2272,14 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		// that CDC committed, and CDC marks a later change only after this
 		// transaction has stored its hashes.
 		if err := queries.LockTree(m.Ctx, tx, mtreeTableName); err != nil {
-			return fmt.Errorf("node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("node %s: %w", nodeInfo.Name, err)
 		}
 		hashEncoding, err := queries.GetHashEncoding(m.Ctx, tx, m.Schema, m.Table)
 		if err != nil {
-			return fmt.Errorf("error getting hash encoding on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("error getting hash encoding on node %s: %w", nodeInfo.Name, err)
 		}
 		basisChanged := false
-		newShape, columnsChanged := columnsChangedOn[fmt.Sprint(nodeInfo["Name"])]
+		newShape, columnsChanged := columnsChangedOn[nodeInfo.Name]
 		// commitNode commits the work on this node. After a change of the
 		// basis encoding it first writes the new basis: every leaf was
 		// marked dirty, and a leaf stops being dirty only when its hash is
@@ -2305,46 +2289,46 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		commitNode := func() error {
 			if basisChanged {
 				if err := queries.UpdateHashVersion(m.Ctx, tx, m.Schema, m.Table, queries.CurrentHashVersion, m.hashBasis); err != nil {
-					return fmt.Errorf("error updating hash version on node %s: %w", nodeInfo["Name"], err)
+					return fmt.Errorf("error updating hash version on node %s: %w", nodeInfo.Name, err)
 				}
 			}
 			if columnsChanged {
 				if err := queries.UpdateTreeShape(m.Ctx, tx, m.Schema, m.Table, newShape); err != nil {
-					return fmt.Errorf("error writing the table shape on node %s: %w", nodeInfo["Name"], err)
+					return fmt.Errorf("error writing the table shape on node %s: %w", nodeInfo.Name, err)
 				}
 			}
 			if err := tx.Commit(m.Ctx); err != nil {
-				return fmt.Errorf("error committing transaction on node %s: %w", nodeInfo["Name"], err)
+				return fmt.Errorf("error committing transaction on node %s: %w", nodeInfo.Name, err)
 			}
 			return nil
 		}
 		if hashEncoding != m.hashBasis {
 			marked, err := queries.MarkAllLeavesDirty(m.Ctx, tx, mtreeTableName)
 			if err != nil {
-				return fmt.Errorf("error marking all leaves dirty for a new basis encoding on node %s: %w", nodeInfo["Name"], err)
+				return fmt.Errorf("error marking all leaves dirty for a new basis encoding on node %s: %w", nodeInfo.Name, err)
 			}
 			fmt.Printf("Basis encoding of the hashes changed (%q -> %q): marked %d blocks for recomputation on %s\n",
-				hashEncoding, m.hashBasis, marked, nodeInfo["Name"])
+				hashEncoding, m.hashBasis, marked, nodeInfo.Name)
 			basisChanged = true
 		}
 		if columnsChanged {
 			marked, err := queries.MarkAllLeavesDirty(m.Ctx, tx, mtreeTableName)
 			if err != nil {
-				return fmt.Errorf("error marking all leaves dirty after a change or a rewrite of the table on node %s: %w", nodeInfo["Name"], err)
+				return fmt.Errorf("error marking all leaves dirty after a change or a rewrite of the table on node %s: %w", nodeInfo.Name, err)
 			}
 			fmt.Printf("The columns of %s changed or the table was rewritten on %s: marked %d blocks for recomputation\n",
-				m.QualifiedTableName, nodeInfo["Name"], marked)
+				m.QualifiedTableName, nodeInfo.Name, marked)
 		}
 
 		blocksToUpdate, err := queries.GetDirtyAndNewBlocks(m.Ctx, tx, mtreeTableName, m.SimplePrimaryKey, m.Key)
 		if err != nil {
-			return fmt.Errorf("error getting dirty blocks on node %s: %w", nodeInfo["Name"], err)
+			return fmt.Errorf("error getting dirty blocks on node %s: %w", nodeInfo.Name, err)
 		}
 
 		if len(blocksToUpdate) == 0 {
 			// After a change of the basis encoding this means the tree
 			// has no leaves; the basis is still written.
-			fmt.Printf("No updates needed for %s\n", nodeInfo["Name"])
+			fmt.Printf("No updates needed for %s\n", nodeInfo.Name)
 			if err := commitNode(); err != nil {
 				return err
 			}
@@ -2364,7 +2348,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 
 		if len(blocksToSplit) > 0 {
 			fmt.Printf("Found %d blocks that may need splitting\n", len(blocksToSplit))
-			if err := m.splitLeaves(tx, mtreeTableName, m.nodeCastTypes(fmt.Sprint(nodeInfo["Name"])), blocksToSplit); err != nil {
+			if err := m.splitLeaves(tx, mtreeTableName, m.nodeCastTypes(nodeInfo.Name), blocksToSplit); err != nil {
 				return err
 			}
 		}
@@ -2381,7 +2365,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 
 		if m.Rebalance {
-			if _, err := m.performMerges(tx, m.nodeCastTypes(fmt.Sprint(nodeInfo["Name"]))); err != nil {
+			if _, err := m.performMerges(tx, m.nodeCastTypes(nodeInfo.Name)); err != nil {
 				return err
 			}
 		}
@@ -2392,7 +2376,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 
 		if len(blocksToUpdate) == 0 {
-			fmt.Printf("No updates needed for %s after rebalancing\n", nodeInfo["Name"])
+			fmt.Printf("No updates needed for %s after rebalancing\n", nodeInfo.Name)
 			if err := commitNode(); err != nil {
 				return err
 			}
@@ -2408,7 +2392,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if len(affectedPositions) > 0 {
 			numWorkers := m.workerCount("Recomputing leaf hashes")
 
-			if err := m.computeLeafHashes(pool, tx, fmt.Sprint(nodeInfo["Name"]), blocksToUpdate, numWorkers, "Recomputing leaf hashes:"); err != nil {
+			if err := m.computeLeafHashes(pool, tx, nodeInfo.Name, blocksToUpdate, numWorkers, "Recomputing leaf hashes:"); err != nil {
 				return fmt.Errorf("failed to recompute leaf hashes: %w", err)
 			}
 
@@ -2427,7 +2411,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if err := commitNode(); err != nil {
 			return err
 		}
-		fmt.Printf("Successfully updated %d blocks on %s\n", len(affectedPositions), nodeInfo["Name"])
+		fmt.Printf("Successfully updated %d blocks on %s\n", len(affectedPositions), nodeInfo.Name)
 	}
 
 	resultCtx["block_size"] = blockSize
@@ -2628,11 +2612,11 @@ func (m *MerkleTreeTask) performMerges(tx pgx.Tx, castTypes map[string]string) (
 	return allModifiedPositions, nil
 }
 
-func getNodePairs(nodes []map[string]any) [][2]map[string]any {
-	var pairs [][2]map[string]any
+func getNodePairs(nodes []types.Node) [][2]types.Node {
+	var pairs [][2]types.Node
 	for i := 0; i < len(nodes); i++ {
 		for j := i + 1; j < len(nodes); j++ {
-			pairs = append(pairs, [2]map[string]any{nodes[i], nodes[j]})
+			pairs = append(pairs, [2]types.Node{nodes[i], nodes[j]})
 		}
 	}
 	return pairs
@@ -2691,11 +2675,11 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	// transaction of the refresh.
 	pools := make(map[string]*pgxpool.Pool, len(m.ClusterNodes))
 	for _, nodeInfo := range m.ClusterNodes {
-		pool, err := m.heldPool(nodeInfo["Name"].(string))
+		pool, err := m.heldPool(nodeInfo.Name)
 		if err != nil {
 			return err
 		}
-		pools[nodeInfo["Name"].(string)] = pool
+		pools[nodeInfo.Name] = pool
 	}
 	// The check comes before the update, so that a refused --until leaves the
 	// trees as they are.
@@ -2731,8 +2715,8 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	// the mismatched leaf positions and the nodes' pools, so blocks that turn
 	// out to hold no row differences (stale hashes) can be refreshed afterwards.
 	type pairDiffWork struct {
-		node1     map[string]any
-		node2     map[string]any
+		node1     types.Node
+		node2     types.Node
 		batches   []queries.KeyRange
 		positions []int64
 		pool1     *pgxpool.Pool
@@ -2794,19 +2778,19 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 	for _, pair := range nodePairs {
 		node1 := pair[0]
 		node2 := pair[1]
-		logger.Info("Comparing merkle trees between %s and %s", node1["Name"], node2["Name"])
+		logger.Info("Comparing merkle trees between %s and %s", node1.Name, node2.Name)
 
-		pool1 := pools[node1["Name"].(string)]
-		pool2 := pools[node2["Name"].(string)]
+		pool1 := pools[node1.Name]
+		pool2 := pools[node2.Name]
 
 		root1, err := queries.GetRootNode(m.Ctx, pool1, mtreeTableName)
 		if err != nil {
-			return fmt.Errorf("failed to get root node on %s: %w", node1["Name"], err)
+			return fmt.Errorf("failed to get root node on %s: %w", node1.Name, err)
 		}
 
 		root2, err := queries.GetRootNode(m.Ctx, pool2, mtreeTableName)
 		if err != nil {
-			return fmt.Errorf("failed to get root node on %s: %w", node2["Name"], err)
+			return fmt.Errorf("failed to get root node on %s: %w", node2.Name, err)
 		}
 
 		if root1 == nil || root2 == nil {
@@ -2823,7 +2807,7 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 
 		rootLevel, err := queries.GetMaxNodeLevel(m.Ctx, pool1, mtreeTableName)
 		if err != nil {
-			return fmt.Errorf("failed to get max node level on %s: %w", node1["Name"], err)
+			return fmt.Errorf("failed to get max node level on %s: %w", node1.Name, err)
 		}
 
 		mismatchedLeaves, err := m.findMismatchedLeaves(pool1, pool2, rootLevel, root1.NodePosition)
@@ -2840,12 +2824,12 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 			positions = append(positions, pos)
 		}
 
-		batches, err := m.getPkeyBatches(pool1, pool2, node1["Name"].(string), positions)
+		batches, err := m.getPkeyBatches(pool1, pool2, node1.Name, positions)
 		if err != nil {
 			return fmt.Errorf("failed to get pkey batches: %w", err)
 		}
 		logger.Info("Found %d mismatched blocks", len(batches))
-		nodePairKey := fmt.Sprintf("%s/%s", node1["Name"], node2["Name"])
+		nodePairKey := fmt.Sprintf("%s/%s", node1.Name, node2.Name)
 		entry, exists := allNodePairBatches[nodePairKey]
 		if !exists {
 			entry = &pairDiffWork{node1: node1, node2: node2, pool1: pool1, pool2: pool2}
@@ -2909,12 +2893,12 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 			}
 			logger.Info("The mismatched block(s) between %s and %s contained no row differences; "+
 				"the tree hashes were stale. Refreshing them from live data",
-				entry.node1["Name"], entry.node2["Name"])
+				entry.node1.Name, entry.node2.Name)
 			healed := true
 			for _, side := range []struct {
 				pool *pgxpool.Pool
 				name any
-			}{{entry.pool1, entry.node1["Name"]}, {entry.pool2, entry.node2["Name"]}} {
+			}{{entry.pool1, entry.node1.Name}, {entry.pool2, entry.node2.Name}} {
 				if err := m.refreshStaleLeaves(side.pool, side.name, entry.positions); err != nil {
 					healed = false
 					logger.Warn("failed to refresh stale blocks on %s (the diff result is unaffected; "+
@@ -2931,7 +2915,7 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 				if err1 == nil && err2 == nil && r1 != nil && r2 != nil && !bytes.Equal(r1.NodeHash, r2.NodeHash) {
 					logger.Warn("trees between %s and %s still differ after refreshing stale blocks; "+
 						"their leaf ranges have likely diverged -- run 'ace mtree build' to realign them",
-						entry.node1["Name"], entry.node2["Name"])
+						entry.node1.Name, entry.node2.Name)
 				}
 			}
 		}

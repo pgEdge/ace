@@ -26,6 +26,7 @@ import (
 	auth "github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 // schemaComment marks the schema that blockmap init created. blockmap uses
@@ -39,7 +40,7 @@ const undoTimeout = 30 * time.Second
 type nodeState struct {
 	name string
 	// info is the node as the cluster file describes it.
-	info   map[string]any
+	info   types.Node
 	pool   *pgxpool.Pool
 	exists bool
 	// publication and slot are the names that blockmap init recorded in
@@ -70,7 +71,7 @@ type nodeState struct {
 func (t *Task) openNodes(c claimSet) ([]*nodeState, error) {
 	var nodes []*nodeState
 	for _, nodeInfo := range t.ClusterNodes {
-		name := fmt.Sprint(nodeInfo["Name"])
+		name := nodeInfo.Name
 		pool, err := t.openPool(nodeInfo, c)
 		if err != nil {
 			closeNodes(nodes)
@@ -294,7 +295,7 @@ func initRefusal(n *nodeState) error {
 // publication, so the stream of the slot never starts before the publication
 // exists. If the slot cannot be created, the objects of the transaction are
 // dropped again.
-func (t *Task) initNode(n *nodeState, nodeInfo map[string]any) error {
+func (t *Task) initNode(n *nodeState, nodeInfo types.Node) error {
 	cfg := config.Get().BlockMap
 	logger.Info("Initialising blockmap on node %s", n.name)
 
@@ -371,7 +372,7 @@ func revokeGrantees(ctx context.Context, tx pgx.Tx, sch string) error {
 // fails if a slot of the same name exists. The name is quoted in the
 // replication command, so a name that starts with a digit or is a word of
 // that command still works.
-func createSlot(ctx context.Context, nodeInfo map[string]any, slot string) error {
+func createSlot(ctx context.Context, nodeInfo types.Node, slot string) error {
 	conn, err := auth.GetReplModeConnectionContext(ctx, nodeInfo)
 	if err != nil {
 		return fmt.Errorf("failed to get replication connection: %w", err)

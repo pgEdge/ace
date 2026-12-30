@@ -232,12 +232,11 @@ func (c *DiffCommand) parseNodes(command string) error {
 // The methods below let the common code read the cluster information into
 // the command.
 
-func (c *DiffCommand) GetClusterName() string              { return c.ClusterName }
-func (c *DiffCommand) GetDBName() string                   { return c.DBName }
-func (c *DiffCommand) SetDBName(name string)               { c.DBName = name }
-func (c *DiffCommand) GetNodes() string                    { return c.Nodes }
-func (c *DiffCommand) GetNodeList() []string               { return c.NodeList }
-func (c *DiffCommand) SetNodeList(nodes []string)          { c.NodeList = nodes }
-func (c *DiffCommand) SetDatabase(db types.Database)       { c.Database = db }
-func (c *DiffCommand) GetClusterNodes() []map[string]any   { return c.ClusterNodes }
-func (c *DiffCommand) SetClusterNodes(cn []map[string]any) { c.ClusterNodes = cn }
+func (c *DiffCommand) GetClusterName() string          { return c.ClusterName }
+func (c *DiffCommand) GetDBName() string               { return c.DBName }
+func (c *DiffCommand) SetDBName(name string)           { c.DBName = name }
+func (c *DiffCommand) GetNodes() string                { return c.Nodes }
+func (c *DiffCommand) GetNodeList() []string           { return c.NodeList }
+func (c *DiffCommand) SetNodeList(nodes []string)      { c.NodeList = nodes }
+func (c *DiffCommand) GetClusterNodes() []types.Node   { return c.ClusterNodes }
+func (c *DiffCommand) SetClusterNodes(cn []types.Node) { c.ClusterNodes = cn }

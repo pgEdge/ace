@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/pkg/config"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 // The ratio is a plain share of the host's cores. Before this the build
@@ -179,8 +180,8 @@ func TestDiffPoolSizeIsTheCapOrWorkersPlusOne(t *testing.T) {
 // not a reason to dial the database.
 func TestCompareRangesWithoutPoolFailsTheDiff(t *testing.T) {
 	m := &MerkleTreeTask{Ctx: context.Background(), MaxCpuRatio: 0.1}
-	n1 := map[string]any{"Name": "n1"}
-	n2 := map[string]any{"Name": "n2"}
+	n1 := types.Node{Name: "n1"}
+	n2 := types.Node{Name: "n2"}
 	items := []CompareRangesWorkItem{
 		{Node1: n1, Node2: n2, Range: queries.KeyRange{Lower: []string{"1"}, Upper: []string{"2"}, UpperClosed: true}},
 		{Node1: n1, Node2: n2, Range: queries.KeyRange{Lower: []string{"2"}, Upper: []string{"3"}, LowerOpen: true, UpperClosed: true}, Seq: 1},

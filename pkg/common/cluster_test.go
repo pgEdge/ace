@@ -13,19 +13,17 @@ import (
 type clusterReader struct {
 	cluster, dbName, nodes string
 	nodeList               []string
-	database               types.Database
-	clusterNodes           []map[string]any
+	clusterNodes           []types.Node
 }
 
-func (r *clusterReader) GetClusterName() string              { return r.cluster }
-func (r *clusterReader) GetDBName() string                   { return r.dbName }
-func (r *clusterReader) SetDBName(name string)               { r.dbName = name }
-func (r *clusterReader) GetNodes() string                    { return r.nodes }
-func (r *clusterReader) GetNodeList() []string               { return r.nodeList }
-func (r *clusterReader) SetNodeList(nodes []string)          { r.nodeList = nodes }
-func (r *clusterReader) SetDatabase(db types.Database)       { r.database = db }
-func (r *clusterReader) GetClusterNodes() []map[string]any   { return r.clusterNodes }
-func (r *clusterReader) SetClusterNodes(cn []map[string]any) { r.clusterNodes = cn }
+func (r *clusterReader) GetClusterName() string          { return r.cluster }
+func (r *clusterReader) GetDBName() string               { return r.dbName }
+func (r *clusterReader) SetDBName(name string)           { r.dbName = name }
+func (r *clusterReader) GetNodes() string                { return r.nodes }
+func (r *clusterReader) GetNodeList() []string           { return r.nodeList }
+func (r *clusterReader) SetNodeList(nodes []string)      { r.nodeList = nodes }
+func (r *clusterReader) GetClusterNodes() []types.Node   { return r.clusterNodes }
+func (r *clusterReader) SetClusterNodes(cn []types.Node) { r.clusterNodes = cn }
 
 // readCredentials returns the database, the user and the ways to log in of
 // each node of the cluster.
@@ -35,9 +33,7 @@ func readCredentials(t *testing.T, cluster string) map[string]types.Database {
 	require.NoError(t, ReadClusterInfo(r))
 	got := make(map[string]types.Database)
 	for _, n := range r.clusterNodes {
-		text := func(key string) string { return n[key].(string) }
-		got[text("Name")] = types.Database{DBName: text("DBName"), DBUser: text("DBUser"), DBPassword: text("DBPassword"),
-			SSLMode: text("SSLMode"), SSLCert: text("SSLCert"), SSLKey: text("SSLKey"), SSLRootCert: text("SSLRootCert")}
+		got[n.Name] = n.Database
 	}
 	return got
 }

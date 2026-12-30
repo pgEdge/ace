@@ -12,18 +12,18 @@
 package diff
 
 import (
+	"github.com/pgedge/ace/pkg/types"
 	"strings"
 	"testing"
 )
 
 // The types belong to a node, not to its address: two nodes can be two
-// databases of one server, with the same host and port and other types. A
-// numeric port in the description of a node does not matter either.
+// databases of one server, with the same host and port and other types.
 func TestNodeCastTypesByNodeName(t *testing.T) {
 	task := &TableDiffTask{}
-	task.ClusterNodes = []map[string]any{
-		{"Name": "n1", "PublicIP": "127.0.0.1", "Port": "5432"},
-		{"Name": "n2", "PublicIP": "127.0.0.1", "Port": float64(5432)},
+	task.ClusterNodes = []types.Node{
+		{Name: "n1", Host: "127.0.0.1", Port: "5432"},
+		{Name: "n2", Host: "127.0.0.1", Port: "5432"},
 	}
 	task.castTypes = map[string]map[string]string{
 		"n1": {"id": "integer"},

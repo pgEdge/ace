@@ -202,7 +202,7 @@ func (t *Task) sessionName(c claimSet) string {
 // openPool opens a pool to the node nodeInfo whose sessions show the claim
 // c. The pool and the server keep its sessions for the whole run, so that
 // the claim does not go away while the command runs.
-func (t *Task) openPool(nodeInfo map[string]any, c claimSet) (*pgxpool.Pool, error) {
+func (t *Task) openPool(nodeInfo types.Node, c claimSet) (*pgxpool.Pool, error) {
 	return auth.GetClusterNodeConnection(t.Ctx, nodeInfo, auth.ConnectionOptions{
 		PoolSize:             t.poolSize,
 		KeepOpen:             true,

@@ -19,6 +19,7 @@ import (
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/taskstore"
+	"github.com/pgedge/ace/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -258,9 +259,9 @@ func TestRepsetDiffCmd_Getters(t *testing.T) {
 	cmd.SetNodeList([]string{"a", "b"})
 	assertStringSlice(t, cmd.GetNodeList(), []string{"a", "b"})
 
-	nodes := []map[string]any{{"Name": "n1"}}
+	nodes := []types.Node{{Name: "n1"}}
 	cmd.SetClusterNodes(nodes)
-	if len(cmd.GetClusterNodes()) != 1 || cmd.GetClusterNodes()[0]["Name"] != "n1" {
+	if len(cmd.GetClusterNodes()) != 1 || cmd.GetClusterNodes()[0].Name != "n1" {
 		t.Errorf("GetClusterNodes() = %v", cmd.GetClusterNodes())
 	}
 }
@@ -325,7 +326,7 @@ func TestRepsetDiffCmd_SelectedNodes(t *testing.T) {
 				require.NoError(t, utils.ReadClusterInfo(cmd))
 				var got []string
 				for _, node := range cmd.ClusterNodes {
-					got = append(got, node["Name"].(string))
+					got = append(got, node.Name)
 				}
 				require.Equal(t, want, got)
 			})

@@ -14,22 +14,23 @@ package cli
 import (
 	"context"
 	"errors"
+	"github.com/pgedge/ace/pkg/types"
 	"strings"
 	"testing"
 	"time"
 )
 
-var listenTestNodes = []map[string]any{{"Name": "n1"}, {"Name": "n2"}, {"Name": "n3"}}
+var listenTestNodes = []types.Node{{Name: "n1"}, {Name: "n2"}, {Name: "n3"}}
 
 // waitForCancel is a listener that runs until its context is cancelled.
-func waitForCancel(ctx context.Context, _ map[string]any) error {
+func waitForCancel(ctx context.Context, _ types.Node) error {
 	<-ctx.Done()
 	return nil
 }
 
 // runListenAll runs listenAll in a goroutine and fails the test if it does
 // not return in time.
-func runListenAll(t *testing.T, ctx context.Context, listen func(context.Context, map[string]any) error) error {
+func runListenAll(t *testing.T, ctx context.Context, listen func(context.Context, types.Node) error) error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- listenAll(ctx, listenTestNodes, listen) }()
@@ -46,8 +47,8 @@ func runListenAll(t *testing.T, ctx context.Context, listen func(context.Context
 // listenAll returns the error with the name of the node.
 func TestListenAllStopsOnNodeError(t *testing.T) {
 	stopErr := errors.New("replica identity is FULL")
-	err := runListenAll(t, context.Background(), func(ctx context.Context, ni map[string]any) error {
-		if ni["Name"] == "n2" {
+	err := runListenAll(t, context.Background(), func(ctx context.Context, ni types.Node) error {
+		if ni.Name == "n2" {
 			return stopErr
 		}
 		return waitForCancel(ctx, ni)

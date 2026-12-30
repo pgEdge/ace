@@ -114,7 +114,7 @@ func (h *mtreePerf) cleanup() {
 func (h *mtreePerf) seed(rows int) {
 	sourceIdent := pgx.Identifier{testSchema, "customers_1M"}.Sanitize()
 	for i, pool := range []*pgxpool.Pool{h.env.N1Pool, h.env.N2Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		if err := createTestTable(h.ctx, pool, testSchema, h.tableName); err != nil {
 			h.t.Fatalf("failed to create table on %s: %v", nodeName, err)
 		}
