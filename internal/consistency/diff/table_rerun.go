@@ -14,7 +14,6 @@ package diff
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -69,15 +68,6 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 	if err := utils.ReadClusterInfo(t); err != nil {
 		return fmt.Errorf("error loading cluster information for rerun: %w", err)
 	}
-
-	var clusterNodes []map[string]any
-	for _, nodeInfo := range t.ClusterNodes {
-		combinedMap := make(map[string]any)
-		maps.Copy(combinedMap, nodeInfo)
-		utils.ApplyDatabaseCredentials(combinedMap, t.Database)
-		clusterNodes = append(clusterNodes, combinedMap)
-	}
-	t.ClusterNodes = clusterNodes
 
 	keyOfDiff := slices.Clone(t.Key)
 	if err := t.RunChecks(true); err != nil {

@@ -125,6 +125,8 @@ user=rocky
 password=1safepassword!
 ```
 
+A node takes a value first from its own section and then from the section of the cluster, never from the section of another node. If neither has a user or a password, ACE uses the same defaults as other PostgreSQL clients, such as the `PGUSER` environment variable and the password file `~/.pgpass`.
+
 If none of these files contain entries for the requested cluster, ACE attempts to read the `<cluster>.json` file.
 
 ## The database role of ACE

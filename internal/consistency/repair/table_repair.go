@@ -454,7 +454,6 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		}
 		combinedMap := make(map[string]any)
 		maps.Copy(combinedMap, nodeMap)
-		utils.ApplyDatabaseCredentials(combinedMap, t.Database)
 		clusterNodes = append(clusterNodes, combinedMap)
 	}
 
@@ -569,10 +568,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 				return fmt.Errorf("column types differ between nodes %s and %s", refNode, nodeName)
 			}
 
-			dbUser, _ := nodeInfo["DBUser"].(string)
-			if dbUser == "" {
-				dbUser = t.Database.DBUser
-			}
+			dbUser := conn.Conn().Config().User
 			privs, err := queries.CheckUserPrivileges(t.Ctx, conn, dbUser, t.Schema, t.Table)
 			if err != nil {
 				return fmt.Errorf("failed to check user privileges on node %s: %w", nodeName, err)

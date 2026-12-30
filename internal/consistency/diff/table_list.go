@@ -16,14 +16,12 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
 	"github.com/pgedge/ace/internal/consistency/schema"
 	auth "github.com/pgedge/ace/internal/infra/db"
-	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/logger"
 )
 
@@ -89,7 +87,7 @@ func (c *TableSetCommand) findTables(source tableSource, skip []queries.Qualifie
 	union := make(map[queries.QualifiedName]bool)
 	for _, nodeInfo := range c.ClusterNodes {
 		name := nodeInfo["Name"].(string)
-		pool, err := auth.GetClusterNodeConnection(c.Ctx, c.nodeConnInfo(nodeInfo), c.connOpts())
+		pool, err := auth.GetClusterNodeConnection(c.Ctx, nodeInfo, c.connOpts())
 		if err != nil {
 			return false, fmt.Errorf("could not connect to node %s: %w", name, err)
 		}
@@ -223,18 +221,4 @@ func (c *TableSetCommand) quoteMissing(pools []*pgxpool.Pool) error {
 // connOpts returns the options of the connections that find the tables.
 func (c *TableSetCommand) connOpts() auth.ConnectionOptions {
 	return auth.ConnectionOptions{PoolSize: c.MaxConnections}
-}
-
-// nodeConnInfo returns the connection details of nodeInfo with the database
-// credentials of the command.
-func (c *TableSetCommand) nodeConnInfo(nodeInfo map[string]any) map[string]any {
-	info := make(map[string]any)
-	maps.Copy(info, nodeInfo)
-	utils.ApplyDatabaseCredentials(info, c.Database)
-	if portVal, ok := info["Port"]; ok {
-		if portFloat, isFloat := portVal.(float64); isFloat {
-			info["Port"] = strconv.Itoa(int(portFloat))
-		}
-	}
-	return info
 }

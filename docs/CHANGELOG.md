@@ -674,6 +674,17 @@ All notable changes to ACE will be captured in this document. This project follo
   key.
 
 ### Fixed
+- **A node in `pg_service.conf` could get the user, the password or the TLS
+  settings of another node.** When the sections of a node did not have one of
+  these values, ACE took it from another node of the cluster. So a node whose
+  password is in the password file (`~/.pgpass`) got a wrong password when
+  another node had one in `pg_service.conf`, and the command failed. Now a
+  node takes its values only from the section of the cluster and from its own
+  section. A value that is in neither gets the usual default of PostgreSQL
+  clients, for example `PGUSER` or the password file. If only one node of a
+  cluster had such a value and all nodes need it, move it to the section of
+  the cluster. ACE also failed with `role "" does not exist` when no section
+  had a user; now it checks the privileges of the user of the connection.
 - **`mtree` commands accepted a `max_connections` that is too large.** They
   checked only the minimum of 2. `mtree table-diff` and `mtree update` then
   converted the value to a 32-bit number for the size of the pool, so a very
