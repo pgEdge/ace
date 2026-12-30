@@ -12,6 +12,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,10 +27,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 type ConnectionOptions struct {
-	DBName         string
 	Role           string
 	PoolSize       int
 	DropPrivileges bool
@@ -68,65 +69,19 @@ func connParam(key, value string) string {
 	return key + "='" + connParamEscaper.Replace(value) + "'"
 }
 
-func toConnectionString(node map[string]any, dbName string) string {
+// toConnectionString returns the connection string of a connection to node. A
+// setting that node does not have is not in the string.
+func toConnectionString(node types.Node) string {
 	var parts []string
-
-	stringValue := func(key string) string {
-		if node == nil {
-			return ""
-		}
-		val, ok := node[key]
-		if !ok || val == nil {
-			return ""
-		}
-		switch v := val.(type) {
-		case string:
-			return strings.TrimSpace(v)
-		case fmt.Stringer:
-			return strings.TrimSpace(v.String())
-		default:
-			return strings.TrimSpace(fmt.Sprintf("%v", v))
+	add := func(key, value string) {
+		if value = strings.TrimSpace(value); value != "" {
+			parts = append(parts, connParam(key, value))
 		}
 	}
-
-	var host string
-	if h := stringValue("Host"); h != "" {
-		host = h
-	} else if h := stringValue("PublicIP"); h != "" {
-		host = h
-	} else if h := stringValue("PrivateIP"); h != "" {
-		host = h
-	}
-	if host != "" {
-		parts = append(parts, connParam("host", host))
-	}
-
-	switch v := node["Port"].(type) {
-	case float64:
-		if v != 0 {
-			parts = append(parts, fmt.Sprintf("port=%d", int(v)))
-		}
-	case int:
-		if v != 0 {
-			parts = append(parts, fmt.Sprintf("port=%d", v))
-		}
-	case string:
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			parts = append(parts, connParam("port", trimmed))
-		}
-	}
-
-	if user := stringValue("DBUser"); user != "" {
-		parts = append(parts, connParam("user", user))
-	}
-
-	dbToUse := dbName
-	if dbToUse == "" {
-		dbToUse = stringValue("DBName")
-	}
-	if dbToUse != "" {
-		parts = append(parts, connParam("dbname", dbToUse))
-	}
+	add("host", node.Host)
+	add("port", node.Port)
+	add("user", node.DBUser)
+	add("dbname", node.DBName)
 
 	cfg := config.Get()
 	if cfg != nil {
@@ -152,49 +107,22 @@ func toConnectionString(node map[string]any, dbName string) string {
 	if !useCertAuth {
 		parts = append(parts, "sslmode=disable")
 	} else {
-		sslMode := stringValue("SSLMode")
-		if sslMode == "" {
-			sslMode = "verify-full"
-		}
-		sslCert := stringValue("SSLCert")
-		if sslCert == "" {
-			sslCert = strings.TrimSpace(cfg.CertAuth.ACEUserCertFile)
-		}
-		sslKey := stringValue("SSLKey")
-		if sslKey == "" {
-			sslKey = strings.TrimSpace(cfg.CertAuth.ACEUserKeyFile)
-		}
-		sslRoot := stringValue("SSLRootCert")
-		if sslRoot == "" {
-			sslRoot = strings.TrimSpace(cfg.CertAuth.CACertFile)
-		}
-
-		if sslMode != "" {
-			parts = append(parts, connParam("sslmode", sslMode))
-		}
-		if sslCert != "" {
-			parts = append(parts, connParam("sslcert", sslCert))
-		}
-		if sslKey != "" {
-			parts = append(parts, connParam("sslkey", sslKey))
-		}
-		if sslRoot != "" {
-			parts = append(parts, connParam("sslrootcert", sslRoot))
-		}
+		add("sslmode", cmp.Or(strings.TrimSpace(node.SSLMode), "verify-full"))
+		add("sslcert", cmp.Or(strings.TrimSpace(node.SSLCert), cfg.CertAuth.ACEUserCertFile))
+		add("sslkey", cmp.Or(strings.TrimSpace(node.SSLKey), cfg.CertAuth.ACEUserKeyFile))
+		add("sslrootcert", cmp.Or(strings.TrimSpace(node.SSLRootCert), cfg.CertAuth.CACertFile))
 	}
 
 	// The password is added after the message, so that it does not get into the log.
-	password := stringValue("DBPassword")
+	password := strings.TrimSpace(node.DBPassword)
 	logger.Debug("connection string: %s (password set: %t)", strings.Join(parts, " "), password != "")
-	if password != "" {
-		parts = append(parts, connParam("password", password))
-	}
+	add("password", password)
 	return strings.Join(parts, " ")
 }
 
 // GetClusterNodeConnection opens a pool to node with the options opts.
-func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts ConnectionOptions) (*pgxpool.Pool, error) {
-	connStr := toConnectionString(node, opts.DBName)
+func GetClusterNodeConnection(ctx context.Context, node types.Node, opts ConnectionOptions) (*pgxpool.Pool, error) {
+	connStr := toConnectionString(node)
 	config, err := pgxpool.ParseConfig(connStr)
 	if err != nil {
 		return nil, err
@@ -212,8 +140,8 @@ func GetClusterNodeConnection(ctx context.Context, node map[string]any, opts Con
 
 // GetSizedClusterNodeConnection opens a pool to node with the options
 // opts and no context of a request.
-func GetSizedClusterNodeConnection(node map[string]any, opts ConnectionOptions) (*pgxpool.Pool, error) {
-	connStr := toConnectionString(node, opts.DBName)
+func GetSizedClusterNodeConnection(node types.Node, opts ConnectionOptions) (*pgxpool.Pool, error) {
+	connStr := toConnectionString(node)
 	config, err := pgxpool.ParseConfig(connStr)
 	if err != nil {
 		return nil, err
@@ -341,15 +269,15 @@ func ReleaseConns(conns []*pgxpool.Conn) {
 }
 
 // GetReplModeConnection opens a replication connection to a node.
-func GetReplModeConnection(nodeInfo map[string]any) (*pgconn.PgConn, error) {
+func GetReplModeConnection(nodeInfo types.Node) (*pgconn.PgConn, error) {
 	return GetReplModeConnectionContext(context.Background(), nodeInfo)
 }
 
 // GetReplModeConnectionContext opens a replication connection to a node.
 // Cancelling ctx stops the connection handshake. The connect timeout of the
 // node still applies.
-func GetReplModeConnectionContext(ctx context.Context, nodeInfo map[string]any) (*pgconn.PgConn, error) {
-	connStr := toConnectionString(nodeInfo, "")
+func GetReplModeConnectionContext(ctx context.Context, nodeInfo types.Node) (*pgconn.PgConn, error) {
+	connStr := toConnectionString(nodeInfo)
 	cfg, err := pgconn.ParseConfig(connStr)
 	if err != nil {
 		return nil, err

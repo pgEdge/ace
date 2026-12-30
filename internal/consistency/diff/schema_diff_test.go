@@ -24,6 +24,7 @@ import (
 	"github.com/pgedge/ace/internal/consistency/schema"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 // writeSkipFile is a helper that writes lines to a temp file and returns its path.
@@ -655,9 +656,9 @@ func TestSchemaObjectCountsNoObjects(t *testing.T) {
 // that can read fewer than two of the selected nodes compares nothing and
 // ends with an error and exit code 1, not with a partial result.
 func TestSchemaObjectDiffTooFewReadableNodes(t *testing.T) {
-	nodes := []map[string]any{
-		{"Name": "n1", "Host": "127.0.0.1", "Port": "1", "DBName": "postgres", "DBUser": "ace"},
-		{"Name": "n2", "Host": "127.0.0.1", "Port": "1", "DBName": "postgres", "DBUser": "ace"},
+	nodes := []types.Node{
+		{Name: "n1", Host: "127.0.0.1", Port: "1", Database: types.Database{DBName: "postgres", DBUser: "ace"}},
+		{Name: "n2", Host: "127.0.0.1", Port: "1", Database: types.Database{DBName: "postgres", DBUser: "ace"}},
 	}
 	s := utils.NewRunSummary("schema-diff", "public")
 	task := NewSchemaDiffTask()

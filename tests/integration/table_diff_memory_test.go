@@ -46,7 +46,7 @@ func TestTableDiffMemoryUsage(t *testing.T) {
 
 	// Create the test table on both nodes and populate with 100k rows from customers_1M
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		if err := createTestTable(ctx, pool, testSchema, tableName); err != nil {
 			t.Fatalf("failed to create table on %s: %v", nodeName, err)
 		}

@@ -52,7 +52,7 @@ type testEnv struct {
 	DBPassword string
 
 	ClusterName  string
-	ClusterNodes []map[string]any
+	ClusterNodes []types.Node
 
 	HasSpock bool
 	Schema   string
@@ -82,36 +82,32 @@ func newSpockEnv() *testEnv {
 
 func newNativeEnv(state *nativeClusterState) *testEnv {
 	return &testEnv{
-		N1Pool:    state.n1Pool,
-		N2Pool:    state.n2Pool,
-		N3Pool:    nil,
-		N1Host:    state.n1Host,
-		N1Port:    state.n1Port,
-		N2Host:    state.n2Host,
-		N2Port:    state.n2Port,
-		ServiceN1: nativeServiceN1,
-		ServiceN2: nativeServiceN2,
-		ServiceN3: "",
-		DBName:    nativeDBName,
-		DBUser:    nativeUser,
-		DBPassword: nativePassword,
-		ClusterName:  nativeClusterName,
-		ClusterNodes: []map[string]any{
+		N1Pool:      state.n1Pool,
+		N2Pool:      state.n2Pool,
+		N3Pool:      nil,
+		N1Host:      state.n1Host,
+		N1Port:      state.n1Port,
+		N2Host:      state.n2Host,
+		N2Port:      state.n2Port,
+		ServiceN1:   nativeServiceN1,
+		ServiceN2:   nativeServiceN2,
+		ServiceN3:   "",
+		DBName:      nativeDBName,
+		DBUser:      nativeUser,
+		DBPassword:  nativePassword,
+		ClusterName: nativeClusterName,
+		ClusterNodes: []types.Node{
 			{
-				"Name":       nativeServiceN1,
-				"PublicIP":   state.n1Host,
-				"Port":       state.n1Port,
-				"DBUser":     nativeUser,
-				"DBPassword": nativePassword,
-				"DBName":     nativeDBName,
+				Name:     nativeServiceN1,
+				Host:     state.n1Host,
+				Port:     state.n1Port,
+				Database: types.Database{DBName: nativeDBName, DBUser: nativeUser, DBPassword: nativePassword},
 			},
 			{
-				"Name":       nativeServiceN2,
-				"PublicIP":   state.n2Host,
-				"Port":       state.n2Port,
-				"DBUser":     nativeUser,
-				"DBPassword": nativePassword,
-				"DBName":     nativeDBName,
+				Name:     nativeServiceN2,
+				Host:     state.n2Host,
+				Port:     state.n2Port,
+				Database: types.Database{DBName: nativeDBName, DBUser: nativeUser, DBPassword: nativePassword},
 			},
 		},
 		HasSpock: false,

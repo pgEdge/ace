@@ -71,7 +71,7 @@ func TestMerkleTreeUntilFilter(t *testing.T) {
 
 	// Create the table on both nodes and add to the default repset.
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, fmt.Sprintf(
 			"CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, payload TEXT)", qualifiedTable))
 		require.NoError(t, err, "create table on %s", nodeName)

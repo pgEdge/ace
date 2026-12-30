@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 // requireOutputSettings checks that params holds every output setting with
@@ -300,19 +301,16 @@ func TestConnParamKeepsValue(t *testing.T) {
 	}
 }
 
+// TestConnectionStringKeepsNodeValues checks that the driver reads the values
+// of a node as they are, also with spaces, quotes and backslashes in them.
 func TestConnectionStringKeepsNodeValues(t *testing.T) {
 	prev := config.Get()
 	t.Cleanup(func() { config.Set(prev) })
 	config.Set(&config.Config{Postgres: config.PostgresConfig{ApplicationName: "ace check"}})
 
-	node := map[string]any{
-		"Host":       "localhost",
-		"Port":       float64(5433),
-		"DBUser":     "o'user",
-		"DBPassword": `p a\ss'w\\d`,
-		"DBName":     "my db",
-	}
-	cfg, err := pgconn.ParseConfig(toConnectionString(node, ""))
+	node := types.Node{Host: "localhost", Port: "5433",
+		Database: types.Database{DBName: "my db", DBUser: "o'user", DBPassword: `p a\ss'w\\d`}}
+	cfg, err := pgconn.ParseConfig(toConnectionString(node))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,15 +343,15 @@ func TestConnectionStringLogHidesPassword(t *testing.T) {
 		logger.SetOutput(os.Stderr)
 	})
 
-	node := map[string]any{"Host": "localhost", "DBUser": "ace"}
-	toConnectionString(node, "db")
+	node := types.Node{Host: "localhost", Database: types.Database{DBName: "db", DBUser: "ace"}}
+	toConnectionString(node)
 	if got := buf.String(); !strings.Contains(got, "password set: false") {
 		t.Errorf("no password: %q", got)
 	}
 
 	buf.Reset()
-	node["DBPassword"] = "topsecret"
-	connStr := toConnectionString(node, "db")
+	node.DBPassword = "topsecret"
+	connStr := toConnectionString(node)
 	if !strings.Contains(connStr, "topsecret") {
 		t.Errorf("the connection string has no password: %q", connStr)
 	}

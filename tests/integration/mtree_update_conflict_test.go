@@ -56,7 +56,7 @@ func runMtreeUpdateConflictCase(t *testing.T, tableName string, ids []int, diver
 	nodes := []string{serviceN1, serviceN2}
 
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, fmt.Sprintf( // nosemgrep
 			"CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, name VARCHAR)", qualifiedTable))
 		require.NoError(t, err, "create table on %s", nodeName)

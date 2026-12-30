@@ -1417,7 +1417,7 @@ func testTableDiff_WithSpockMetadata(t *testing.T, compositeKey bool) {
 	createTableSQL := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id INT, name TEXT, data TEXT, PRIMARY KEY(id%s));`, qualifiedTableName, compositeKeyPart)
 
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, createTableSQL)
 		if err != nil {
 			t.Fatalf("Failed to create table %s on node %s: %v", qualifiedTableName, nodeName, err)

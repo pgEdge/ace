@@ -36,6 +36,7 @@ import (
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 	"github.com/urfave/cli/v3"
 )
 
@@ -1292,7 +1293,7 @@ func MtreeListenCLI(cmd *cli.Command) error {
 // listener of a node stops with an error, listenAll cancels the listeners of
 // the other nodes, waits for them, and returns the errors. The replication
 // slot of each node keeps its position, so a new run continues from it.
-func listenAll(ctx context.Context, nodes []map[string]any, listen func(context.Context, map[string]any) error) error {
+func listenAll(ctx context.Context, nodes []types.Node, listen func(context.Context, types.Node) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -1303,12 +1304,12 @@ func listenAll(ctx context.Context, nodes []map[string]any, listen func(context.
 	)
 	for _, nodeInfo := range nodes {
 		wg.Add(1)
-		go func(ni map[string]any) {
+		go func(ni types.Node) {
 			defer wg.Done()
 			if err := listen(ctx, ni); err != nil {
-				logger.Error("CDC listener on node %v stopped: %v; stopping the listeners of the other nodes", ni["Name"], err)
+				logger.Error("CDC listener on node %v stopped: %v; stopping the listeners of the other nodes", ni.Name, err)
 				mu.Lock()
-				errs = append(errs, fmt.Errorf("node %v: %w", ni["Name"], err))
+				errs = append(errs, fmt.Errorf("node %v: %w", ni.Name, err))
 				mu.Unlock()
 				cancel()
 			}

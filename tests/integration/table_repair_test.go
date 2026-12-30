@@ -571,7 +571,7 @@ CREATE TABLE IF NOT EXISTS %s.%s (
 );`, testSchema, testSchema, tableName)
 
 	for i, pool := range []*pgxpool.Pool{env.N1Pool, env.N2Pool} {
-		nodeName := env.ClusterNodes[i]["Name"].(string)
+		nodeName := env.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, createDataTypeTableSQL)
 		require.NoErrorf(t, err, "Failed to create data type table on %s", nodeName)
 		_, err = pool.Exec(ctx, fmt.Sprintf("TRUNCATE TABLE %s CASCADE", qualifiedTableName))
@@ -888,7 +888,7 @@ CREATE TABLE IF NOT EXISTS %s.%s (
 );`, testSchema, testSchema, tableName)
 
 	for i, pool := range []*pgxpool.Pool{env.N1Pool, env.N2Pool} {
-		nodeName := env.ClusterNodes[i]["Name"].(string)
+		nodeName := env.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, createSQL)
 		require.NoErrorf(t, err, "Failed to create temporal table on %s", nodeName)
 		_, err = pool.Exec(ctx, fmt.Sprintf("TRUNCATE TABLE %s CASCADE", qualifiedTableName))
@@ -1221,7 +1221,7 @@ func TestTableRepair_PreserveOrigin(t *testing.T) {
 
 	// Create table on all 3 nodes and add to repset
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool, pgCluster.Node3Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		createSQL := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, data TEXT, created_at TIMESTAMP DEFAULT NOW());`, qualifiedTableName)
 		_, err := pool.Exec(ctx, createSQL)
 		require.NoError(t, err, "Failed to create table on %s", nodeName)
@@ -1521,7 +1521,7 @@ func TestTableRepair_FixNulls_PreserveOrigin(t *testing.T) {
 	for i, pool := range []*pgxpool.Pool{
 		pgCluster.Node1Pool, pgCluster.Node2Pool, pgCluster.Node3Pool,
 	} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, fmt.Sprintf(
 			`CREATE TABLE IF NOT EXISTS %s (
 				id INT PRIMARY KEY,
@@ -1655,7 +1655,7 @@ func TestTableRepair_Bidirectional_PreserveOrigin(t *testing.T) {
 	for i, pool := range []*pgxpool.Pool{
 		pgCluster.Node1Pool, pgCluster.Node2Pool, pgCluster.Node3Pool,
 	} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, fmt.Sprintf(
 			`CREATE TABLE IF NOT EXISTS %s
 			 (id INT PRIMARY KEY, label TEXT);`,
@@ -1808,7 +1808,7 @@ func TestTableRepair_MixedOps_PreserveOrigin(t *testing.T) {
 
 	// Create table on all 3 nodes and add to repset
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool, pgCluster.Node3Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		createSQL := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, data TEXT, category TEXT);`, qualifiedTableName)
 		_, err := pool.Exec(ctx, createSQL)
 		require.NoError(t, err, "Failed to create table on %s", nodeName)
@@ -2069,7 +2069,7 @@ CREATE TABLE IF NOT EXISTS %s.%s (
 );`, testSchema, testSchema, tableName)
 
 	for i, pool := range []*pgxpool.Pool{env.N1Pool, env.N2Pool} {
-		nodeName := env.ClusterNodes[i]["Name"].(string)
+		nodeName := env.ClusterNodes[i].Name
 		_, err := pool.Exec(ctx, createTableSQL)
 		require.NoErrorf(t, err, "Failed to create table on %s", nodeName)
 		_, err = pool.Exec(ctx, fmt.Sprintf("TRUNCATE TABLE %s CASCADE", qualifiedTableName))

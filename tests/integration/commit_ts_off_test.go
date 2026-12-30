@@ -39,9 +39,9 @@ func testCommitTimestampsOff(t *testing.T, state *nativeClusterState) {
 	env.N2Pool, env.N2Host, env.N2Port = state.n4Pool, state.n4Host, state.n4Port
 	env.ServiceN2 = nativeServiceN4
 	env.ClusterName = clusterName
-	env.ClusterNodes[1]["Name"] = nativeServiceN4
-	env.ClusterNodes[1]["PublicIP"] = state.n4Host
-	env.ClusterNodes[1]["Port"] = state.n4Port
+	env.ClusterNodes[1].Name = nativeServiceN4
+	env.ClusterNodes[1].Host = state.n4Host
+	env.ClusterNodes[1].Port = state.n4Port
 	nodes := []string{nativeServiceN1, nativeServiceN4}
 
 	t.Cleanup(func() {

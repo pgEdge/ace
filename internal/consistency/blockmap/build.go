@@ -261,11 +261,7 @@ func (t *Task) addToPublication(n *nodeState) error {
 // openSnapshot creates a temporary logical slot on node n and returns its
 // exported snapshot. The slot is dropped when the snapshot is closed.
 func (t *Task) openSnapshot(n *nodeState) (*buildSnapshot, error) {
-	nodeInfo := t.nodeInfo(n.name)
-	if nodeInfo == nil {
-		return nil, fmt.Errorf("node %s is not in the cluster of the task", n.name)
-	}
-	conn, err := auth.GetReplModeConnectionContext(t.Ctx, nodeInfo)
+	conn, err := auth.GetReplModeConnectionContext(t.Ctx, n.info)
 	if err != nil {
 		return nil, fmt.Errorf("node %s: failed to get replication connection: %w", n.name, err)
 	}
@@ -289,17 +285,6 @@ func (t *Task) openSnapshot(n *nodeState) (*buildSnapshot, error) {
 		return nil, fmt.Errorf("node %s: failed to parse consistent point %s: %w", n.name, res.ConsistentPoint, err)
 	}
 	return snap, nil
-}
-
-// nodeInfo returns the connection data of the node name of the task, or
-// nil.
-func (t *Task) nodeInfo(name string) map[string]any {
-	for _, info := range t.ClusterNodes {
-		if fmt.Sprint(info["Name"]) == name {
-			return info
-		}
-	}
-	return nil
 }
 
 // buildSlotName returns a new name for the temporary slot of a build.

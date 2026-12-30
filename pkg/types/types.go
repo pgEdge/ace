@@ -47,6 +47,15 @@ type Database struct {
 	SSLRootCert string `json:"ssl_root_cert"`
 }
 
+// Node is one node of a cluster with everything that a connection to it
+// needs.
+type Node struct {
+	Name string
+	Host string
+	Port string
+	Database
+}
+
 type NodeGroup struct {
 	SSH struct {
 		OSUser     string `json:"os_user"`
@@ -72,12 +81,11 @@ type Task struct {
 }
 
 type DerivedFields struct {
-	ClusterNodes     []map[string]any
+	ClusterNodes     []Node
 	Schema           string
 	Table            string
 	Key              []string
 	Cols             []string
-	Database         Database
 	NodeList         []string
 	ColTypes         map[string]map[string]string
 	SimplePrimaryKey bool

@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -94,7 +93,7 @@ func (t *Task) changesStructure() bool {
 
 // requireAllNodes returns an error if a node in ClusterNodes is not in
 // selected. ClusterNodes must hold every active node of the cluster.
-func (t *Task) requireAllNodes(selected []map[string]any) error {
+func (t *Task) requireAllNodes(selected []types.Node) error {
 	names := nodeNames(selected)
 	var missing []string
 	for _, name := range nodeNames(t.ClusterNodes) {
@@ -201,15 +200,14 @@ func NewTask() *Task {
 	}
 }
 
-func (t *Task) GetClusterName() string              { return t.ClusterName }
-func (t *Task) GetDBName() string                   { return t.DBName }
-func (t *Task) SetDBName(name string)               { t.DBName = name }
-func (t *Task) GetNodes() string                    { return t.Nodes }
-func (t *Task) GetNodeList() []string               { return t.NodeList }
-func (t *Task) SetNodeList(nl []string)             { t.NodeList = nl }
-func (t *Task) SetDatabase(db types.Database)       { t.Database = db }
-func (t *Task) GetClusterNodes() []map[string]any   { return t.ClusterNodes }
-func (t *Task) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
+func (t *Task) GetClusterName() string          { return t.ClusterName }
+func (t *Task) GetDBName() string               { return t.DBName }
+func (t *Task) SetDBName(name string)           { t.DBName = name }
+func (t *Task) GetNodes() string                { return t.Nodes }
+func (t *Task) GetNodeList() []string           { return t.NodeList }
+func (t *Task) SetNodeList(nl []string)         { t.NodeList = nl }
+func (t *Task) GetClusterNodes() []types.Node   { return t.ClusterNodes }
+func (t *Task) SetClusterNodes(cn []types.Node) { t.ClusterNodes = cn }
 
 // allNodes is a task that selects every active node of the cluster, even if
 // the task has a node list. A command that changes the structure, and
@@ -272,24 +270,20 @@ func (t *Task) validateCommon() error {
 
 // selectNodes returns the nodes of the cluster that are in nodeList, or
 // all nodes for an empty nodeList.
-func (t *Task) selectNodes(nodeList []string) []map[string]any {
-	var clusterNodes []map[string]any
-	for _, nodeMap := range t.ClusterNodes {
-		nameVal, _ := nodeMap["Name"].(string)
-		if len(nodeList) > 0 && !utils.Contains(nodeList, nameVal) {
+func (t *Task) selectNodes(nodeList []string) []types.Node {
+	var clusterNodes []types.Node
+	for _, node := range t.ClusterNodes {
+		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
 			continue
 		}
-		combined := make(map[string]any)
-		maps.Copy(combined, nodeMap)
-		combined["Host"] = nodeMap["Host"]
-		clusterNodes = append(clusterNodes, combined)
+		clusterNodes = append(clusterNodes, node)
 	}
 	return clusterNodes
 }
 
 // checkNodeNames returns an error for the first name of nodeList that is
 // not a node of clusterNodes.
-func checkNodeNames(nodeList []string, clusterNodes []map[string]any) error {
+func checkNodeNames(nodeList []string, clusterNodes []types.Node) error {
 	names := nodeNames(clusterNodes)
 	for _, n := range nodeList {
 		if !utils.Contains(names, n) {
@@ -300,10 +294,10 @@ func checkNodeNames(nodeList []string, clusterNodes []map[string]any) error {
 }
 
 // nodeNames returns the names of nodes.
-func nodeNames(nodes []map[string]any) []string {
+func nodeNames(nodes []types.Node) []string {
 	var names []string
 	for _, node := range nodes {
-		name, _ := node["Name"].(string)
+		name := node.Name
 		names = append(names, name)
 	}
 	return names

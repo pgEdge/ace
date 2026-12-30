@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"sort"
 	"time"
@@ -62,17 +61,16 @@ type SpockDiffTask struct {
 }
 
 // Implement ClusterConfigProvider interface for SpockDiffTask
-func (t *SpockDiffTask) GetClusterName() string        { return t.ClusterName }
-func (t *SpockDiffTask) GetDBName() string             { return t.DBName }
-func (t *SpockDiffTask) SetDBName(name string)         { t.DBName = name }
-func (t *SpockDiffTask) GetNodes() string              { return t.Nodes }
-func (t *SpockDiffTask) GetNodeList() []string         { return t.NodeList }
-func (t *SpockDiffTask) SetNodeList(nl []string)       { t.NodeList = nl }
-func (t *SpockDiffTask) SetDatabase(db types.Database) { t.Database = db }
-func (t *SpockDiffTask) GetClusterNodes() []map[string]any {
+func (t *SpockDiffTask) GetClusterName() string  { return t.ClusterName }
+func (t *SpockDiffTask) GetDBName() string       { return t.DBName }
+func (t *SpockDiffTask) SetDBName(name string)   { t.DBName = name }
+func (t *SpockDiffTask) GetNodes() string        { return t.Nodes }
+func (t *SpockDiffTask) GetNodeList() []string   { return t.NodeList }
+func (t *SpockDiffTask) SetNodeList(nl []string) { t.NodeList = nl }
+func (t *SpockDiffTask) GetClusterNodes() []types.Node {
 	return t.ClusterNodes
 }
-func (t *SpockDiffTask) SetClusterNodes(cn []map[string]any) { t.ClusterNodes = cn }
+func (t *SpockDiffTask) SetClusterNodes(cn []types.Node) { t.ClusterNodes = cn }
 
 func NewSpockDiffTask() *SpockDiffTask {
 	return &SpockDiffTask{
@@ -118,24 +116,19 @@ func (t *SpockDiffTask) Validate() error {
 
 	logger.Info("Cluster %s exists", t.ClusterName)
 
-	var clusterNodes []map[string]any
-	for _, nodeMap := range t.ClusterNodes {
-		if len(nodeList) > 0 {
-			nameVal, _ := nodeMap["Name"].(string)
-			if !utils.Contains(nodeList, nameVal) {
-				continue
-			}
+	var clusterNodes []types.Node
+	for _, node := range t.ClusterNodes {
+		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
+			continue
 		}
-		combinedMap := make(map[string]any)
-		maps.Copy(combinedMap, nodeMap)
-		clusterNodes = append(clusterNodes, combinedMap)
+		clusterNodes = append(clusterNodes, node)
 	}
 
 	if t.Nodes != "all" && len(nodeList) > 1 {
 		for _, n := range nodeList {
 			found := false
 			for _, node := range clusterNodes {
-				if name, ok := node["Name"].(string); ok && name == n {
+				if node.Name == n {
 					found = true
 					break
 				}
@@ -147,7 +140,7 @@ func (t *SpockDiffTask) Validate() error {
 	} else if len(nodeList) == 0 {
 		t.NodeList = []string{}
 		for _, node := range clusterNodes {
-			t.NodeList = append(t.NodeList, node["Name"].(string))
+			t.NodeList = append(t.NodeList, node.Name)
 		}
 	}
 
@@ -164,7 +157,7 @@ func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 	}
 
 	for _, nodeInfo := range t.ClusterNodes {
-		hostname, _ := nodeInfo["Name"].(string)
+		hostname := nodeInfo.Name
 		if !utils.Contains(t.NodeList, hostname) {
 			continue
 		}
@@ -208,7 +201,7 @@ func (t *SpockDiffTask) compareNodes() error {
 
 	pools := make(map[string]*pgxpool.Pool)
 	for _, nodeInfo := range t.ClusterNodes {
-		name := nodeInfo["Name"].(string)
+		name := nodeInfo.Name
 		pool, err := auth.GetClusterNodeConnection(t.Ctx, nodeInfo, t.connOpts())
 		if err != nil {
 			return fmt.Errorf("failed to connect to node %s: %w", name, err)
@@ -233,7 +226,7 @@ func (t *SpockDiffTask) compareNodes() error {
 
 	var nodeNames []string
 	for _, nodeInfo := range t.ClusterNodes {
-		nodeNames = append(nodeNames, nodeInfo["Name"].(string))
+		nodeNames = append(nodeNames, nodeInfo.Name)
 	}
 	sort.Strings(nodeNames)
 

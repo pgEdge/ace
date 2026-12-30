@@ -31,6 +31,7 @@ import (
 	"github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 // ErrSlotBusy signals that a bounded CDC drain could not run because the
@@ -85,7 +86,7 @@ type tableKey struct {
 // changes to its Merkle tree until ctx is cancelled. It is the long-running
 // counterpart to UpdateFromCDC. It returns the error that stops the drain of
 // the node. A cancel of ctx is the normal stop and gives no error.
-func ListenForChanges(ctx context.Context, nodeInfo map[string]any) error {
+func ListenForChanges(ctx context.Context, nodeInfo types.Node) error {
 	if err := processReplicationStream(ctx, nodeInfo, true); err != nil && ctx.Err() == nil {
 		return err
 	}
@@ -97,7 +98,7 @@ func ListenForChanges(ctx context.Context, nodeInfo map[string]any) error {
 // time (see getDrainTargetLSN), then returns. It returns an error rather than
 // reporting success if it cannot reach that snapshot, so a stale tree is never
 // silently treated as current (ACE-190).
-func UpdateFromCDC(ctx context.Context, nodeInfo map[string]any) error {
+func UpdateFromCDC(ctx context.Context, nodeInfo types.Node) error {
 	return processReplicationStream(ctx, nodeInfo, false)
 }
 
@@ -125,7 +126,7 @@ var ApplyBatchWindow = 100 * time.Millisecond
 // catch-up: it must reach the call-time snapshot (drainTargetLSN) and apply
 // everything up to it before reporting success. In both modes one goroutine
 // reads the stream and one applier applies the changes in stream order.
-func processReplicationStream(ctx context.Context, nodeInfo map[string]any, continuous bool) error {
+func processReplicationStream(ctx context.Context, nodeInfo types.Node, continuous bool) error {
 	pool, err := auth.GetClusterNodeConnection(ctx, nodeInfo, auth.ConnectionOptions{})
 	if err != nil {
 		logger.Error("failed to get connection pool: %v", err)
@@ -304,7 +305,7 @@ func processReplicationStream(ctx context.Context, nodeInfo map[string]any, cont
 	// applies what a listener left there, so that the tree that its command
 	// writes has these changes. Both apply the spool before the first change
 	// of the stream.
-	nodeName, _ := nodeInfo["Name"].(string)
+	nodeName := nodeInfo.Name
 	if nodeName == "" {
 		return fmt.Errorf("the node of slot %s has no name", slotName)
 	}

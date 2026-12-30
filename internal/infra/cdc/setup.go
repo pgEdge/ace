@@ -20,6 +20,7 @@ import (
 	"github.com/pgedge/ace/internal/infra/db"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 func SetupPublication(ctx context.Context, db queries.DBQuerier, publicationName string) error {
@@ -39,7 +40,7 @@ func SetupPublication(ctx context.Context, db queries.DBQuerier, publicationName
 }
 
 
-func SetupReplicationSlot(ctx context.Context, nodeInfo map[string]any) (pglogrepl.LSN, error) {
+func SetupReplicationSlot(ctx context.Context, nodeInfo types.Node) (pglogrepl.LSN, error) {
 	cfg := config.Get().MTree.CDC
 	slot := cfg.SlotName
 

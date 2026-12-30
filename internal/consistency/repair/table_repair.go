@@ -122,15 +122,14 @@ type TableRepairTask struct {
 }
 
 // Defining these getters and setters to satisfy ClusterConfigProvider interface
-func (tr *TableRepairTask) GetClusterName() string              { return tr.ClusterName }
-func (tr *TableRepairTask) GetDBName() string                   { return tr.DBName }
-func (tr *TableRepairTask) SetDBName(name string)               { tr.DBName = name }
-func (tr *TableRepairTask) GetNodes() string                    { return tr.Nodes }
-func (tr *TableRepairTask) GetNodeList() []string               { return tr.NodeList }
-func (tr *TableRepairTask) SetNodeList(nl []string)             { tr.NodeList = nl }
-func (tr *TableRepairTask) SetDatabase(db types.Database)       { tr.Database = db }
-func (tr *TableRepairTask) GetClusterNodes() []map[string]any   { return tr.ClusterNodes }
-func (tr *TableRepairTask) SetClusterNodes(cn []map[string]any) { tr.ClusterNodes = cn }
+func (tr *TableRepairTask) GetClusterName() string          { return tr.ClusterName }
+func (tr *TableRepairTask) GetDBName() string               { return tr.DBName }
+func (tr *TableRepairTask) SetDBName(name string)           { tr.DBName = name }
+func (tr *TableRepairTask) GetNodes() string                { return tr.Nodes }
+func (tr *TableRepairTask) GetNodeList() []string           { return tr.NodeList }
+func (tr *TableRepairTask) SetNodeList(nl []string)         { tr.NodeList = nl }
+func (tr *TableRepairTask) GetClusterNodes() []types.Node   { return tr.ClusterNodes }
+func (tr *TableRepairTask) SetClusterNodes(cn []types.Node) { tr.ClusterNodes = cn }
 
 func NewTableRepairTask() *TableRepairTask {
 	return &TableRepairTask{
@@ -402,7 +401,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 	foundSourceOfTruth := false
 	if t.SourceOfTruth != "" {
 		for _, nodeInfo := range t.ClusterNodes {
-			if name, ok := nodeInfo["Name"].(string); ok && name == t.SourceOfTruth {
+			if nodeInfo.Name == t.SourceOfTruth {
 				foundSourceOfTruth = true
 				break
 			}
@@ -444,17 +443,12 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 
 	involvedNodeNames := t.diff.nodes()
 
-	var clusterNodes []map[string]any
-	for _, nodeMap := range t.ClusterNodes {
-		if len(t.NodeList) > 0 {
-			nameVal, _ := nodeMap["Name"].(string)
-			if !utils.Contains(t.NodeList, nameVal) {
-				continue
-			}
+	var clusterNodes []types.Node
+	for _, node := range t.ClusterNodes {
+		if len(t.NodeList) > 0 && !utils.Contains(t.NodeList, node.Name) {
+			continue
 		}
-		combinedMap := make(map[string]any)
-		maps.Copy(combinedMap, nodeMap)
-		clusterNodes = append(clusterNodes, combinedMap)
+		clusterNodes = append(clusterNodes, node)
 	}
 
 	t.ClusterNodes = clusterNodes
@@ -493,7 +487,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 	var refNode string
 
 	for _, nodeInfo := range t.ClusterNodes {
-		nodeName, _ := nodeInfo["Name"].(string)
+		nodeName := nodeInfo.Name
 		if nodeName == t.SourceOfTruth || involvedNodeNames[nodeName] {
 			// A repair changes data: every node of the repair must be
 			// ready before it starts.
@@ -636,7 +630,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 
 // takeConn takes the connection to nodeName that the repair keeps until it
 // ends. It uses the pool of the node if the repair already has one.
-func (t *TableRepairTask) takeConn(nodeName string, nodeInfo map[string]any) (*pgxpool.Conn, error) {
+func (t *TableRepairTask) takeConn(nodeName string, nodeInfo types.Node) (*pgxpool.Conn, error) {
 	pool := t.Pools[nodeName]
 	if pool == nil {
 		var err error
@@ -762,9 +756,10 @@ func (t *TableRepairTask) initialiseReport() *RepairReport {
 		}
 	}
 
-	dbInfoForReport := t.Database
-	dbInfoForReport.DBPassword = ""
-	report.DatabaseCredentialsUsed = dbInfoForReport
+	if len(t.ClusterNodes) > 0 {
+		report.DatabaseCredentialsUsed = t.ClusterNodes[0].Database
+		report.DatabaseCredentialsUsed.DBPassword = ""
+	}
 	return report
 }
 
@@ -1321,7 +1316,7 @@ func (t *TableRepairTask) autoSelectSourceOfTruth(failedNode string, involved ma
 	var best *candidate
 
 	for _, nodeInfo := range t.ClusterNodes {
-		nodeName, _ := nodeInfo["Name"].(string)
+		nodeName := nodeInfo.Name
 		if nodeName == "" || nodeName == failedNode {
 			continue
 		}

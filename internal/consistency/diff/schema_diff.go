@@ -351,7 +351,7 @@ func (task *SchemaDiffCmd) schemaObjectDiff() error {
 	var allNodeObjects []NodeSchemaReport
 
 	for _, nodeInfo := range task.ClusterNodes {
-		nodeName := nodeInfo["Name"].(string)
+		nodeName := nodeInfo.Name
 		pool, err := auth.GetClusterNodeConnection(task.Ctx, nodeInfo, task.connOpts())
 		if err != nil {
 			logger.Warn("could not connect to node %s: %v. Skipping.", nodeName, err)
@@ -531,7 +531,7 @@ func (task *SchemaDiffCmd) schemaStructureDiff() error {
 	}()
 
 	for _, nodeInfo := range task.ClusterNodes {
-		nodeName, _ := nodeInfo["Name"].(string)
+		nodeName := nodeInfo.Name
 		pool, err := auth.GetClusterNodeConnection(task.Ctx, nodeInfo, task.connOpts())
 		if err != nil {
 			return fmt.Errorf("could not connect to node %s: %w", nodeName, err)

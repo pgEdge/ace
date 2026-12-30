@@ -65,7 +65,7 @@ var pgCluster struct {
 	Node3Port    string
 	Node3Pool    *pgxpool.Pool
 	ClusterName  string
-	ClusterNodes []map[string]any
+	ClusterNodes []types.Node
 }
 
 func setupPostgresCluster() error {
@@ -207,30 +207,24 @@ func setupPostgresCluster() error {
 	log.Printf("Successfully connected to %s", serviceN3)
 
 	pgCluster.ClusterName = "test_cluster"
-	pgCluster.ClusterNodes = []map[string]any{
+	pgCluster.ClusterNodes = []types.Node{
 		{
-			"Name":       serviceN1,
-			"PublicIP":   pgCluster.Node1Host,
-			"Port":       float64(6432),
-			"DBUser":     pgEdgeUser,
-			"DBPassword": pgEdgePassword,
-			"DBName":     dbName,
+			Name:     serviceN1,
+			Host:     pgCluster.Node1Host,
+			Port:     "6432",
+			Database: types.Database{DBName: dbName, DBUser: pgEdgeUser, DBPassword: pgEdgePassword},
 		},
 		{
-			"Name":       serviceN2,
-			"PublicIP":   pgCluster.Node2Host,
-			"Port":       float64(6433),
-			"DBUser":     pgEdgeUser,
-			"DBPassword": pgEdgePassword,
-			"DBName":     dbName,
+			Name:     serviceN2,
+			Host:     pgCluster.Node2Host,
+			Port:     "6433",
+			Database: types.Database{DBName: dbName, DBUser: pgEdgeUser, DBPassword: pgEdgePassword},
 		},
 		{
-			"Name":       serviceN3,
-			"PublicIP":   pgCluster.Node3Host,
-			"Port":       float64(6434),
-			"DBUser":     pgEdgeUser,
-			"DBPassword": pgEdgePassword,
-			"DBName":     dbName,
+			Name:     serviceN3,
+			Host:     pgCluster.Node3Host,
+			Port:     "6434",
+			Database: types.Database{DBName: dbName, DBUser: pgEdgeUser, DBPassword: pgEdgePassword},
 		},
 	}
 
@@ -492,7 +486,7 @@ func setupSharedCustomersTable(tableName string) error {
 	}
 
 	for i, pool := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
-		nodeName := pgCluster.ClusterNodes[i]["Name"].(string)
+		nodeName := pgCluster.ClusterNodes[i].Name
 		if err := loadDataFromCSV(ctx, pool, testSchema, tableName, csvPath); err != nil {
 			return fmt.Errorf(
 				"failed to load CSV data into %s on node %s: %w",

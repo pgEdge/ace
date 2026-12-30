@@ -93,7 +93,7 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 
 	pools := make(map[string]*pgxpool.Pool)
 	for _, nodeInfo := range t.ClusterNodes {
-		name := nodeInfo["Name"].(string)
+		name := nodeInfo.Name
 		if !utils.Contains(t.NodeList, name) {
 			continue
 		}

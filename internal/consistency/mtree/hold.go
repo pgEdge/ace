@@ -25,6 +25,7 @@ import (
 	auth "github.com/pgedge/ace/internal/infra/db"
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/logger"
+	"github.com/pgedge/ace/pkg/types"
 )
 
 // ErrInvalidTask means that the options of an mtree task are not valid.
@@ -255,7 +256,7 @@ func (m *MerkleTreeTask) holdFor(cmd command) (func(), error) {
 	}
 	h := &held{cmd: cmd, nodes: make(map[string]*heldNode)}
 	for _, nodeInfo := range m.ClusterNodes {
-		name := fmt.Sprint(nodeInfo["Name"])
+		name := nodeInfo.Name
 		n, err := m.holdNode(ctx, cmd, name, nodeInfo, opts)
 		if n != nil {
 			h.nodes[name] = n
@@ -273,7 +274,7 @@ func (m *MerkleTreeTask) holdFor(cmd command) (func(), error) {
 // holdNode opens the pool of cmd on one node and takes the tables of cmd on
 // it. It returns the node also with an error, so that the caller releases
 // what it took.
-func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string, nodeInfo map[string]any, opts auth.ConnectionOptions) (*heldNode, error) {
+func (m *MerkleTreeTask) holdNode(ctx context.Context, cmd command, name string, nodeInfo types.Node, opts auth.ConnectionOptions) (*heldNode, error) {
 	pool, err := auth.GetSizedClusterNodeConnection(nodeInfo, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get connection pool for node %s: %w", name, err)

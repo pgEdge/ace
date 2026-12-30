@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -575,24 +574,19 @@ func (t *TableDiffTask) Validate() error {
 
 	logger.Info("Cluster %s exists", t.ClusterName)
 
-	var clusterNodes []map[string]any
-	for _, nodeMap := range t.ClusterNodes {
-		if len(nodeList) > 0 {
-			nameVal, _ := nodeMap["Name"].(string)
-			if !utils.Contains(nodeList, nameVal) {
-				continue
-			}
+	var clusterNodes []types.Node
+	for _, node := range t.ClusterNodes {
+		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
+			continue
 		}
-		combinedMap := make(map[string]any)
-		maps.Copy(combinedMap, nodeMap)
-		clusterNodes = append(clusterNodes, combinedMap)
+		clusterNodes = append(clusterNodes, node)
 	}
 
 	if t.Nodes != "all" && len(nodeList) > 1 {
 		for _, n := range nodeList {
 			found := false
 			for _, node := range clusterNodes {
-				if name, ok := node["Name"].(string); ok && name == n {
+				if node.Name == n {
 					found = true
 					break
 				}
@@ -604,7 +598,7 @@ func (t *TableDiffTask) Validate() error {
 	} else if len(nodeList) == 0 {
 		t.NodeList = []string{}
 		for _, node := range clusterNodes {
-			t.NodeList = append(t.NodeList, node["Name"].(string))
+			t.NodeList = append(t.NodeList, node.Name)
 		}
 	}
 
@@ -676,7 +670,7 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 
 	var cols, key []string
 	var refHostname string
-	var refNodeInfo map[string]any
+	var refNodeInfo types.Node
 	var nodeCollations []namedCollations
 	encodings := make(map[string]string)
 
@@ -686,7 +680,7 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 		t.BaseTable = table
 	}
 	for _, nodeInfo := range t.ClusterNodes {
-		hostname, _ := nodeInfo["Name"].(string)
+		hostname := nodeInfo.Name
 
 		if !utils.Contains(t.NodeList, hostname) {
 			continue
@@ -848,7 +842,7 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 // on the error path.
 func (t *TableDiffTask) diagnoseSchemaMismatch(
 	schemaName, table string,
-	refNodeInfo map[string]any, refHostname string, refCols, refKey []string,
+	refNodeInfo types.Node, refHostname string, refCols, refKey []string,
 	curHostname string, curConn *pgxpool.Pool, curCols, curKey []string,
 ) error {
 	fallback := fmt.Errorf("table schemas don't match between nodes %s and %s: columns %v vs %v, key %v vs %v",
@@ -1101,14 +1095,14 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 
 	nodeNames := make([]string, 0, len(t.ClusterNodes))
 	for _, nodeInfo := range t.ClusterNodes {
-		nodeNames = append(nodeNames, nodeInfo["Name"].(string))
+		nodeNames = append(nodeNames, nodeInfo.Name)
 	}
 	sort.Strings(nodeNames)
 	limits := t.nodeLimits(nodeNames)
 
 	pools := make(map[string]*pgxpool.Pool)
 	for _, nodeInfo := range t.ClusterNodes {
-		name := nodeInfo["Name"].(string)
+		name := nodeInfo.Name
 		pool, err := auth.GetClusterNodeConnection(t.Ctx, nodeInfo, limits[name].poolOpts(t.maxPoolSize()))
 		if err != nil {
 			return fmt.Errorf("failed to connect to node %s: %w", name, err)
