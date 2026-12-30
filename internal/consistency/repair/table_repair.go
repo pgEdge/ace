@@ -622,6 +622,9 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("failed to establish a connection to the source_of_truth node: %s", t.SourceOfTruth)
 	}
 
+	if err := t.checkPlanColumns(); err != nil {
+		return err
+	}
 	if err := t.checkCommitTS(); err != nil {
 		return err
 	}

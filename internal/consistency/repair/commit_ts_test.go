@@ -28,6 +28,7 @@ func commitTSTask(t *testing.T, tracked bool, plan string) *TableRepairTask {
 	t.Helper()
 	task := NewTableRepairTask()
 	task.Schema, task.Table = "public", "t"
+	task.Key = []string{"id"}
 	task.Cols = []string{"id", "updated_at", "v"}
 	task.DiffFilePath = "public_t_diffs"
 	task.diff = &diffInput{summary: types.DiffSummary{CommitTSTracked: &tracked}}

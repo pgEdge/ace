@@ -544,12 +544,10 @@ func lookupValue(source, column string, row planDiffRow) parser.Value {
 // an error, not a NULL: a NULL would clear the column on both nodes, and
 // would also keep the helpers from filling it.
 func lookupTemplate(inner string, row planDiffRow) (any, error) {
-	parts := strings.Split(inner, ".")
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("template {{%s}} is not {{n1.column}} or {{n2.column}}", inner)
+	source, column, err := parseTemplate(inner)
+	if err != nil {
+		return nil, err
 	}
-	source := strings.ToLower(strings.TrimSpace(parts[0]))
-	column := strings.TrimSpace(parts[1])
 	var data, meta map[string]any
 	var node string
 	switch source {
@@ -557,8 +555,6 @@ func lookupTemplate(inner string, row planDiffRow) (any, error) {
 		data, meta, node = row.n1Row, row.n1Meta, row.node1Name
 	case "n2":
 		data, meta, node = row.n2Row, row.n2Meta, row.node2Name
-	default:
-		return nil, fmt.Errorf("template {{%s}} is not {{n1.column}} or {{n2.column}}", inner)
 	}
 	if data == nil {
 		return nil, fmt.Errorf("template {{%s}} reads node %s, but the row is missing on %s", inner, source, node)
@@ -737,6 +733,18 @@ func templateOf(v planner.PlanValue) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(str, "{{"), "}}")), true
+}
+
+// parseTemplate returns the side ("n1" or "n2") and the column that a template
+// names. inner is the text between the braces.
+func parseTemplate(inner string) (source, column string, err error) {
+	source, column, _ = strings.Cut(inner, ".")
+	source = strings.ToLower(strings.TrimSpace(source))
+	column = strings.TrimSpace(column)
+	if (source != "n1" && source != "n2") || column == "" || strings.Contains(column, ".") {
+		return "", "", fmt.Errorf("template {{%s}} is not {{n1.column}} or {{n2.column}}", inner)
+	}
+	return source, column, nil
 }
 
 func unionKeys(maps ...map[string]any) map[string]struct{} {
