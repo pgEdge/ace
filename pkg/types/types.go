@@ -56,6 +56,15 @@ type Node struct {
 	Database
 }
 
+// NodeNames returns the names of nodes in the same order.
+func NodeNames(nodes []Node) []string {
+	names := make([]string, len(nodes))
+	for i, n := range nodes {
+		names[i] = n.Name
+	}
+	return names
+}
+
 type NodeGroup struct {
 	SSH struct {
 		OSUser     string `json:"os_user"`
@@ -81,12 +90,12 @@ type Task struct {
 }
 
 type DerivedFields struct {
+	// ClusterNodes are the nodes that the command works with.
 	ClusterNodes     []Node
 	Schema           string
 	Table            string
 	Key              []string
 	Cols             []string
-	NodeList         []string
 	ColTypes         map[string]map[string]string
 	SimplePrimaryKey bool
 }

@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/db/queries"
-	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/taskstore"
@@ -52,11 +51,8 @@ func (c *RepsetDiffCmd) RunChecks(skipValidation bool) error {
 		return err
 	}
 
-	if err := utils.ReadClusterInfo(c); err != nil {
+	if err := c.selectNodes("repset-diff"); err != nil {
 		return err
-	}
-	if len(c.ClusterNodes) == 0 {
-		return fmt.Errorf("no nodes found in cluster config")
 	}
 
 	// A replication set can have tables of any schema, so an entry of the
@@ -126,7 +122,7 @@ func (c *RepsetDiffCmd) CheckOptions(cfg *config.Config) error {
 	if c.RepsetName == "" {
 		return fmt.Errorf("repset name is required")
 	}
-	if err := c.parseNodes("repset-diff"); err != nil {
+	if err := c.checkNodeList("repset-diff"); err != nil {
 		return err
 	}
 	// The tables of a set can be in different schemas, which only the nodes know.

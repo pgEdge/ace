@@ -17,10 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/taskstore"
-	"github.com/pgedge/ace/pkg/types"
-	"github.com/stretchr/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -29,7 +26,7 @@ import (
 
 func TestRepsetDiffCmd_Validate(t *testing.T) {
 	cluster := newTableSetCommand(taskstore.TaskTypeRepsetDiff)
-	cluster.ClusterName = "test_cluster"
+	cluster.ClusterName, cluster.Nodes = "test_cluster", "all"
 	tests := []struct {
 		name        string
 		cmd         RepsetDiffCmd
@@ -232,41 +229,6 @@ func TestRepsetDiffCmd_CloneForSchedule(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Getter/setter coverage
-// ---------------------------------------------------------------------------
-
-func TestRepsetDiffCmd_Getters(t *testing.T) {
-	cmd := NewRepsetDiffTask()
-	cmd.ClusterName = "mycluster"
-	cmd.DBName = "mydb"
-	cmd.Nodes = "n1,n2"
-
-	if cmd.GetClusterName() != "mycluster" {
-		t.Errorf("GetClusterName() = %q", cmd.GetClusterName())
-	}
-	if cmd.GetDBName() != "mydb" {
-		t.Errorf("GetDBName() = %q", cmd.GetDBName())
-	}
-	if cmd.GetNodes() != "n1,n2" {
-		t.Errorf("GetNodes() = %q", cmd.GetNodes())
-	}
-
-	cmd.SetDBName("otherdb")
-	if cmd.GetDBName() != "otherdb" {
-		t.Errorf("after SetDBName: GetDBName() = %q", cmd.GetDBName())
-	}
-
-	cmd.SetNodeList([]string{"a", "b"})
-	assertStringSlice(t, cmd.GetNodeList(), []string{"a", "b"})
-
-	nodes := []types.Node{{Name: "n1"}}
-	cmd.SetClusterNodes(nodes)
-	if len(cmd.GetClusterNodes()) != 1 || cmd.GetClusterNodes()[0].Name != "n1" {
-		t.Errorf("GetClusterNodes() = %v", cmd.GetClusterNodes())
-	}
-}
-
-// ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 
@@ -295,41 +257,6 @@ func assertStringSlice(t *testing.T, got, want []string) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
-}
-
-// repset-diff reads only the nodes that the user selected, with both formats
-// of the cluster configuration.
-func TestRepsetDiffCmd_SelectedNodes(t *testing.T) {
-	t.Chdir(t.TempDir())
-	require.NoError(t, os.WriteFile("json3.json", []byte(`{"cluster_name": "json3",
-		"pgedge": {"databases": [{"db_name": "ace", "db_user": "ace"}]},
-		"node_groups": [
-			{"name": "n1", "is_active": "on", "public_ip": "127.0.0.1", "port": "1"},
-			{"name": "n2", "is_active": "on", "public_ip": "127.0.0.1", "port": "1"},
-			{"name": "n3", "is_active": "on", "public_ip": "127.0.0.1", "port": "1"}]}`), 0o600))
-	require.NoError(t, os.WriteFile("service.conf", []byte(
-		"[service3]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n"+
-			"[service3.n1]\n[service3.n2]\n[service3.n3]\n"), 0o600))
-	t.Setenv("ACE_PGSERVICEFILE", "service.conf")
-
-	for _, cluster := range []string{"json3", "service3"} {
-		for nodes, want := range map[string][]string{
-			"all":   {"n1", "n2", "n3"},
-			"n2,n3": {"n2", "n3"},
-		} {
-			t.Run(cluster+"/"+nodes, func(t *testing.T) {
-				cmd := NewRepsetDiffTask()
-				cmd.ClusterName, cmd.RepsetName, cmd.Nodes = cluster, "default", nodes
-				require.NoError(t, cmd.Validate())
-				require.NoError(t, utils.ReadClusterInfo(cmd))
-				var got []string
-				for _, node := range cmd.ClusterNodes {
-					got = append(got, node.Name)
-				}
-				require.Equal(t, want, got)
-			})
 		}
 	}
 }

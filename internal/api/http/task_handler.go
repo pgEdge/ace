@@ -157,15 +157,13 @@ func resolveClusterName(name string) (string, error) {
 	return required("cluster", cluster)
 }
 
-// resolveNodes returns the names of nodes with commas between them, without
-// empty names and repeated names, or all if there is none.
+// resolveNodes returns the names of nodes with commas between them, or
+// utils.AllNodes if the request has no list of nodes.
 func resolveNodes(nodes []string) string {
-	// A list in a string is always valid, so there is no error to report.
-	list, _ := utils.ParseNodes(strings.Join(nodes, ","))
-	if len(list) == 0 {
-		return "all"
+	if len(nodes) == 0 {
+		return utils.AllNodes
 	}
-	return strings.Join(list, ",")
+	return strings.Join(nodes, ",")
 }
 
 // tableBusyResponse is the answer when another ACE process works with the

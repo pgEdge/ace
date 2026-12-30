@@ -1278,7 +1278,7 @@ func MtreeListenCLI(cmd *cli.Command) error {
 	}()
 
 	logger.Info("CDC listeners started. Press Ctrl+C to stop.")
-	listenErr := listenAll(appCtx, task.GetClusterNodes(), cdc.ListenForChanges)
+	listenErr := listenAll(appCtx, task.ClusterNodes, cdc.ListenForChanges)
 	stopWatch()
 	watch.Wait()
 	if err := errors.Join(listenErr, watchErr); err != nil {

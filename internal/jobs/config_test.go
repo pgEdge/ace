@@ -72,13 +72,6 @@ func TestReadArgs(t *testing.T) {
 	}, args.TableDiffOptions)
 }
 
-// A job without a list of nodes works with all nodes.
-func TestJobWithoutNodes(t *testing.T) {
-	var command diff.DiffCommand
-	new(commonArgs).apply(&config.Config{}, config.JobDef{}, &command)
-	require.Equal(t, "all", command.Nodes)
-}
-
 func TestBuildJobsFromConfig(t *testing.T) {
 	for _, tc := range []struct{ name, target, args, want string }{
 		{"table without arguments", "table_name: s.t", "", ""},
@@ -89,6 +82,10 @@ func TestBuildJobsFromConfig(t *testing.T) {
 		{"argument of another command", "repset_name: r", "{until: x}", `unknown option "until"`},
 		{"wrong type", "schema_name: s", `{block_size: "5000"}`, `option "block_size": expected an integer, got string`},
 		{"list of nodes", "schema_name: s", "{nodes: [n1, n2]}", `option "nodes": expected a string in quotes, got array`},
+		{"null nodes", "table_name: s.t", "{nodes: null}", ""},
+		{"empty nodes of a table", "table_name: s.t", `{nodes: ""}`, `the list of nodes "" names no node`},
+		{"empty nodes of a schema", "schema_name: s", `{nodes: ""}`, `the list of nodes "" names no node`},
+		{"empty nodes of a repset", "repset_name: r", `{nodes: ""}`, `the list of nodes "" names no node`},
 		{"origin id in quotes", "table_name: s.t", `{against_origin: "3"}`, ""},
 		{"origin id without quotes", "table_name: s.t", "{against_origin: 3}", `option "against_origin": expected a string in quotes, got number`},
 		{"ddl_only", "schema_name: s", "{ddl_only: true}", "a schedule cannot be used with"},

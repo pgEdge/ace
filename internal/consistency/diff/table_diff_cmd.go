@@ -71,7 +71,7 @@ func (c *TableDiffCmd) Validate() error {
 		return err
 	}
 	c.named = named
-	c.NodeList, c.ClusterNodes = named.NodeList, named.ClusterNodes
+	c.ClusterNodes = named.ClusterNodes
 	return nil
 }
 

@@ -173,7 +173,7 @@ func (c *SchemaDiffCmd) CheckOptions(cfg *config.Config) error {
 	if c.Compare == CompareStructure && c.Output == utils.DiffOutputHTML {
 		return fmt.Errorf("--output=%s is not supported with --compare=structure: structure mode has no per-table diff files to render, only findings - use --output=json or omit --output", c.Output)
 	}
-	if err := c.parseNodes("schema-diff"); err != nil {
+	if err := c.checkNodeList("schema-diff"); err != nil {
 		return err
 	}
 	// The entries of the skip file are checked when the run reads the file.
@@ -202,15 +202,8 @@ func (c *SchemaDiffCmd) RunChecks(skipValidation bool) error {
 		return err
 	}
 
-	if err := utils.ReadClusterInfo(c); err != nil {
+	if err := c.selectNodes("schema-diff"); err != nil {
 		return err
-	}
-	// The cluster config can resolve the node list to fewer than two nodes,
-	// for example --nodes=all on a cluster with one active node, and such a
-	// run has nothing to compare. Keep this check before the first
-	// connection: otherwise an error from reading a node hides it.
-	if len(c.ClusterNodes) < 2 {
-		return fmt.Errorf("schema-diff needs at least two nodes to compare, but %d node(s) were selected", len(c.ClusterNodes))
 	}
 
 	skip := make([]queries.QualifiedName, len(c.skipTablesList))

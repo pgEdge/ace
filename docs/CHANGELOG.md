@@ -324,6 +324,21 @@ All notable changes to ACE will be captured in this document. This project follo
   `repset-diff` check the options for their tables before they connect,
   so a wrong value, or a schema name that `table-diff` does not accept,
   stops the command at once and not at each table. See also Upgrading.
+- **One rule selects the nodes of every command.** `--nodes`, and `nodes` in
+  the HTTP API and in scheduled jobs, now mean the same for a cluster in
+  `pg_service.conf` and in a JSON file. What changes:
+    - A name that is not in the cluster, or a node that is not active, is an
+      error that names every such node. With a JSON file,
+      `schema-diff --ddl-only` and `schema-diff --compare=structure` left
+      such a name out without a message and compared the other nodes, and
+      the data mode of `schema-diff` and `repset-diff` failed at each table.
+    - A list without a name, such as `--nodes ""`, is an error. Before, it
+      meant every node with `pg_service.conf` and no node with a JSON file.
+    - `table-diff`, `repset-diff` and `spock-diff` stop with an error when
+      `all` gives fewer than two nodes, as `schema-diff` does, and
+      `mtree table-diff` when one node is selected in any way. Before,
+      `table-diff` and `mtree table-diff` compared nothing and reported no
+      differences.
 
 ### Upgrading
 - **Build every Merkle tree again.** ACE does not upgrade Merkle trees

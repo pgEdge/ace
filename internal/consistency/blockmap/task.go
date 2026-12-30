@@ -24,7 +24,6 @@ import (
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/config"
-	"github.com/pgedge/ace/pkg/logger"
 	"github.com/pgedge/ace/pkg/types"
 )
 
@@ -89,23 +88,6 @@ func (t *Task) changesStructure() bool {
 		return true
 	}
 	return false
-}
-
-// requireAllNodes returns an error if a node in ClusterNodes is not in
-// selected. ClusterNodes must hold every active node of the cluster.
-func (t *Task) requireAllNodes(selected []types.Node) error {
-	names := nodeNames(selected)
-	var missing []string
-	for _, name := range nodeNames(t.ClusterNodes) {
-		if !utils.Contains(names, name) {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("blockmap %s must change every node of cluster %s, and node(s) %s are not selected",
-			t.command, t.ClusterName, strings.Join(missing, ", "))
-	}
-	return nil
 }
 
 // partialError returns the error err of a command that changes the
@@ -174,22 +156,21 @@ type Task struct {
 	command string
 	// sessionTag is the tag of the sessions of the run.
 	sessionTag string
-	// everyNode is true when the task selects every active node of the
-	// cluster. It is exact only for a command that reads every node of the
-	// cluster configuration, such as listen and update; for other commands
-	// it is always true. Only a task with everyNode changes the
-	// structure of the block lists.
+	// everyNode is true when the task works on every active node of the
+	// cluster. Only such a task changes the structure of the block lists.
 	everyNode bool
 
 	Ctx context.Context
 }
 
-// NewTask returns a task with a background context.
+// NewTask returns a task on every node of the cluster, with a background
+// context.
 func NewTask() *Task {
 	return &Task{
 		DerivedFields: types.DerivedFields{
 			ColTypes: make(map[string]map[string]string),
 		},
+		Nodes:          utils.AllNodes,
 		BlockSize:      config.DefaultBlockSize,
 		Workers:        4,
 		RehashInterval: 10 * time.Second,
@@ -200,107 +181,24 @@ func NewTask() *Task {
 	}
 }
 
-func (t *Task) GetClusterName() string          { return t.ClusterName }
-func (t *Task) GetDBName() string               { return t.DBName }
-func (t *Task) SetDBName(name string)           { t.DBName = name }
-func (t *Task) GetNodes() string                { return t.Nodes }
-func (t *Task) GetNodeList() []string           { return t.NodeList }
-func (t *Task) SetNodeList(nl []string)         { t.NodeList = nl }
-func (t *Task) GetClusterNodes() []types.Node   { return t.ClusterNodes }
-func (t *Task) SetClusterNodes(cn []types.Node) { t.ClusterNodes = cn }
-
-// allNodes is a task that selects every active node of the cluster, even if
-// the task has a node list. A command that changes the structure, and
-// listen and update, read the cluster configuration through it.
-type allNodes struct{ *Task }
-
-func (allNodes) GetNodes() string      { return "all" }
-func (allNodes) GetNodeList() []string { return nil }
-
 // validateCommon reads the cluster and keeps the nodes of the task in
-// ClusterNodes. A command that changes the structure reads every node of the cluster and returns an error if the
-// task does not select all of them.
+// ClusterNodes. It returns an error if a command that changes the structure
+// does not work on every active node of the cluster.
 func (t *Task) validateCommon() error {
 	if t.ClusterName == "" {
 		return fmt.Errorf("cluster_name is a required argument")
 	}
-	if strings.TrimSpace(t.Nodes) == "" {
-		t.Nodes = "all"
-	}
-	nodeList, err := utils.ParseNodes(t.Nodes)
+	nodes, others, err := utils.SelectNodes(t.ClusterName, t.DBName, t.Nodes)
 	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. Error: %w", err)
-	}
-	if len(nodeList) == 0 && t.Nodes != "all" {
-		return fmt.Errorf("--nodes %q names no node; give node names or all", t.Nodes)
-	}
-	t.SetNodeList(nodeList)
-
-	// listen and update read every node too, to know whether they work on
-	// all of them: only then do they change the structure of the block
-	// lists.
-	var reader utils.ClusterConfigProvider = t
-	if t.changesStructure() || t.command == "listen" || t.command == "update" {
-		reader = allNodes{t}
-	}
-	if err := utils.ReadClusterInfo(reader); err != nil {
 		return fmt.Errorf("error loading cluster information: %w", err)
 	}
-	logger.Info("Cluster %s exists", t.ClusterName)
-
-	clusterNodes := t.selectNodes(nodeList)
-	if err := checkNodeNames(nodeList, clusterNodes); err != nil {
-		return err
+	if t.changesStructure() && len(others) > 0 {
+		return fmt.Errorf("blockmap %s must change every node of cluster %s, and node(s) %s are not selected",
+			t.command, t.ClusterName, strings.Join(others, ", "))
 	}
-	if t.changesStructure() {
-		if err := t.requireAllNodes(clusterNodes); err != nil {
-			return err
-		}
-	}
-	if len(clusterNodes) == 0 {
-		return fmt.Errorf("no node of cluster %s is selected", t.ClusterName)
-	}
-	if len(nodeList) == 0 {
-		t.NodeList = nodeNames(clusterNodes)
-	}
-	t.everyNode = len(clusterNodes) == len(t.ClusterNodes)
-	t.ClusterNodes = clusterNodes
+	t.ClusterNodes = nodes
+	t.everyNode = len(others) == 0
 	return nil
-}
-
-// selectNodes returns the nodes of the cluster that are in nodeList, or
-// all nodes for an empty nodeList.
-func (t *Task) selectNodes(nodeList []string) []types.Node {
-	var clusterNodes []types.Node
-	for _, node := range t.ClusterNodes {
-		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
-			continue
-		}
-		clusterNodes = append(clusterNodes, node)
-	}
-	return clusterNodes
-}
-
-// checkNodeNames returns an error for the first name of nodeList that is
-// not a node of clusterNodes.
-func checkNodeNames(nodeList []string, clusterNodes []types.Node) error {
-	names := nodeNames(clusterNodes)
-	for _, n := range nodeList {
-		if !utils.Contains(names, n) {
-			return fmt.Errorf("specified nodename %s not present in cluster", n)
-		}
-	}
-	return nil
-}
-
-// nodeNames returns the names of nodes.
-func nodeNames(nodes []types.Node) []string {
-	var names []string
-	for _, node := range nodes {
-		name := node.Name
-		names = append(names, name)
-	}
-	return names
 }
 
 // maxNameLen is the longest name in bytes that PostgreSQL keeps whole. A

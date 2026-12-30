@@ -60,18 +60,6 @@ type SpockDiffTask struct {
 	Ctx context.Context
 }
 
-// Implement ClusterConfigProvider interface for SpockDiffTask
-func (t *SpockDiffTask) GetClusterName() string  { return t.ClusterName }
-func (t *SpockDiffTask) GetDBName() string       { return t.DBName }
-func (t *SpockDiffTask) SetDBName(name string)   { t.DBName = name }
-func (t *SpockDiffTask) GetNodes() string        { return t.Nodes }
-func (t *SpockDiffTask) GetNodeList() []string   { return t.NodeList }
-func (t *SpockDiffTask) SetNodeList(nl []string) { t.NodeList = nl }
-func (t *SpockDiffTask) GetClusterNodes() []types.Node {
-	return t.ClusterNodes
-}
-func (t *SpockDiffTask) SetClusterNodes(cn []types.Node) { t.ClusterNodes = cn }
-
 func NewSpockDiffTask() *SpockDiffTask {
 	return &SpockDiffTask{
 		Task: types.Task{
@@ -94,61 +82,23 @@ func (t *SpockDiffTask) connOpts() auth.ConnectionOptions {
 	}
 }
 
+// Validate checks the options and selects the nodes. It does not connect to a
+// node.
 func (t *SpockDiffTask) Validate() error {
 	if t.ClusterName == "" {
 		return fmt.Errorf("cluster_name is a required argument")
 	}
 
-	nodeList, err := utils.ParseNodes(t.Nodes)
+	nodes, err := selectNodes("spock-diff", t.ClusterName, t.DBName, t.Nodes)
 	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. E.g., nodes=\"n1,n2\". Error: %w", err)
+		return err
 	}
-	t.NodeList = nodeList
-
-	if t.Nodes != "all" && len(nodeList) < 2 {
-		return fmt.Errorf("spock-diff needs at least two nodes to compare")
-	}
-
-	err = utils.ReadClusterInfo(t)
-	if err != nil {
-		return fmt.Errorf("error loading cluster information: %w", err)
-	}
-
-	logger.Info("Cluster %s exists", t.ClusterName)
-
-	var clusterNodes []types.Node
-	for _, node := range t.ClusterNodes {
-		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
-			continue
-		}
-		clusterNodes = append(clusterNodes, node)
-	}
-
-	if t.Nodes != "all" && len(nodeList) > 1 {
-		for _, n := range nodeList {
-			found := false
-			for _, node := range clusterNodes {
-				if node.Name == n {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return fmt.Errorf("specified nodename %s not present in cluster", n)
-			}
-		}
-	} else if len(nodeList) == 0 {
-		t.NodeList = []string{}
-		for _, node := range clusterNodes {
-			t.NodeList = append(t.NodeList, node.Name)
-		}
-	}
-
-	t.ClusterNodes = clusterNodes
-
+	t.ClusterNodes = nodes
 	return nil
 }
 
+// RunChecks opens a connection pool to every selected node. With
+// skipValidation the options are not validated first.
 func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 	if !skipValidation {
 		if err := t.Validate(); err != nil {
@@ -158,10 +108,6 @@ func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 
 	for _, nodeInfo := range t.ClusterNodes {
 		hostname := nodeInfo.Name
-		if !utils.Contains(t.NodeList, hostname) {
-			continue
-		}
-
 		conn, err := auth.GetClusterNodeConnection(t.Ctx, nodeInfo, t.connOpts())
 		if err != nil {
 			return fmt.Errorf("failed to connect to node %s: %w", hostname, err)
@@ -177,13 +123,13 @@ func (t *SpockDiffTask) RunChecks(skipValidation bool) error {
 // in the task store.
 func (t *SpockDiffTask) ExecuteTask() error {
 	start := taskstore.Record{TaskContext: map[string]any{
-		"nodes":  t.NodeList,
+		"nodes":  types.NodeNames(t.ClusterNodes),
 		"output": t.Output,
 	}}
 	return taskstore.RunTask("spock-diff", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
 		err := t.compareNodes()
 
-		result := map[string]any{"nodes": t.NodeList, "diff_pairs": 0}
+		result := map[string]any{"nodes": types.NodeNames(t.ClusterNodes), "diff_pairs": 0}
 		if t.DiffResult != nil {
 			result["diff_pairs"] = len(t.DiffResult.Diffs)
 		}
@@ -224,10 +170,7 @@ func (t *SpockDiffTask) compareNodes() error {
 
 	allNodeConfigs := make(map[string]SpockNodeConfig)
 
-	var nodeNames []string
-	for _, nodeInfo := range t.ClusterNodes {
-		nodeNames = append(nodeNames, nodeInfo.Name)
-	}
+	nodeNames := types.NodeNames(t.ClusterNodes)
 	sort.Strings(nodeNames)
 
 	for _, nodeName := range nodeNames {

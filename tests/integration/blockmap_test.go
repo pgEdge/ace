@@ -30,13 +30,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTestBlockmapTask returns a blockmap task for the test cluster.
+// newTestBlockmapTask returns a blockmap task for the test cluster, on nodes
+// or, if it is empty, on every node.
 func newTestBlockmapTask(nodes []string) *blockmap.Task {
 	env := newSpockEnv()
 	task := blockmap.NewTask()
 	task.ClusterName = env.ClusterName
 	task.DBName = env.DBName
-	task.Nodes = strings.Join(nodes, ",")
+	if len(nodes) > 0 {
+		task.Nodes = strings.Join(nodes, ",")
+	}
 	return task
 }
 

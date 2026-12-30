@@ -502,8 +502,8 @@ func TestValidate_MoreThanThreeNodes(t *testing.T) {
 		if err := sd.Validate(); err != nil {
 			t.Fatalf("schema-diff --nodes %s: %v", nodes, err)
 		}
-		if err := utils.ReadClusterInfo(sd); err != nil {
-			t.Fatalf("ReadClusterInfo --nodes %s: %v", nodes, err)
+		if err := sd.selectNodes("schema-diff"); err != nil {
+			t.Fatalf("selectNodes --nodes %s: %v", nodes, err)
 		}
 		if len(sd.ClusterNodes) != len(names) {
 			t.Errorf("schema-diff --nodes %s selected %d node(s), want %d", nodes, len(sd.ClusterNodes), len(names))
@@ -512,11 +512,10 @@ func TestValidate_MoreThanThreeNodes(t *testing.T) {
 }
 
 // TestSchemaStructureDiff_ReadsEverySelectedNode verifies that structure mode
-// reads every node that the cluster config selected. An empty --nodes list
-// selects every node of a pg_service file and leaves the node list empty.
-// Nothing listens on the address of the nodes, so a run that reads a table on
-// the selected nodes ends with a connection error, and a run that skips the
-// nodes reports an identical schema.
+// reads every node that the cluster config selected. Nothing listens on the
+// address of the nodes, so a run that reads a table on the selected nodes ends
+// with a connection error, and a run that skips the nodes reports an identical
+// schema.
 func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
 	service := filepath.Join(t.TempDir(), "pg_service.conf")
 	content := "[twonode.n1]\nhost=127.0.0.1\nport=1\ndbname=ace\nuser=ace\n" +
@@ -529,21 +528,16 @@ func TestSchemaStructureDiff_ReadsEverySelectedNode(t *testing.T) {
 	task := NewSchemaDiffTask()
 	task.ClusterName = "twonode"
 	task.SchemaName = "public"
-	task.Nodes = ","
-	nodeList, err := utils.ParseNodes(task.Nodes)
-	if err != nil {
-		t.Fatalf("ParseNodes: %v", err)
-	}
-	task.SetNodeList(nodeList)
-	if err := utils.ReadClusterInfo(task); err != nil {
-		t.Fatalf("ReadClusterInfo: %v", err)
+	task.Nodes = "all"
+	if err := task.selectNodes("schema-diff"); err != nil {
+		t.Fatalf("selectNodes: %v", err)
 	}
 	if len(task.ClusterNodes) != 2 {
 		t.Fatalf("cluster config selected %d node(s), want 2", len(task.ClusterNodes))
 	}
 	task.tableList = []queries.QualifiedName{{Schema: "public", Name: "t1"}}
 
-	err = task.schemaStructureDiff()
+	err := task.schemaStructureDiff()
 	if err == nil || !strings.Contains(err.Error(), "on node n1") {
 		t.Fatalf("schemaStructureDiff = %v, want an error from node n1", err)
 	}

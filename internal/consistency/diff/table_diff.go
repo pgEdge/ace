@@ -557,7 +557,7 @@ func (t *TableDiffTask) CheckOptions(cfg *config.Config) error {
 		t.untilTime = nil
 	}
 
-	return t.parseNodes("table-diff")
+	return t.checkNodeList("table-diff")
 }
 
 // Validate checks the options of the task with the active configuration and
@@ -566,45 +566,7 @@ func (t *TableDiffTask) Validate() error {
 	if err := t.CheckOptions(config.Get()); err != nil {
 		return err
 	}
-	nodeList := t.NodeList
-
-	if err := utils.ReadClusterInfo(t); err != nil {
-		return fmt.Errorf("error loading cluster information: %w", err)
-	}
-
-	logger.Info("Cluster %s exists", t.ClusterName)
-
-	var clusterNodes []types.Node
-	for _, node := range t.ClusterNodes {
-		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
-			continue
-		}
-		clusterNodes = append(clusterNodes, node)
-	}
-
-	if t.Nodes != "all" && len(nodeList) > 1 {
-		for _, n := range nodeList {
-			found := false
-			for _, node := range clusterNodes {
-				if node.Name == n {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return fmt.Errorf("specified nodename %s not present in cluster", n)
-			}
-		}
-	} else if len(nodeList) == 0 {
-		t.NodeList = []string{}
-		for _, node := range clusterNodes {
-			t.NodeList = append(t.NodeList, node.Name)
-		}
-	}
-
-	t.ClusterNodes = clusterNodes
-
-	return nil
+	return t.selectNodes("table-diff")
 }
 
 // namedCollations are the collations of the columns of the table on one node.
@@ -681,10 +643,6 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 	}
 	for _, nodeInfo := range t.ClusterNodes {
 		hostname := nodeInfo.Name
-
-		if !utils.Contains(t.NodeList, hostname) {
-			continue
-		}
 
 		if err := func() error {
 			conn, err := auth.GetClusterNodeConnection(t.Ctx, nodeInfo, t.connOpts())
@@ -1093,10 +1051,7 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 		ctx = context.Background()
 	}
 
-	nodeNames := make([]string, 0, len(t.ClusterNodes))
-	for _, nodeInfo := range t.ClusterNodes {
-		nodeNames = append(nodeNames, nodeInfo.Name)
-	}
+	nodeNames := types.NodeNames(t.ClusterNodes)
 	sort.Strings(nodeNames)
 	limits := t.nodeLimits(nodeNames)
 
@@ -1170,7 +1125,7 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 			Table:             t.BaseTable,
 			TableFilter:       t.TableFilter,
 			EffectiveFilter:   t.EffectiveFilter,
-			Nodes:             t.NodeList,
+			Nodes:             types.NodeNames(t.ClusterNodes),
 			BlockSize:         t.BlockSize,
 			CompareUnitSize:   t.CompareUnitSize,
 			ConcurrencyFactor: t.ConcurrencyFactor,
@@ -1527,7 +1482,7 @@ func (t *TableDiffTask) resultManifest() utils.DiffResultManifest {
 		Table:        t.BaseTable,
 		PrimaryKey:   t.Key,
 		Columns:      cols,
-		Nodes:        t.NodeList,
+		Nodes:        types.NodeNames(t.ClusterNodes),
 		Summary:      t.DiffResult.Summary,
 	}
 }

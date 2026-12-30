@@ -215,28 +215,41 @@ func (c *DiffCommand) normalizeOutput() error {
 	return nil
 }
 
-// parseNodes reads the node names of the options into NodeList. command is
-// the name of the command for the error about too few nodes.
-func (c *DiffCommand) parseNodes(command string) error {
-	nodeList, err := utils.ParseNodes(c.Nodes)
+// checkNodeList checks the form of the list of nodes before the run reads the
+// cluster configuration. command is the name of the command for the error
+// about too few nodes.
+func (c *DiffCommand) checkNodeList(command string) error {
+	names, err := utils.ParseNodes(c.Nodes)
 	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. E.g., nodes=\"n1,n2\". Error: %w", err)
+		return err
 	}
-	c.NodeList = nodeList
-	if c.Nodes != "all" && len(nodeList) == 1 {
+	if len(names) == 1 {
 		return fmt.Errorf("%s needs at least two nodes to compare", command)
 	}
 	return nil
 }
 
-// The methods below let the common code read the cluster information into
-// the command.
+// selectNodes reads the cluster configuration and keeps the nodes that the
+// options select.
+func (c *DiffCommand) selectNodes(command string) error {
+	nodes, err := selectNodes(command, c.ClusterName, c.DBName, c.Nodes)
+	if err != nil {
+		return err
+	}
+	c.ClusterNodes = nodes
+	return nil
+}
 
-func (c *DiffCommand) GetClusterName() string          { return c.ClusterName }
-func (c *DiffCommand) GetDBName() string               { return c.DBName }
-func (c *DiffCommand) SetDBName(name string)           { c.DBName = name }
-func (c *DiffCommand) GetNodes() string                { return c.Nodes }
-func (c *DiffCommand) GetNodeList() []string           { return c.NodeList }
-func (c *DiffCommand) SetNodeList(nodes []string)      { c.NodeList = nodes }
-func (c *DiffCommand) GetClusterNodes() []types.Node   { return c.ClusterNodes }
-func (c *DiffCommand) SetClusterNodes(cn []types.Node) { c.ClusterNodes = cn }
+// selectNodes returns the nodes of the cluster that list selects. A command
+// that compares nodes needs at least two of them. It checks this before the
+// first connection: otherwise an error from reading a node hides it.
+func selectNodes(command, clusterName, dbName, list string) ([]types.Node, error) {
+	nodes, _, err := utils.SelectNodes(clusterName, dbName, list)
+	if err != nil {
+		return nil, fmt.Errorf("error loading cluster information: %w", err)
+	}
+	if len(nodes) < 2 {
+		return nil, fmt.Errorf("%s needs at least two nodes to compare, but %d node(s) were selected", command, len(nodes))
+	}
+	return nodes, nil
+}

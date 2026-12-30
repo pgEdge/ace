@@ -129,6 +129,16 @@ A node takes a value first from its own section and then from the section of the
 
 If none of these files contain entries for the requested cluster, ACE attempts to read the `<cluster>.json` file.
 
+## Selecting the nodes of a command
+
+`--nodes` takes node names with commas between them, or `all` for every active node of the cluster. The same rule applies to every command, to both formats of the cluster configuration, and to `nodes` in the HTTP API and in scheduled jobs:
+
+- Each name must be an active node of the cluster. Otherwise the command stops before it connects to a node, and the error names each such node. In a `pg_service.conf` file every node is active; in a JSON file, a node with `is_active` set to `on` or `yes`.
+- A list without a name is an error. A request or a job without `nodes`, or a request with an empty array, means `all`.
+- A name given twice counts once.
+
+A command that compares nodes needs at least two selected nodes.
+
 ## The database role of ACE
 
 ACE connects to every node as the user in `pg_service.conf`. Give ACE a role of its own on every node: not a superuser, not the owner of the database, not a role that applications use, and without `pg_signal_backend`. `mtree teardown` drops the schema of ACE with `CASCADE`, and with it every object that depends on an object of ACE, whoever owns it. A role of its own keeps other roles away from these objects, but privileges cannot rule out every case; the list below names the cases that they leave open.

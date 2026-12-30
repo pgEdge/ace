@@ -65,8 +65,8 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 	}
 	logger.Info("Successfully loaded and validated diff result: %s", stored.Dir)
 
-	if err := utils.ReadClusterInfo(t); err != nil {
-		return fmt.Errorf("error loading cluster information for rerun: %w", err)
+	if err := t.selectNodes("table-rerun"); err != nil {
+		return err
 	}
 
 	keyOfDiff := slices.Clone(t.Key)
@@ -94,9 +94,6 @@ func (t *TableDiffTask) ExecuteRerunTask() error {
 	pools := make(map[string]*pgxpool.Pool)
 	for _, nodeInfo := range t.ClusterNodes {
 		name := nodeInfo.Name
-		if !utils.Contains(t.NodeList, name) {
-			continue
-		}
 		pool, err := auth.GetClusterNodeConnection(ctx, nodeInfo, t.connOpts())
 		if err != nil {
 			for _, p := range pools {
@@ -271,7 +268,7 @@ func CheckDiffFileFormat(filePath string, task *TableDiffTask) (*utils.StoredDif
 	task.Schema = summary.Schema
 	task.Table = summary.Table
 	task.QualifiedTableName = fmt.Sprintf("%s.%s", task.Schema, task.Table)
-	task.NodeList = summary.Nodes
+	task.Nodes = strings.Join(summary.Nodes, ",")
 	task.Key = m.PrimaryKey
 	task.SimplePrimaryKey = len(task.Key) == 1
 

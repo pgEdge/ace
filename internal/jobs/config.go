@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -93,6 +92,8 @@ func buildJobFromDefinition(cfg *config.Config, def config.JobDef, spec schedule
 
 // commonArgs are the arguments that a job of every type has.
 type commonArgs struct {
+	// Nodes must be utils.AllNodes before the arguments are read: an absent or
+	// null argument does not change it, and an empty list is an error.
 	Nodes string `json:"nodes"`
 	diff.DiffOptions
 	taskstore.StoreOptions
@@ -102,7 +103,7 @@ type commonArgs struct {
 func (a *commonArgs) apply(cfg *config.Config, def config.JobDef, c *diff.DiffCommand) {
 	c.ClusterName = selectCluster(cfg, def.ClusterName)
 	c.DiffOptions = a.DiffOptions
-	c.Nodes = cmp.Or(a.Nodes, "all")
+	c.Nodes = a.Nodes
 	c.Complete(cfg)
 	c.StoreOptions = a.StoreOptions
 }
@@ -157,6 +158,7 @@ func buildTableDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec)
 		commonArgs
 		diff.TableDiffOptions
 	}
+	args.Nodes = utils.AllNodes
 	if err := readArgs(def, &args); err != nil {
 		return Job{}, err
 	}
@@ -180,6 +182,7 @@ func buildSchemaDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		diff.TableSetOptions
 		diff.SchemaDiffOptions
 	}
+	args.Nodes = utils.AllNodes
 	if err := readArgs(def, &args); err != nil {
 		return Job{}, err
 	}
@@ -206,6 +209,7 @@ func buildRepsetDiffJob(cfg *config.Config, def config.JobDef, spec scheduleSpec
 		commonArgs
 		diff.TableSetOptions
 	}
+	args.Nodes = utils.AllNodes
 	if err := readArgs(def, &args); err != nil {
 		return Job{}, err
 	}
