@@ -121,16 +121,6 @@ type TableRepairTask struct {
 	Ctx context.Context
 }
 
-// Defining these getters and setters to satisfy ClusterConfigProvider interface
-func (tr *TableRepairTask) GetClusterName() string          { return tr.ClusterName }
-func (tr *TableRepairTask) GetDBName() string               { return tr.DBName }
-func (tr *TableRepairTask) SetDBName(name string)           { tr.DBName = name }
-func (tr *TableRepairTask) GetNodes() string                { return tr.Nodes }
-func (tr *TableRepairTask) GetNodeList() []string           { return tr.NodeList }
-func (tr *TableRepairTask) SetNodeList(nl []string)         { tr.NodeList = nl }
-func (tr *TableRepairTask) GetClusterNodes() []types.Node   { return tr.ClusterNodes }
-func (tr *TableRepairTask) SetClusterNodes(cn []types.Node) { tr.ClusterNodes = cn }
-
 func NewTableRepairTask() *TableRepairTask {
 	return &TableRepairTask{
 		Task: types.Task{
@@ -353,6 +343,10 @@ func (tr *TableRepairTask) checkIfSourceOfTruthIsNeeded() bool {
 	return true
 }
 
+// ValidateAndPrepare checks the options, reads the diff result and the repair
+// plan, and connects to every node of the repair. It returns an error if one
+// of these nodes is not ready: the table, its key and the privileges are
+// checked before anything is changed.
 func (t *TableRepairTask) ValidateAndPrepare() error {
 	success := false
 	defer func() {
@@ -386,29 +380,14 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("schema and table name parts cannot be empty in %s", t.QualifiedTableName)
 	}
 
-	// Reading nodelist is unnecessary since the diff file will contain that info.
-	// TODO: Remove this once checks are handled correctly in readClusterInfo
-	nodeList, err := utils.ParseNodes(t.Nodes)
+	nodes, _, err := utils.SelectNodes(t.ClusterName, t.DBName, t.Nodes)
 	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. E.g., nodes=\"n1,n2\". Error: %w", err)
-	}
-	t.NodeList = nodeList
-
-	if err := utils.ReadClusterInfo(t); err != nil {
 		return fmt.Errorf("failed to read cluster info: %w", err)
 	}
+	t.ClusterNodes, t.DBName = nodes, nodes[0].DBName
 
-	foundSourceOfTruth := false
-	if t.SourceOfTruth != "" {
-		for _, nodeInfo := range t.ClusterNodes {
-			if nodeInfo.Name == t.SourceOfTruth {
-				foundSourceOfTruth = true
-				break
-			}
-		}
-		if !foundSourceOfTruth {
-			return fmt.Errorf("source_of_truth node '%s' not found in cluster '%s' or is not active", t.SourceOfTruth, t.ClusterName)
-		}
+	if t.SourceOfTruth != "" && !slices.Contains(types.NodeNames(t.ClusterNodes), t.SourceOfTruth) {
+		return fmt.Errorf("source_of_truth node '%s' not found in cluster '%s' or is not active", t.SourceOfTruth, t.ClusterName)
 	}
 
 	diff, err := readDiffResult(t.DiffFilePath)
@@ -442,16 +421,6 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 	}
 
 	involvedNodeNames := t.diff.nodes()
-
-	var clusterNodes []types.Node
-	for _, node := range t.ClusterNodes {
-		if len(t.NodeList) > 0 && !utils.Contains(t.NodeList, node.Name) {
-			continue
-		}
-		clusterNodes = append(clusterNodes, node)
-	}
-
-	t.ClusterNodes = clusterNodes
 
 	if strings.TrimSpace(t.diff.summary.AgainstOrigin) != "" && t.RecoveryMode && t.SourceOfTruth == "" {
 		failedNode := strings.TrimSpace(t.diff.summary.AgainstOriginResolved)

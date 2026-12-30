@@ -3,12 +3,16 @@ package mtree
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/pgedge/ace/db/queries"
+	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/types"
+	"github.com/stretchr/testify/require"
 )
 
 // The differing rows of all node pairs count against one max_diff_rows.
@@ -191,5 +195,36 @@ func TestNodeNameDoesNotReplaceReferenceTypes(t *testing.T) {
 		if got := m.refColTypes["id"]; got != "integer" {
 			t.Errorf("after node %q the reference key type is %s, want integer", name, got)
 		}
+	}
+}
+
+// TestValidateNumberOfNodes checks that a comparison of the trees needs at
+// least two selected nodes, and that a command that builds trees works with
+// one node. Nothing listens on the address of the nodes, so a task with enough
+// nodes ends with a connection error.
+func TestValidateNumberOfNodes(t *testing.T) {
+	service := filepath.Join(t.TempDir(), "pg_service.conf")
+	require.NoError(t, os.WriteFile(service, []byte(
+		"[one]\nhost=127.0.0.1\nport=1\ndbname=ace\n[one.n1]\n"+
+			"[two]\nhost=127.0.0.1\nport=1\ndbname=ace\n[two.n1]\n[two.n2]\n"), 0o600))
+	t.Setenv("ACE_PGSERVICEFILE", service)
+	prev := config.Get()
+	t.Cleanup(func() { config.Set(prev) })
+	config.Set(&config.Config{})
+
+	const tooFew, noServer = "needs at least two nodes to compare", "failed to connect"
+	for _, tc := range []struct {
+		mode, cluster, nodes, err string
+	}{
+		{"diff", "one", "all", tooFew},
+		{"diff", "two", "n1", tooFew},
+		{"diff", "two", "all", noServer},
+		{"build", "one", "all", noServer},
+	} {
+		m := NewMerkleTreeTask()
+		m.Mode, m.ClusterName, m.Nodes = tc.mode, tc.cluster, tc.nodes
+		m.QualifiedTableName = "public.t"
+		m.OverrideBlockSize = true
+		require.ErrorContains(t, m.Validate(), tc.err, "%+v", tc)
 	}
 }

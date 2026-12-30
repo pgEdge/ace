@@ -211,8 +211,8 @@ func (m *MerkleTreeTask) startLifecycle(taskType string, initialCtx map[string]a
 	if m.Table != "" {
 		ctx["table"] = m.Table
 	}
-	if len(m.NodeList) > 0 {
-		ctx["nodes"] = m.NodeList
+	if len(m.ClusterNodes) > 0 {
+		ctx["nodes"] = types.NodeNames(m.ClusterNodes)
 	}
 
 	var recorder *taskstore.Recorder
@@ -1154,15 +1154,6 @@ func (m *MerkleTreeTask) validateTeardownTable() error {
 	return nil
 }
 
-func (m *MerkleTreeTask) GetClusterName() string          { return m.ClusterName }
-func (m *MerkleTreeTask) GetDBName() string               { return m.DBName }
-func (m *MerkleTreeTask) SetDBName(name string)           { m.DBName = name }
-func (m *MerkleTreeTask) GetNodes() string                { return m.Nodes }
-func (m *MerkleTreeTask) GetNodeList() []string           { return m.NodeList }
-func (m *MerkleTreeTask) SetNodeList(nl []string)         { m.NodeList = nl }
-func (m *MerkleTreeTask) GetClusterNodes() []types.Node   { return m.ClusterNodes }
-func (m *MerkleTreeTask) SetClusterNodes(cn []types.Node) { m.ClusterNodes = cn }
-
 func NewMerkleTreeTask() *MerkleTreeTask {
 	return &MerkleTreeTask{
 		Task: types.Task{
@@ -1197,59 +1188,28 @@ func (m *MerkleTreeTask) validateCommon() error {
 		return fmt.Errorf("cluster_name is a required argument")
 	}
 
-	nodeList, err := utils.ParseNodes(m.Nodes)
+	names, err := utils.ParseNodes(m.Nodes)
 	if err != nil {
-		return fmt.Errorf("nodes should be a comma-separated list of nodenames. Error: %w", err)
+		return err
 	}
-	m.SetNodeList(nodeList)
-
-	if len(m.GetNodeList()) > 3 {
+	if len(names) > 3 {
 		return fmt.Errorf("mtree-diff currently supports up to a three-way table comparison")
 	}
 
-	err = utils.ReadClusterInfo(m)
+	nodes, _, err := utils.SelectNodes(m.ClusterName, m.DBName, m.Nodes)
 	if err != nil {
 		return fmt.Errorf("error loading cluster information: %w", err)
 	}
-
-	logger.Info("Cluster %s exists", m.ClusterName)
-
-	var clusterNodes []types.Node
-	for _, node := range m.ClusterNodes {
-		if len(nodeList) > 0 && !utils.Contains(nodeList, node.Name) {
-			continue
-		}
-		clusterNodes = append(clusterNodes, node)
-	}
-
-	if m.Nodes != "all" && len(nodeList) > 1 {
-		for _, n := range nodeList {
-			found := false
-			for _, node := range clusterNodes {
-				if node.Name == n {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return fmt.Errorf("specified nodename %s not present in cluster", n)
-			}
-		}
-	} else if len(nodeList) == 0 {
-		m.NodeList = []string{}
-		for _, node := range clusterNodes {
-			m.NodeList = append(m.NodeList, node.Name)
-		}
-	}
-
-	m.ClusterNodes = clusterNodes
-
+	m.ClusterNodes, m.DBName = nodes, nodes[0].DBName
 	return nil
 }
 
 func (m *MerkleTreeTask) Validate() error {
 	if err := m.validateCommon(); err != nil {
 		return err
+	}
+	if m.Mode == "diff" && len(m.ClusterNodes) < 2 {
+		return fmt.Errorf("mtree table-diff needs at least two nodes to compare, but %d node(s) were selected", len(m.ClusterNodes))
 	}
 	if m.Mode == "listen" {
 		return nil
@@ -2755,7 +2715,7 @@ func (m *MerkleTreeTask) DiffMtree() (err error) {
 		Summary: types.DiffSummary{
 			Schema:          m.Schema,
 			Table:           m.Table,
-			Nodes:           m.NodeList,
+			Nodes:           types.NodeNames(m.ClusterNodes),
 			MaxDiffRows:     m.MaxDiffRows,
 			StartTime:       time.Now().Format(time.RFC3339),
 			DiffRowsCount:   make(map[string]int),
@@ -2974,7 +2934,7 @@ func (m *MerkleTreeTask) resultManifest() utils.DiffResultManifest {
 		Table:        m.Table,
 		PrimaryKey:   m.Key,
 		Columns:      cols,
-		Nodes:        m.NodeList,
+		Nodes:        types.NodeNames(m.ClusterNodes),
 		Summary:      m.DiffResult.Summary,
 	}
 }

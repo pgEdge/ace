@@ -122,6 +122,16 @@ func blockmapLogLevel(ctx context.Context, cmd *cli.Command) (context.Context, e
 	return ctx, nil
 }
 
+// setBlockmapFlags writes the common options of cmd to task. A command that
+// always works on every node has no --nodes.
+func setBlockmapFlags(task *blockmap.Task, cmd *cli.Command) {
+	task.DBName = cmd.String("dbname")
+	if cmd.IsSet("nodes") {
+		task.Nodes = cmd.String("nodes")
+	}
+	task.QuietMode = cmd.Bool("quiet")
+}
+
 // newBlockmapTask returns a task with the common options of cmd.
 func newBlockmapTask(cmd *cli.Command, name string) (*blockmap.Task, error) {
 	clusterName, _, err := resolveClusterArg(name, "", "[cluster]", 0, cmd.Args().Slice())
@@ -130,9 +140,7 @@ func newBlockmapTask(cmd *cli.Command, name string) (*blockmap.Task, error) {
 	}
 	task := blockmap.NewTask()
 	task.ClusterName = clusterName
-	task.DBName = cmd.String("dbname")
-	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	setBlockmapFlags(task, cmd)
 	return task, nil
 }
 
@@ -219,6 +227,8 @@ func BlockmapTeardownTableCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// BlockmapCheckCLI checks the block lists of one table, or of every table with
+// a block list if the arguments name no table.
 func BlockmapCheckCLI(cmd *cli.Command) error {
 	clusterName, table, err := blockmapCheckArgs(cmd.Args().Slice())
 	if err != nil {
@@ -227,9 +237,7 @@ func BlockmapCheckCLI(cmd *cli.Command) error {
 	task := blockmap.NewTask()
 	task.ClusterName = clusterName
 	task.QualifiedTableName = table
-	task.DBName = cmd.String("dbname")
-	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	setBlockmapFlags(task, cmd)
 	if err := task.Check(); err != nil {
 		return fmt.Errorf("error during blockmap check: %w", err)
 	}
@@ -266,9 +274,7 @@ func newBlockmapTableTask(cmd *cli.Command, name string) (*blockmap.Task, error)
 	task := blockmap.NewTask()
 	task.ClusterName = clusterName
 	task.QualifiedTableName = positional[0]
-	task.DBName = cmd.String("dbname")
-	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	setBlockmapFlags(task, cmd)
 	return task, nil
 }
 
