@@ -12,11 +12,13 @@
 package diff
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -508,6 +510,45 @@ func TestValidate_MoreThanThreeNodes(t *testing.T) {
 		if len(sd.ClusterNodes) != len(names) {
 			t.Errorf("schema-diff --nodes %s selected %d node(s), want %d", nodes, len(sd.ClusterNodes), len(names))
 		}
+	}
+}
+
+// TestTableSetKeepsSelectedNodes verifies that a run that compares many tables
+// reads the cluster configuration once: after the nodes are selected, the
+// comparison of a table works with them also when the configuration is gone.
+// Nothing listens on the address of the nodes, so this comparison ends with a
+// connection error. A run of a schedule selects its nodes again.
+func TestTableSetKeepsSelectedNodes(t *testing.T) {
+	service := filepath.Join(t.TempDir(), "pg_service.conf")
+	content := "[twonode.n1]\nhost=127.0.0.1\nport=1\ndbname=one\nuser=ace\n" +
+		"[twonode.n2]\nhost=127.0.0.1\nport=1\ndbname=two\nuser=ace\n"
+	if err := os.WriteFile(service, []byte(content), 0o600); err != nil {
+		t.Fatalf("write service file: %v", err)
+	}
+	t.Setenv("ACE_PGSERVICEFILE", service)
+
+	task := NewSchemaDiffTask()
+	task.ClusterName = "twonode"
+	task.SchemaName = "public"
+	task.Nodes = "all"
+	task.UseBlockLists = true
+	if err := task.selectNodes("schema-diff"); err != nil {
+		t.Fatalf("selectNodes: %v", err)
+	}
+	if err := os.WriteFile(service, nil, 0o600); err != nil {
+		t.Fatalf("clear service file: %v", err)
+	}
+
+	table := task.newTableDiff("public.t1")
+	err := task.diffTable(table)
+	if err == nil || !strings.Contains(err.Error(), "on node n1") {
+		t.Fatalf("diffTable = %v, want an error from node n1", err)
+	}
+	if got := types.NodeNames(table.ClusterNodes); !slices.Equal(got, []string{"n1", "n2"}) {
+		t.Fatalf("nodes of the table = %v, want n1 and n2", got)
+	}
+	if clone := task.CloneForSchedule(context.Background()); clone.ClusterNodes != nil {
+		t.Fatalf("a run of a schedule starts with the nodes %v, want none", types.NodeNames(clone.ClusterNodes))
 	}
 }
 

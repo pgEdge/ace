@@ -89,8 +89,7 @@ func narrowWithBlockmap(task *TableDiffTask) (string, bool, []string, error) {
 	}
 	bm := blockmap.NewTask()
 	bm.ClusterName = task.ClusterName
-	bm.DBName = task.DBName
-	bm.Nodes = task.Nodes
+	bm.ClusterNodes = task.ClusterNodes
 	bm.QualifiedTableName = task.QualifiedTableName
 	bm.MaxConnections = task.MaxConnections
 	bm.Ctx = task.Ctx

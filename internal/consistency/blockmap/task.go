@@ -183,10 +183,14 @@ func NewTask() *Task {
 
 // validateCommon reads the cluster and keeps the nodes of the task in
 // ClusterNodes. It returns an error if a command that changes the structure
-// does not work on every active node of the cluster.
+// does not work on every active node of the cluster. table-diff can give the
+// nodes that it has already selected in ClusterNodes.
 func (t *Task) validateCommon() error {
 	if t.ClusterName == "" {
 		return fmt.Errorf("cluster_name is a required argument")
+	}
+	if t.command == "table-diff" && len(t.ClusterNodes) > 0 {
+		return nil
 	}
 	nodes, others, err := utils.SelectNodes(t.ClusterName, t.DBName, t.Nodes)
 	if err != nil {
