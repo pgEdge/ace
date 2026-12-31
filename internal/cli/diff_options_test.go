@@ -98,6 +98,17 @@ func TestFlagsForAllDiffOptions(t *testing.T) {
 	checkFlags(t, "repset-diff", tableSetOptions)
 }
 
+// With --debug, --quiet has no effect on the options either.
+func TestDebugCancelsQuiet(t *testing.T) {
+	for _, name := range []string{"table-diff", "schema-diff", "repset-diff"} {
+		readFlags(t, name, []string{"--quiet", "--debug"}, func(cmd *cli.Command) {
+			opts, err := diffOptions(cmd)
+			require.NoError(t, err)
+			require.False(t, opts.QuietMode, name)
+		})
+	}
+}
+
 // A time limit that is not given comes from ace.yaml, and 0 means no limit.
 func TestTimeoutFlags(t *testing.T) {
 	readFlags(t, "table-diff", []string{"--run-timeout=0"}, func(cmd *cli.Command) {

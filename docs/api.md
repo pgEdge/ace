@@ -39,7 +39,7 @@ Compares a table between nodes and generates a diff report.
 | `--run-timeout`        |       | Seconds for the diff of one table (0 = no limit; default from `table_diff.run_timeout`) | 0       |
 | `--slicer`             |       | How to cut the table into blocks: `auto`, `cutter` or `sample`      | auto    |
 | `--override-block-size`| `-B`  | Allow block sizes outside `ace.yaml` guardrails                     | false   |
-| `--quiet`              | `-q`  | Suppress progress output                                            | false   |
+| `--quiet`              | `-q`  | Log only warnings and errors                                        | false   |
 | `--debug`              | `-v`  | Enable debug logging                                                | false   |
 | `--schedule`           | `-S`  | Run the diff repeatedly on a timer (requires `--every`)             | false   |
 | `--every`              | `-e`  | Go duration string (e.g., `30m`, `2h`) used with `--schedule`       |         |
@@ -84,7 +84,7 @@ Repairs table inconsistencies using a diff file.
 | `--bidirectional`   | `-Z`  | Perform insert-only repairs in both directions                       | false   |
 | `--fire-triggers`   | `-t`  | Fire triggers during repairs                                         | false   |
 | `--preserve-origin` |       | Keep the origin and commit timestamp of the source rows, where possible | false   |
-| `--quiet`           | `-q`  | Suppress output                                                      | false   |
+| `--quiet`           | `-q`  | Log only warnings and errors                                         | false   |
 | `--debug`           | `-v`  | Enable debug logging                                                 | false   |
 
 **Example:**
@@ -118,7 +118,7 @@ Re-runs a diff from a file to check for persistent differences.
 | `--dbname`            | `-d`  | Name of the database                                               |         |
 | `--nodes`             | `-n`  | Nodes to include in the diff (comma-separated, or "all")           | all     |
 | `--run-timeout`       |       | Seconds for the whole rerun (0 = no limit; default from `table_diff.run_timeout`) | 0       |
-| `--quiet`             | `-q`  | Suppress output                                                    | false   |
+| `--quiet`             | `-q`  | Log only warnings and errors                                       | false   |
 | `--debug`             | `-v`  | Enable debug logging                                               | false   |
 
 
@@ -159,7 +159,7 @@ Compares schemas across nodes in a pgEdge cluster. By default, `schema-diff` per
 | `--run-timeout`        |       | Seconds for the diff of each table (0 = no limit; default from `table_diff.run_timeout`) | 0       |
 | `--slicer`             |       | How to cut each table into blocks: `auto`, `cutter` or `sample`         | auto    |
 | `--override-block-size`| `-B`  | Allow block sizes outside `ace.yaml` guardrails                         | false   |
-| `--quiet`              | `-q`  | Suppress progress output                                                | false   |
+| `--quiet`              | `-q`  | Log only warnings and errors                                            | false   |
 | `--debug`              | `-v`  | Enable debug logging                                                    | false   |
 | `--schedule`           | `-S`  | Run the diff repeatedly on a timer (requires `--every`)                 | false   |
 | `--every`              | `-e`  | Go duration string (e.g., `24h`) used with `--schedule`; not valid with `--ddl-only` |         |
@@ -206,7 +206,7 @@ Performs a `table-diff` on every table in a replication set and reports differen
 | `--run-timeout`         |       | Seconds for the diff of each table (0 = no limit; default from `table_diff.run_timeout`) | 0       |
 | `--slicer`              |       | How to cut each table into blocks: `auto`, `cutter` or `sample`             | auto    |
 | `--override-block-size` | `-B`  | Allow block sizes outside `ace.yaml` guardrails                             | false   |
-| `--quiet`               | `-q`  | Suppress output                                                             | false   |
+| `--quiet`               | `-q`  | Log only warnings and errors                                                | false   |
 | `--debug`               | `-v`  | Enable debug logging                                                        | false   |
 | `--schedule`            | `-S`  | Run the replication-set diff repeatedly on a timer (requires `--every`)     | false   |
 | `--every`               | `-e`  | Go duration string (e.g., `4h`) used with `--schedule`                      |         |
@@ -240,7 +240,7 @@ Compares spock metadata across cluster nodes.
 | `--dbname`   | `-d`  | Name of the database              |         |
 | `--nodes`    | `-n`  | Nodes to include in the diff      | all     |
 | `--output`   | `-o`  | Output format                     | json    |
-| `--quiet`    | `-q`  | Suppress output                   | false   |
+| `--quiet`    | `-q`  | Log only warnings and errors      | false   |
 | `--debug`    | `-v`  | Enable debug logging              | false   |
 
 
@@ -277,7 +277,7 @@ Initialises the required database objects for Merkle tree operations on all node
 |------------|-------|--------------------------------------------------|---------|
 | `--dbname` | `-d`  | Name of the database                             |         |
 | `--nodes`  | `-n`  | Nodes to include (comma-separated, or "all")     | all     |
-| `--quiet`  | `-q`  | Suppress output                                  | false   |
+| `--quiet`  | `-q`  | Log only warnings and errors                     | false   |
 | `--debug`  | `-v`  | Enable debug logging                             | false   |
 
 **Example:**
@@ -311,7 +311,7 @@ Builds a Merkle tree for a specific table on all nodes in the cluster. This comm
 | `--analyse`             | `-a`  | Run `ANALYZE` on the table on every node before building the tree     | false   |
 | `--write-ranges`        | `-w`  | Write the calculated block ranges to a JSON file                      | false   |
 | `--ranges-file`         | `-k`  | Path to a file with pre-computed block ranges to use for the build    |         |
-| `--quiet`               | `-q`  | Suppress output                                                       | false   |
+| `--quiet`               | `-q`  | Log only warnings and errors                                          | false   |
 | `--debug`               | `-v`  | Enable debug logging                                                  | false   |
 
 **Example:**
@@ -342,7 +342,7 @@ Compares the Merkle trees of a table across nodes to find inconsistencies. It ge
 | `--max-connections` | `-M` | Maximum database connections per node (0 = `mtree.max_connections`, else derived from ratio) | 0 |
 | `--output`        | `-o`  | Report to write next to the result directory (`none`, `json` or `html`) | none    |
 | `--skip-cdc`      | `-U`  | Skip CDC processing (only rehash dirty blocks and compare)            | false   |
-| `--quiet`         | `-q`  | Suppress output                                                        | false   |
+| `--quiet`         | `-q`  | Log only warnings and errors                                           | false   |
 | `--debug`         | `-v`  | Enable debug logging                                                   | false   |
 
 
@@ -375,7 +375,7 @@ Manually triggers an update of a Merkle tree for a table using the captured chan
 | `--max-cpu-ratio` | `-m`  | Share of host CPUs used as workers per node      | 0.5     |
 | `--max-connections` | `-M` | Max DB connections per node (0 = `mtree.max_connections`, else derived from ratio) | 0 |
 | `--rebalance`     | `-l`  | Rebalance the tree by merging small blocks       | false   |
-| `--quiet`         | `-q`  | Suppress output                                  | false   |
+| `--quiet`         | `-q`  | Log only warnings and errors                     | false   |
 | `--debug`         | `-v`  | Enable debug logging                             | false   |
 
 
@@ -403,7 +403,7 @@ Starts a long-running process that listens for database changes via CDC and auto
 |------------|-------|----------------------------------------------|---------|
 | `--dbname` | `-d`  | Name of the database                         |         |
 | `--nodes`  | `-n`  | Nodes to include (comma-separated, or "all") | all     |
-| `--quiet`  | `-q`  | Suppress output                              | false   |
+| `--quiet`  | `-q`  | Log only warnings and errors                 | false   |
 | `--debug`  | `-v`  | Enable debug logging                         | false   |
 
 **Example:**
@@ -430,7 +430,7 @@ Removes all database objects associated with a Merkle tree for a specific table.
 |------------|-------|----------------------------------------------|---------|
 | `--dbname` | `-d`  | Name of the database                         |         |
 | `--nodes`  | `-n`  | Nodes to include (comma-separated, or "all") | all     |
-| `--quiet`  | `-q`  | Suppress output                              | false   |
+| `--quiet`  | `-q`  | Log only warnings and errors                 | false   |
 | `--debug`  | `-v`  | Enable debug logging                         | false   |
 
 **Example:**
@@ -460,7 +460,7 @@ Before it changes any node, teardown looks for other mtree commands on every nod
 | `--force`  |       | Do not take the tables first: remove the trees even if other ACE commands work with them | false |
 | `--dbname` | `-d`  | Name of the database                         |         |
 | `--nodes`  | `-n`  | Nodes to include (comma-separated, or "all") | all     |
-| `--quiet`  | `-q`  | Suppress output                              | false   |
+| `--quiet`  | `-q`  | Log only warnings and errors                 | false   |
 | `--debug`  | `-v`  | Enable debug logging                         | false   |
 
 

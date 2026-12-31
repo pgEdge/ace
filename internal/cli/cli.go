@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
 	"github.com/pgedge/ace/internal/api/http"
 	"github.com/pgedge/ace/internal/consistency/diff"
@@ -46,6 +45,14 @@ var defaultConfigYAML string
 //go:embed default_pg_service.conf
 var defaultPgServiceConf string
 
+// tableDiffCommand returns the table-diff command with the given usage text.
+func tableDiffCommand(usage string, flags []cli.Flag) *cli.Command {
+	c := subcommand("table-diff", usage, tableArgs, flags, TableDiffCLI)
+	c.Description = "A tool for comparing tables between PostgreSQL databases " +
+		"and detecting data inconsistencies"
+	return c
+}
+
 // SetupCLI builds the ace command with all its subcommands and flags.
 func SetupCLI(version string) *cli.Command {
 	// Use -V for version, so -v stays reserved for the debug/verbose flag on
@@ -54,6 +61,17 @@ func SetupCLI(version string) *cli.Command {
 		Name:    "version",
 		Aliases: []string{"V"},
 		Usage:   "print the version",
+	}
+
+	quietFlag := &cli.BoolFlag{
+		Name:    "quiet",
+		Aliases: []string{"q"},
+		Usage:   "Log only warnings and errors",
+	}
+	debugFlag := &cli.BoolFlag{
+		Name:    "debug",
+		Aliases: []string{"v"},
+		Usage:   "Enable debug logging",
 	}
 
 	commonFlags := []cli.Flag{
@@ -69,18 +87,8 @@ func SetupCLI(version string) *cli.Command {
 			Usage:   "Nodes to include in the diff (default: all)",
 			Value:   "all",
 		},
-		&cli.BoolFlag{
-			Name:    "quiet",
-			Aliases: []string{"q"},
-			Usage:   "Whether to suppress output",
-			Value:   false,
-		},
-		&cli.BoolFlag{
-			Name:    "debug",
-			Aliases: []string{"v"},
-			Usage:   "Enable debug logging",
-			Value:   false,
-		},
+		quietFlag,
+		debugFlag,
 	}
 
 	runTimeoutFlag := &cli.IntFlag{
@@ -240,18 +248,8 @@ func SetupCLI(version string) *cli.Command {
 			Usage: "Max characters of a value in the HTML report (0 = use max_html_value_length from config, default 1024)",
 			Value: 0,
 		},
-		&cli.BoolFlag{
-			Name:    "quiet",
-			Aliases: []string{"q"},
-			Usage:   "Whether to suppress output",
-			Value:   false,
-		},
-		&cli.BoolFlag{
-			Name:    "debug",
-			Aliases: []string{"v"},
-			Usage:   "Enable debug logging",
-			Value:   false,
-		},
+		quietFlag,
+		debugFlag,
 	}
 
 	tableRerunFlags := append(commonFlags, rerunOnlyFlags...)
@@ -549,7 +547,24 @@ func SetupCLI(version string) *cli.Command {
 		},
 	}
 
-	app := &cli.Command{
+	startFlags := []cli.Flag{
+		debugFlag,
+		&cli.StringFlag{
+			Name:    "component",
+			Aliases: []string{"C"},
+			Usage:   "Component to start: scheduler, api, or all",
+			Value:   "all",
+		},
+	}
+	serverFlags := []cli.Flag{debugFlag}
+
+	diffReport := subcommand("diff-report", "Build the HTML or JSON report of a finished diff from its result directory",
+		"", diffReportFlags, DiffReportCLI)
+	diffReport.Description = "Reads the result directory of table-diff, table-rerun, mtree table-diff, repset-diff " +
+		"or schema-diff and writes the report next to it. A report that is already there is replaced. " +
+		"No database connection is needed."
+
+	return &cli.Command{
 		Name:    "ace",
 		Usage:   "ACE - Active Consistency Engine",
 		Version: version,
@@ -563,403 +578,53 @@ func SetupCLI(version string) *cli.Command {
 				Name:  "config",
 				Usage: "Manage ACE configuration files",
 				Commands: []*cli.Command{
-					{
-						Name:   "init",
-						Usage:  "Create a default ace.yaml file",
-						Flags:  configInitFlags,
-						Action: ConfigInitCLI,
-					},
+					subcommand("init", "Create a default ace.yaml file", "", configInitFlags, ConfigInitCLI),
 				},
 			},
-			{
-				Name:  "start",
-				Usage: "Start the ACE scheduler for configured jobs",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{
-						Name:    "debug",
-						Aliases: []string{"v"},
-						Usage:   "Enable debug logging",
-					},
-					&cli.StringFlag{
-						Name:    "component",
-						Aliases: []string{"C"},
-						Usage:   "Component to start: scheduler, api, or all",
-						Value:   "all",
-					},
-				},
-				Action: StartSchedulerCLI,
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:  "server",
-				Usage: "Run the ACE REST API server",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{
-						Name:    "debug",
-						Aliases: []string{"v"},
-						Usage:   "Enable debug logging",
-					},
-				},
-				Action: StartAPIServerCLI,
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
+			subcommand("start", "Start the ACE scheduler for configured jobs", "", startFlags, StartSchedulerCLI),
+			subcommand("server", "Run the ACE REST API server", "", serverFlags, StartAPIServerCLI),
 			{
 				Name:  "cluster",
 				Usage: "Manage ACE cluster service definitions",
 				Commands: []*cli.Command{
-					{
-						Name:   "init",
-						Usage:  "Create a sample pg_service.conf file",
-						Flags:  clusterInitFlags,
-						Action: ClusterInitCLI,
-					},
+					subcommand("init", "Create a sample pg_service.conf file", "", clusterInitFlags, ClusterInitCLI),
 				},
 			},
-			{
-				Name:      "table-diff",
-				Usage:     "Compare tables between PostgreSQL databases",
-				ArgsUsage: "[cluster] <table>",
-				Description: "A tool for comparing tables between PostgreSQL databases " +
-					"and detecting data inconsistencies",
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					argsLen := cmd.Args().Len()
-					if argsLen == 0 {
-						return fmt.Errorf("missing required argument for table-diff: needs <table>")
-					}
-					if argsLen > 2 {
-						return fmt.Errorf("unexpected arguments for table-diff (usage: [cluster] <table>)")
-					}
-					return TableDiffCLI(cmd)
-				},
-				Flags: tableDiffFlags,
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:      "table-rerun",
-				Usage:     "Re-run a diff from a file to check for persistent differences",
-				ArgsUsage: "[cluster]",
-				Flags:     tableRerunFlags,
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					if cmd.Args().Len() > 1 {
-						return fmt.Errorf("unexpected arguments for table-rerun (usage: [cluster])")
-					}
-					return TableRerunCLI(cmd)
-				},
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:  "diff-report",
-				Usage: "Build the HTML or JSON report of a finished diff from its result directory",
-				Description: "Reads the result directory of table-diff, table-rerun, mtree table-diff, repset-diff " +
-					"or schema-diff and writes the report next to it. A report that is already there is replaced. " +
-					"No database connection is needed.",
-				Flags: diffReportFlags,
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					if cmd.Args().Len() > 0 {
-						return fmt.Errorf("unexpected arguments for diff-report (usage: --diff-file <path>)")
-					}
-					return DiffReportCLI(cmd)
-				},
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					switch {
-					case cmd.Bool("debug"):
-						logger.SetLevel(log.DebugLevel)
-					case cmd.Bool("quiet"):
-						logger.SetLevel(log.WarnLevel)
-					default:
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:      "table-repair",
-				Usage:     "Repair table inconsistencies based on a diff file",
-				ArgsUsage: "[cluster] <table>",
-				Flags:     tableRepairFlags,
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					argsLen := cmd.Args().Len()
-					if argsLen == 0 {
-						return fmt.Errorf("missing required argument for table-repair: needs <table>")
-					}
-					if argsLen > 2 {
-						return fmt.Errorf("unexpected arguments for table-repair (usage: [cluster] <table>)")
-					}
-					return TableRepairCLI(cmd)
-				},
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:      "spock-diff",
-				Usage:     "Compare spock metadata across cluster nodes",
-				ArgsUsage: "[cluster]",
-				Flags:     spockDiffFlags,
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					if cmd.Args().Len() > 1 {
-						return fmt.Errorf("unexpected arguments for spock-diff (usage: [cluster])")
-					}
-					return SpockDiffCLI(cmd)
-				},
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:      "schema-diff",
-				Usage:     "Compare schemas across cluster nodes",
-				ArgsUsage: "[cluster] <schema>",
-				Flags:     schemaDiffFlags,
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					argsLen := cmd.Args().Len()
-					if argsLen == 0 {
-						return fmt.Errorf("missing required argument for schema-diff: needs <schema>")
-					}
-					if argsLen > 2 {
-						return fmt.Errorf("unexpected arguments for schema-diff (usage: [cluster] <schema>)")
-					}
-					return SchemaDiffCLI(cmd)
-				},
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			{
-				Name:      "repset-diff",
-				Usage:     "Compare replication sets across cluster nodes",
-				ArgsUsage: "[cluster] <repset>",
-				Flags:     repsetDiffFlags,
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					argsLen := cmd.Args().Len()
-					if argsLen == 0 {
-						return fmt.Errorf("missing required argument for repset-diff: needs <repset>")
-					}
-					if argsLen > 2 {
-						return fmt.Errorf("unexpected arguments for repset-diff (usage: [cluster] <repset>)")
-					}
-					return RepsetDiffCLI(cmd)
-				},
-				Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-					if cmd.Bool("debug") {
-						logger.SetLevel(log.DebugLevel)
-					} else {
-						logger.SetLevel(log.InfoLevel)
-					}
-					return ctx, nil
-				},
-			},
-			blockmapCommand(commonFlags),
+			tableDiffCommand("Compare tables between PostgreSQL databases", tableDiffFlags),
+			subcommand("table-rerun", "Re-run a diff from a file to check for persistent differences",
+				clusterArgs, tableRerunFlags, TableRerunCLI),
+			diffReport,
+			subcommand("table-repair", "Repair table inconsistencies based on a diff file",
+				tableArgs, tableRepairFlags, TableRepairCLI),
+			subcommand("spock-diff", "Compare spock metadata across cluster nodes",
+				clusterArgs, spockDiffFlags, SpockDiffCLI),
+			subcommand("schema-diff", "Compare schemas across cluster nodes",
+				"[cluster] <schema>", schemaDiffFlags, SchemaDiffCLI),
+			subcommand("repset-diff", "Compare replication sets across cluster nodes",
+				"[cluster] <repset>", repsetDiffFlags, RepsetDiffCLI),
+			blockmapCommand(commonFlags, tableDiffFlags),
 			{
 				Name:  "mtree",
 				Usage: "Merkle tree operations",
 				Commands: []*cli.Command{
-					{
-						Name:      "init",
-						Usage:     "Initialise Merkle tree replication for a cluster",
-						ArgsUsage: "[cluster]",
-						Flags:     commonFlags,
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							if cmd.Args().Len() > 1 {
-								return fmt.Errorf("unexpected arguments for mtree init (usage: [cluster])")
-							}
-							return MtreeInitCLI(cmd)
-						},
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
-					{
-						Name:      "listen",
-						Usage:     "Listen for changes and update Merkle trees",
-						ArgsUsage: "[cluster]",
-						Flags:     commonFlags,
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							if cmd.Args().Len() > 1 {
-								return fmt.Errorf("unexpected arguments for mtree listen (usage: [cluster])")
-							}
-							return MtreeListenCLI(cmd)
-						},
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
-					{
-						Name:      "teardown",
-						Usage:     "Teardown Merkle tree replication for a cluster",
-						ArgsUsage: "[cluster]",
-						Flags:     mtreeTeardownFlags,
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							if cmd.Args().Len() > 1 {
-								return fmt.Errorf("unexpected arguments for mtree teardown (usage: [cluster])")
-							}
-							return MtreeTeardownCLI(cmd)
-						},
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
-					{
-						Name:      "teardown-table",
-						Usage:     "Teardown Merkle tree objects for a specific table",
-						ArgsUsage: "[cluster] <table>",
-						Flags:     commonFlags,
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							argsLen := cmd.Args().Len()
-							if argsLen == 0 {
-								return fmt.Errorf("missing required argument for mtree teardown-table: needs <table>")
-							}
-							if argsLen > 2 {
-								return fmt.Errorf("unexpected arguments for mtree teardown-table (usage: [cluster] <table>)")
-							}
-							return MtreeTeardownTableCLI(cmd)
-						},
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
-					{
-						Name:      "build",
-						Usage:     "Build a new Merkle tree for a table",
-						ArgsUsage: "[cluster] <table>",
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							argsLen := cmd.Args().Len()
-							if argsLen == 0 {
-								return fmt.Errorf("missing required argument for mtree build: needs <table>")
-							}
-							if argsLen > 2 {
-								return fmt.Errorf("unexpected arguments for mtree build (usage: [cluster] <table>)")
-							}
-							return MtreeBuildCLI(cmd)
-						},
-						Flags: mtreeBuildFlags,
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
-					{
-						Name:      "update",
-						Usage:     "Update an existing Merkle tree for a table",
-						ArgsUsage: "[cluster] <table>",
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							argsLen := cmd.Args().Len()
-							if argsLen == 0 {
-								return fmt.Errorf("missing required argument for mtree update: needs <table>")
-							}
-							if argsLen > 2 {
-								return fmt.Errorf("unexpected arguments for mtree update (usage: [cluster] <table>)")
-							}
-							return MtreeUpdateCLI(cmd)
-						},
-						Flags: mtreeUpdateFlags,
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
-					{
-						Name:      "table-diff",
-						Usage:     "Use Merkle Trees for performing table-diff",
-						ArgsUsage: "[cluster] <table>",
-						Action: func(_ context.Context, cmd *cli.Command) error {
-							argsLen := cmd.Args().Len()
-							if argsLen == 0 {
-								return fmt.Errorf("missing required argument for mtree diff: needs <table>")
-							}
-							if argsLen > 2 {
-								return fmt.Errorf("unexpected arguments for mtree diff (usage: [cluster] <table>)")
-							}
-							return MtreeDiffCLI(cmd)
-						},
-						Flags: mtreeDiffFlags,
-						Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-							if cmd.Bool("debug") {
-								logger.SetLevel(log.DebugLevel)
-							} else {
-								logger.SetLevel(log.InfoLevel)
-							}
-							return ctx, nil
-						},
-					},
+					subcommand("init", "Initialise Merkle tree replication for a cluster",
+						clusterArgs, commonFlags, MtreeInitCLI),
+					subcommand("listen", "Listen for changes and update Merkle trees",
+						clusterArgs, commonFlags, MtreeListenCLI),
+					subcommand("teardown", "Teardown Merkle tree replication for a cluster",
+						clusterArgs, mtreeTeardownFlags, MtreeTeardownCLI),
+					subcommand("teardown-table", "Teardown Merkle tree objects for a specific table",
+						tableArgs, commonFlags, MtreeTeardownTableCLI),
+					subcommand("build", "Build a new Merkle tree for a table",
+						tableArgs, mtreeBuildFlags, MtreeBuildCLI),
+					subcommand("update", "Update an existing Merkle tree for a table",
+						tableArgs, mtreeUpdateFlags, MtreeUpdateCLI),
+					subcommand("table-diff", "Use Merkle Trees for performing table-diff",
+						tableArgs, mtreeDiffFlags, MtreeDiffCLI),
 				},
 			},
 		},
 	}
-
-	addBlockmapTableDiff(app)
-	return app
 }
 
 func initTemplateFile(cmd *cli.Command, content string, defaultPath string, label string, perm os.FileMode) error {
@@ -1018,11 +683,13 @@ func initTemplateFile(cmd *cli.Command, content string, defaultPath string, labe
 	return nil
 }
 
-func ConfigInitCLI(_ context.Context, cmd *cli.Command) error {
+// ConfigInitCLI writes the default ace.yaml, or prints it with --stdout.
+func ConfigInitCLI(cmd *cli.Command) error {
 	return initTemplateFile(cmd, defaultConfigYAML, "ace.yaml", "config file", 0o644)
 }
 
-func ClusterInitCLI(_ context.Context, cmd *cli.Command) error {
+// ClusterInitCLI writes a sample pg_service.conf, or prints it with --stdout.
+func ClusterInitCLI(cmd *cli.Command) error {
 	return initTemplateFile(cmd, defaultPgServiceConf, "pg_service.conf", "pg service file", 0o600)
 }
 
@@ -1091,7 +758,7 @@ func diffOptions(cmd *cli.Command) (diff.DiffOptions, error) {
 		CompareUnitSize:   cmd.Int("compare-unit-size"),
 		TableFilter:       cmd.String("table-filter"),
 		Output:            cmd.String("output"),
-		QuietMode:         cmd.Bool("quiet"),
+		QuietMode:         isQuiet(cmd),
 	}, nil
 }
 
@@ -1149,8 +816,7 @@ func runOnSchedule(ctx context.Context, cmd *cli.Command, name string, validate 
 // in progress fails with the signal in its logged error, and the command
 // ends without an error.
 func TableDiffCLI(cmd *cli.Command) (err error) {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("table-diff", "<table>", "[cluster] <table>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1162,7 +828,7 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 
 	task := diff.NewTableDiffCmd()
 	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
+	task.QualifiedTableName = target
 	task.Nodes = cmd.String("nodes")
 	task.DiffOptions = opts
 	task.TableDiffOptions = tableDiffOptions(cmd)
@@ -1197,9 +863,9 @@ func TableDiffCLI(cmd *cli.Command) (err error) {
 	return diff.Run(task)
 }
 
+// MtreeInitCLI prepares the nodes for Merkle trees.
 func MtreeInitCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, _, err := resolveClusterArg("mtree init", "", "[cluster]", 0, args)
+	clusterName, _, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1207,7 +873,7 @@ func MtreeInitCLI(cmd *cli.Command) error {
 	task.ClusterName = clusterName
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.Mode = "init"
 	task.Ctx = context.Background()
 
@@ -1218,9 +884,10 @@ func MtreeInitCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// MtreeListenCLI keeps the trees of the tracked tables fresh until a signal or
+// an error on a node stops it.
 func MtreeListenCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, _, err := resolveClusterArg("mtree listen", "", "[cluster]", 0, args)
+	clusterName, _, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1228,7 +895,7 @@ func MtreeListenCLI(cmd *cli.Command) error {
 	task.ClusterName = clusterName
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.Mode = "listen"
 	task.Ctx = context.Background()
 
@@ -1319,9 +986,9 @@ func listenAll(ctx context.Context, nodes []types.Node, listen func(context.Cont
 	return errors.Join(errs...)
 }
 
+// MtreeTeardownCLI removes everything that mtree has on the nodes.
 func MtreeTeardownCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, _, err := resolveClusterArg("mtree teardown", "", "[cluster]", 0, args)
+	clusterName, _, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1329,7 +996,7 @@ func MtreeTeardownCLI(cmd *cli.Command) error {
 	task.ClusterName = clusterName
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.Mode = "teardown"
 	task.Force = cmd.Bool("force")
 	task.Ctx = context.Background()
@@ -1341,18 +1008,18 @@ func MtreeTeardownCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// MtreeTeardownTableCLI removes the Merkle tree of a table.
 func MtreeTeardownTableCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("mtree teardown-table", "<table>", "[cluster] <table>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
 	task := mtree.NewMerkleTreeTask()
 	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
+	task.QualifiedTableName = target
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.Mode = "teardown-table"
 	task.Ctx = context.Background()
 
@@ -1363,9 +1030,9 @@ func MtreeTeardownTableCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// MtreeBuildCLI builds the Merkle tree of a table on the nodes.
 func MtreeBuildCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("mtree build", "<table>", "[cluster] <table>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1377,10 +1044,10 @@ func MtreeBuildCLI(cmd *cli.Command) error {
 
 	task := mtree.NewMerkleTreeTask()
 	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
+	task.QualifiedTableName = target
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.BlockSize = int(blockSizeInt)
 	task.MaxCpuRatio = cmd.Float64("max-cpu-ratio")
 	task.MaxConnections = cmd.Int("max-connections")
@@ -1406,18 +1073,18 @@ func MtreeBuildCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// MtreeUpdateCLI makes the Merkle tree of a table fresh on the nodes.
 func MtreeUpdateCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("mtree update", "<table>", "[cluster] <table>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
 	task := mtree.NewMerkleTreeTask()
 	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
+	task.QualifiedTableName = target
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.MaxCpuRatio = cmd.Float64("max-cpu-ratio")
 	task.MaxConnections = cmd.Int("max-connections")
 	task.Rebalance = cmd.Bool("rebalance")
@@ -1443,21 +1110,20 @@ func MtreeUpdateCLI(cmd *cli.Command) error {
 // MtreeDiffCLI compares the Merkle trees of a table on the nodes and writes
 // the summary of the run.
 func MtreeDiffCLI(cmd *cli.Command) (err error) {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("mtree diff", "<table>", "[cluster] <table>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
 	task := mtree.NewMerkleTreeTask()
-	run := startRun(commandName(cmd), positional[0], tableFacts(task), func(start time.Time) string {
-		return tableResultBase(task.ResultBase(), positional[0], start)
+	run := startRun(commandName(cmd), target, tableFacts(task), func(start time.Time) string {
+		return tableResultBase(task.ResultBase(), target, start)
 	})
 	defer run.finish(&err)
 	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
+	task.QualifiedTableName = target
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.MaxCpuRatio = cmd.Float64("max-cpu-ratio")
 	task.MaxConnections = cmd.Int("max-connections")
 	task.Output = cmd.String("output")
@@ -1487,8 +1153,7 @@ func MtreeDiffCLI(cmd *cli.Command) (err error) {
 // TableRerunCLI compares again the rows listed in a diff file. SIGINT or
 // SIGTERM stops it, and the error then names the signal.
 func TableRerunCLI(cmd *cli.Command) (err error) {
-	args := cmd.Args().Slice()
-	clusterName, _, err := resolveClusterArg("table-rerun", "", "[cluster]", 0, args)
+	clusterName, _, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1507,7 +1172,7 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 	task.Output = cmd.String("output")
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.RunTimeout = timeoutFlag(cmd, "run-timeout")
 	if err := task.CheckRerunOptions(config.Get()); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
@@ -1528,6 +1193,9 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 // result directory. A limit of the HTML report of 0 is taken from the
 // table_diff section of the config file, and then from the defaults.
 func DiffReportCLI(cmd *cli.Command) error {
+	if cmd.Args().Len() > 0 {
+		return fmt.Errorf("unexpected arguments for diff-report (usage: --diff-file <path>)")
+	}
 	format := strings.ToLower(strings.TrimSpace(cmd.String("format")))
 	if format != utils.DiffOutputHTML && format != utils.DiffOutputJSON {
 		return fmt.Errorf("invalid --format %q: use html or json", cmd.String("format"))
@@ -1576,21 +1244,21 @@ func DiffReportCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// TableRepairCLI repairs a table from the result of a diff.
 func TableRepairCLI(cmd *cli.Command) error {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("table-repair", "<table>", "[cluster] <table>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
 	task := repair.NewTableRepairTask()
 	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
+	task.QualifiedTableName = target
 	task.DiffFilePath = cmd.String("diff-file")
 	task.RepairPlanPath = cmd.String("repair-plan")
 	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
 	task.SourceOfTruth = cmd.String("source-of-truth")
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 	task.Ctx = context.Background()
 
 	task.DryRun = cmd.Bool("dry-run")
@@ -1622,8 +1290,7 @@ func TableRepairCLI(cmd *cli.Command) error {
 // SpockDiffCLI compares the Spock configuration of the nodes and writes the
 // summary of the run.
 func SpockDiffCLI(cmd *cli.Command) (err error) {
-	args := cmd.Args().Slice()
-	clusterName, _, err := resolveClusterArg("spock-diff", "", "[cluster]", 0, args)
+	clusterName, _, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1652,8 +1319,7 @@ func SpockDiffCLI(cmd *cli.Command) (err error) {
 // in progress fails with the signal in its logged error, and the command
 // ends without an error.
 func SchemaDiffCLI(cmd *cli.Command) (err error) {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("schema-diff", "<schema>", "[cluster] <schema>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1664,7 +1330,7 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 
 	task := diff.NewSchemaDiffTask()
 	task.ClusterName = clusterName
-	task.SchemaName = positional[0]
+	task.SchemaName = target
 	task.Nodes = cmd.String("nodes")
 	task.DiffOptions = opts
 	task.TableSetOptions = tableSetOptions(cmd)
@@ -1697,8 +1363,7 @@ func SchemaDiffCLI(cmd *cli.Command) (err error) {
 // in progress fails with the signal in its logged error, and the command
 // ends without an error.
 func RepsetDiffCLI(cmd *cli.Command) (err error) {
-	args := cmd.Args().Slice()
-	clusterName, positional, err := resolveClusterArg("repset-diff", "<repset>", "[cluster] <repset>", 1, args)
+	clusterName, target, err := clusterAndTarget(cmd)
 	if err != nil {
 		return err
 	}
@@ -1711,7 +1376,7 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 
 	task := diff.NewRepsetDiffTask()
 	task.ClusterName = clusterName
-	task.RepsetName = positional[0]
+	task.RepsetName = target
 	task.Nodes = cmd.String("nodes")
 	task.DiffOptions = opts
 	task.TableSetOptions = tableSetOptions(cmd)
@@ -1733,7 +1398,9 @@ func RepsetDiffCLI(cmd *cli.Command) (err error) {
 	return diff.Run(task)
 }
 
-func StartSchedulerCLI(_ context.Context, cmd *cli.Command) error {
+// StartSchedulerCLI runs the scheduler, the API server or both until SIGINT or
+// SIGTERM.
+func StartSchedulerCLI(cmd *cli.Command) error {
 	cfg := config.Get()
 	if cfg == nil {
 		return fmt.Errorf("configuration not loaded; run inside a directory with ace.yaml or set ACE_CONFIG")
@@ -1908,7 +1575,8 @@ func schedulerReloadLoop(
 	}
 }
 
-func StartAPIServerCLI(_ context.Context, cmd *cli.Command) error {
+// StartAPIServerCLI runs the API server until SIGINT or SIGTERM.
+func StartAPIServerCLI(cmd *cli.Command) error {
 	cfg := config.Get()
 	if cfg == nil {
 		return fmt.Errorf("configuration not loaded; run inside a directory with ace.yaml or set ACE_CONFIG")

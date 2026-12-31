@@ -32,7 +32,7 @@ This command compares the data in the specified table across nodes in a cluster 
 | `--run-timeout <int>` |  | Time limit in seconds for the whole diff. When it is reached, ACE cancels all its queries on all nodes and the diff fails. `0` means no limit. Default: `table_diff.run_timeout` from `ace.yaml`, or `0`. |
 | `--slicer <auto\|cutter\|sample>` |  | How to cut the table into blocks on the anchor node: `cutter` (exact blocks from the primary-key index; slow when many pages of the table are not all-visible), `sample` (block bounds from a `TABLESAMPLE SYSTEM` sample of about 10 keys per block, so the share of pages depends on `--block-size`: 0.1% for the default `10000`, 1% for `1000`; blocks are about `--block-size` rows only when the key does not follow the physical row order), or `auto` (ACE chooses from `pg_stats` and the visibility map, and takes the cutter if the sample shows that rows with near keys share heap pages). The result of the diff does not depend on it. `sample` cannot be used with `--table-filter`, `--against-origin` or `--until`. Default: `table_diff.slicer` from `ace.yaml`, or `auto`. |
 | `--override-block-size` | `-B` | Skip block-size safety checks defined in `ace.yaml`. |
-| `--quiet` | `-q` | Suppress progress output. Results still write to the diff file. |
+| `--quiet` | `-q` | Log only warnings and errors |
 | `--debug` | `-v` | Enable verbose logging. |
 | `--schedule` | `-S` | Run the diff repeatedly on a timer (requires `--every`). |
 | `--every <duration>` | `-e` | Go duration string (for example, `15m`, `1h30m`). Used with `--schedule`. |

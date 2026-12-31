@@ -17,7 +17,7 @@ A diff writes only its result directory by default. `--output html` and `--outpu
 | `--format <html\|json>` |  | The report to build. | `html` |
 | `--max-html-rows <int>` |  | How many rows, at most, the report shows for each node pair. `0` means `table_diff.max_html_rows` from `ace.yaml`, or `10000`. | `0` |
 | `--max-html-value-length <int>` |  | The number of characters of a value that the report shows. A longer value is cut at the right side, with a mark that gives its full length. Key values are never cut. `0` means `table_diff.max_html_value_length` from `ace.yaml`, or `1024`. | `0` |
-| `--quiet` | `-q` | Suppress output | `false` |
+| `--quiet` | `-q` | Log only warnings and errors | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 **Output**

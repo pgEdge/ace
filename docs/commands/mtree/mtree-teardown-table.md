@@ -20,7 +20,7 @@ The command holds the table while it runs. If another ACE command holds it, the 
 |------|-------|-------------|---------|
 | `--dbname` | `-d` | Database name |  |
 | `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
-| `--quiet` | `-q` | Suppress output | `false` |
+| `--quiet` | `-q` | Log only warnings and errors | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 **Example**

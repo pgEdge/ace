@@ -31,7 +31,7 @@ Runs `table-diff` on every table in a replication set and reports differences.
 | `--slicer <auto\|cutter\|sample>` |  | How to cut each table into blocks; see `table-diff`. | `table_diff.slicer`, or `auto` |
 | `--table-filter <WHERE>` | `-F` | Optional SQL `WHERE` clause applied to every table on every node before hashing. A table that does not have a column of the clause cannot be compared. |  |
 | `--override-block-size` | `-B` | Allow block sizes outside `ace.yaml` guardrails. |
-| `--quiet` | `-q` | Suppress output | `false` |
+| `--quiet` | `-q` | Log only warnings and errors | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 | `--schedule` | `-S` | Run the diff repeatedly on a timer (requires `--every`). |
 | `--every <duration>` | `-e` | Go duration string (for example, `30m`, `6h`). Used with `--schedule`. |

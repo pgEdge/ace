@@ -200,7 +200,7 @@ func TestClusterInitWritesOwnerOnlyServiceFile(t *testing.T) {
 			&cli.BoolFlag{Name: "force", Value: true},
 			&cli.BoolFlag{Name: "stdout"},
 		},
-		Action: ClusterInitCLI,
+		Action: func(_ context.Context, cmd *cli.Command) error { return ClusterInitCLI(cmd) },
 	}
 	if err := cmd.Run(context.Background(), []string{"init"}); err != nil {
 		t.Fatalf("cluster init: %v", err)

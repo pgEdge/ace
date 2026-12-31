@@ -23,7 +23,7 @@ Teardown changes only the nodes. It removes the marks of the spool with the ACE 
 | `--force` |  | Do not look for other mtree commands: remove the trees even if they work on the nodes | `false` |
 | `--dbname` | `-d` | Database name |  |
 | `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
-| `--quiet` | `-q` | Suppress output | `false` |
+| `--quiet` | `-q` | Log only warnings and errors | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 **Example**
