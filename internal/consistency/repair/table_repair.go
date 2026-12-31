@@ -50,6 +50,7 @@ type RepairReport struct {
 	RunTimeSeconds          float64        `json:"run_time,omitempty"`
 }
 
+// TableRepairTask is one repair of a table from the result of a diff.
 type TableRepairTask struct {
 	types.Task
 	types.DerivedFields
@@ -106,6 +107,7 @@ type TableRepairTask struct {
 	Ctx context.Context
 }
 
+// NewTableRepairTask returns a repair with a new task ID and without options.
 func NewTableRepairTask() *TableRepairTask {
 	return &TableRepairTask{
 		Task: types.Task{
@@ -282,6 +284,8 @@ func (t *TableRepairTask) disableSpockRepairMode(tx pgx.Tx, nodeName string) err
 	return nil
 }
 
+// checkRepairOptionsCompatibility returns an error for two options that cannot
+// be used together.
 func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 	incompatibleOptions := []struct {
 		condition bool
@@ -674,6 +678,8 @@ func (t *TableRepairTask) loadRepairPlan(planPath string) error {
 	return nil
 }
 
+// initialiseReport returns the report of the repair before the first change: the
+// options, and the source of truth if the repair chose it.
 func (t *TableRepairTask) initialiseReport() *RepairReport {
 	report := &RepairReport{
 		Changes: make(map[string]any),

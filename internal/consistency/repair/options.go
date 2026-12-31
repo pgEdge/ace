@@ -32,7 +32,9 @@ type RepairOptions struct {
 	GenerateReport bool `json:"generate_report"`
 	QuietMode      bool `json:"quiet"`
 
+	// InsertOnly inserts the missing rows, without updates and deletes.
 	InsertOnly bool `json:"insert_only"`
+	// UpsertOnly inserts and updates rows, without deletes.
 	UpsertOnly bool `json:"upsert_only"`
 	// FixNulls fills the NULL columns of a row on each node with the values of
 	// the other nodes.
@@ -40,12 +42,13 @@ type RepairOptions struct {
 	// Bidirectional inserts on each node the rows that only the other node has.
 	Bidirectional bool `json:"bidirectional"`
 	// RecoveryMode allows a repair from a diff of the rows of one origin. If
-	// SourceOfTruth is not set, the repair chooses it.
+	// SourceOfTruth is not set, the repair from such a diff chooses it.
 	RecoveryMode bool `json:"recovery_mode"`
 	// PreserveOrigin writes the rows with the replication origin and the commit
 	// timestamp of the source rows, where possible.
 	PreserveOrigin bool `json:"preserve_origin"`
-	FireTriggers   bool `json:"fire_triggers"`
+	// FireTriggers lets the triggers of the table run for the repaired rows.
+	FireTriggers bool `json:"fire_triggers"`
 }
 
 // trim removes the spaces around the text options.
