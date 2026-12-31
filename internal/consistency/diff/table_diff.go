@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"reflect"
 	"runtime"
 	"sort"
@@ -778,7 +777,7 @@ func (t *TableDiffTask) RunChecks(skipValidation bool) (err error) {
 					mismatches = append(mismatches, fmt.Sprintf("  Column '%s': %s=%s, %s=%s",
 						col, refNode, typePair[0], node, typePair[1]))
 				}
-				logger.Info("Warning: Column types mismatch detected between %s and %s:\n%s",
+				logger.Warn("column types mismatch detected between %s and %s:\n%s",
 					refNode, node, strings.Join(mismatches, "\n"))
 			}
 		}
@@ -1252,7 +1251,7 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 	cutConns := held[maxNode][:cutWorkers]
 	held[maxNode] = held[maxNode][cutWorkers:]
 
-	p := mpb.New(mpb.WithOutput(os.Stderr))
+	p := mpb.New(mpb.WithOutput(utils.ProgressOutput(t.QuietMode)))
 	// The number of blocks is known only when the cut ends, so the bar
 	// starts with no total and grows.
 	bar := p.AddBar(0,
@@ -1389,7 +1388,7 @@ func (t *TableDiffTask) runWithLimits() (err error) {
 				r2, r2ok := resultsMap[rangeIdx][node2]
 
 				if !r1ok || !r2ok || r1.err != nil || r2.err != nil {
-					logger.Info("ERROR: Cannot compare range %d (%q-%q) for %s/%s due to missing initial hash or error. N1OK: %t, N2OK: %t, N1Err: %v, N2Err: %v",
+					logger.Warn("cannot compare range %d (%q-%q) for %s/%s due to missing initial hash or error. N1OK: %t, N2OK: %t, N1Err: %v, N2Err: %v",
 						rangeIdx, currentRange.Lower, currentRange.Upper, node1, node2, r1ok, r2ok, r1.err, r2.err)
 					continue
 				}

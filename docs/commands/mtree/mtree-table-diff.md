@@ -41,7 +41,7 @@ makes it compute all leaf hashes of that node again. See
 | `--max-html-value-length` |  | Max characters of a value in the HTML report (`0` = use `mtree.diff.max_html_value_length`, or `1024`) | `0` |
 | `--skip-cdc` | `-U` | Skip CDC processing (only rehash and compare) | `false` |
 | `--cdc-timeout` |  | Seconds to drain CDC before giving up (`0` = use `cdc_processing_timeout` / default) | `0` |
-| `--quiet` | `-q` | Log only warnings and errors | `false` |
+| `--quiet` | `-q` | Log only warnings and errors, and show no progress bar | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 **Example**

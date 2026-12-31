@@ -13,12 +13,14 @@ package cli
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/pgedge/ace/internal/consistency/diff"
+	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 )
@@ -98,13 +100,15 @@ func TestFlagsForAllDiffOptions(t *testing.T) {
 	checkFlags(t, "repset-diff", tableSetOptions)
 }
 
-// With --debug, --quiet has no effect on the options either.
+// With --debug, --quiet has no effect on the options and on the progress bars
+// either.
 func TestDebugCancelsQuiet(t *testing.T) {
 	for _, name := range []string{"table-diff", "schema-diff", "repset-diff"} {
 		readFlags(t, name, []string{"--quiet", "--debug"}, func(cmd *cli.Command) {
 			opts, err := diffOptions(cmd)
 			require.NoError(t, err)
 			require.False(t, opts.QuietMode, name)
+			require.Equal(t, os.Stderr, utils.ProgressOutput(opts.QuietMode), name)
 		})
 	}
 }

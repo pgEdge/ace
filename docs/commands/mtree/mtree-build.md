@@ -27,7 +27,7 @@ The command holds the table while it runs. If another ACE command holds it, the 
 | `--analyse` | `-a` | Run `ANALYZE` on the table on every node before build; a failure stops the build | `false` |
 | `--write-ranges` | `-w` | Write computed ranges JSON | `false` |
 | `--ranges-file` | `-k` | Use pre-computed block ranges. Each block must start where the block before it ends and not after its own end, and the last block, and only the last block, must have no end, as `--write-ranges` writes them |  |
-| `--quiet` | `-q` | Log only warnings and errors | `false` |
+| `--quiet` | `-q` | Log only warnings and errors, and show no progress bar | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 ## Example

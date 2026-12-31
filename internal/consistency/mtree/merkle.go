@@ -382,7 +382,7 @@ func (m *MerkleTreeTask) CompareRanges(workItems []CompareRangesWorkItem, pools 
 	numWorkers := m.workerCount("Comparing ranges")
 	jobs := make(chan CompareRangesWorkItem, len(workItems))
 
-	p := mpb.New(mpb.WithOutput(os.Stderr))
+	p := mpb.New(mpb.WithOutput(utils.ProgressOutput(m.QuietMode)))
 	bar := p.AddBar(int64(len(workItems)),
 		mpb.BarRemoveOnComplete(),
 		mpb.PrependDecorators(
@@ -1445,8 +1445,8 @@ func (m *MerkleTreeTask) RunChecks(skipValidation bool) error {
 	m.Key = localKey
 	m.SimplePrimaryKey = len(m.Key) == 1
 
-	fmt.Println("Connections successful to all nodes in cluster.")
-	fmt.Printf("Table %s is comparable across nodes.\n", m.QualifiedTableName)
+	logger.Info("Connections successful to nodes in cluster")
+	logger.Info("Table %s is comparable across nodes", m.QualifiedTableName)
 	return nil
 }
 
@@ -2190,7 +2190,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 	}
 
 	for _, nodeInfo := range m.ClusterNodes {
-		fmt.Printf("\nUpdating Merkle tree on node: %s\n", nodeInfo.Name)
+		logger.Info("Updating Merkle tree on node: %s", nodeInfo.Name)
 		name := nodeInfo.Name
 		pool, err := m.heldPool(name)
 		if err != nil {
@@ -2267,7 +2267,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			if err != nil {
 				return fmt.Errorf("error marking all leaves dirty for a new basis encoding on node %s: %w", nodeInfo.Name, err)
 			}
-			fmt.Printf("Basis encoding of the hashes changed (%q -> %q): marked %d blocks for recomputation on %s\n",
+			logger.Info("Basis encoding of the hashes changed (%q -> %q): marked %d blocks for recomputation on %s",
 				hashEncoding, m.hashBasis, marked, nodeInfo.Name)
 			basisChanged = true
 		}
@@ -2276,7 +2276,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 			if err != nil {
 				return fmt.Errorf("error marking all leaves dirty after a change or a rewrite of the table on node %s: %w", nodeInfo.Name, err)
 			}
-			fmt.Printf("The columns of %s changed or the table was rewritten on %s: marked %d blocks for recomputation\n",
+			logger.Info("The columns of %s changed or the table was rewritten on %s: marked %d blocks for recomputation",
 				m.QualifiedTableName, nodeInfo.Name, marked)
 		}
 
@@ -2288,7 +2288,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if len(blocksToUpdate) == 0 {
 			// After a change of the basis encoding this means the tree
 			// has no leaves; the basis is still written.
-			fmt.Printf("No updates needed for %s\n", nodeInfo.Name)
+			logger.Info("No updates needed for %s", nodeInfo.Name)
 			if err := commitNode(); err != nil {
 				return err
 			}
@@ -2307,7 +2307,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 
 		if len(blocksToSplit) > 0 {
-			fmt.Printf("Found %d blocks that may need splitting\n", len(blocksToSplit))
+			logger.Info("Found %d blocks that may need splitting", len(blocksToSplit))
 			if err := m.splitLeaves(tx, mtreeTableName, m.nodeCastTypes(nodeInfo.Name), blocksToSplit); err != nil {
 				return err
 			}
@@ -2336,13 +2336,13 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		}
 
 		if len(blocksToUpdate) == 0 {
-			fmt.Printf("No updates needed for %s after rebalancing\n", nodeInfo.Name)
+			logger.Info("No updates needed for %s after rebalancing", nodeInfo.Name)
 			if err := commitNode(); err != nil {
 				return err
 			}
 			continue
 		}
-		fmt.Printf("Found %d blocks to update\n", len(blocksToUpdate))
+		logger.Info("Found %d blocks to update", len(blocksToUpdate))
 
 		var affectedPositions []int64
 		for _, block := range blocksToUpdate {
@@ -2356,12 +2356,12 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 				return fmt.Errorf("failed to recompute leaf hashes: %w", err)
 			}
 
-			fmt.Println("Rebuilding parent nodes")
+			logger.Info("Rebuilding parent nodes")
 			if err := m.buildParentNodes(tx); err != nil {
 				return err
 			}
 
-			fmt.Println("Clearing dirty flags for affected blocks")
+			logger.Info("Clearing dirty flags for affected blocks")
 			err = queries.ClearDirtyFlags(m.Ctx, tx, mtreeTableName, affectedPositions)
 			if err != nil {
 				return err
@@ -2371,7 +2371,7 @@ func (m *MerkleTreeTask) UpdateMtree(skipAllChecks bool) (err error) { //nolint:
 		if err := commitNode(); err != nil {
 			return err
 		}
-		fmt.Printf("Successfully updated %d blocks on %s\n", len(affectedPositions), nodeInfo.Name)
+		logger.Info("Successfully updated %d blocks on %s", len(affectedPositions), nodeInfo.Name)
 	}
 
 	resultCtx["block_size"] = blockSize
@@ -2545,7 +2545,7 @@ func (m *MerkleTreeTask) performMerges(tx pgx.Tx, castTypes map[string]string) (
 		if len(blocksToMerge) == 0 {
 			break
 		}
-		fmt.Printf("Found %d blocks that may need merging\n", len(blocksToMerge))
+		logger.Info("Found %d blocks that may need merging", len(blocksToMerge))
 
 		modified, err := m.mergeBlocks(tx, castTypes, blocksToMerge)
 		if err != nil {
@@ -3320,7 +3320,7 @@ func (lh *leafHashers) wait() error {
 // first error it calls onErr, so the producer can stop, and returns that
 // error.
 func (m *MerkleTreeTask) hashBlocksOnNodes(ctx context.Context, pools map[string]*pgxpool.Pool, nodeNames []string, in <-chan slicer.Block, numWorkers int, barMessage string, onErr func()) ([]slicer.Block, map[string]map[int][]byte, error) {
-	p := mpb.New(mpb.WithOutput(os.Stderr))
+	p := mpb.New(mpb.WithOutput(utils.ProgressOutput(m.QuietMode)))
 	bar := p.AddBar(0,
 		mpb.BarRemoveOnComplete(),
 		mpb.PrependDecorators(

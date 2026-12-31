@@ -27,7 +27,7 @@ The command holds the table while it runs. If another ACE command holds it, the 
 | `--rebalance` | `-l` | Merge small blocks to rebalance | `false` |
 | `--skip-cdc` | `-U` | Skip CDC processing (only rehash dirty blocks) | `false` |
 | `--cdc-timeout` |  | Seconds to drain CDC before giving up (`0` = use `cdc_processing_timeout` / default) | `0` |
-| `--quiet` | `-q` | Log only warnings and errors | `false` |
+| `--quiet` | `-q` | Log only warnings and errors, and show no progress bar | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 ## Hash version
