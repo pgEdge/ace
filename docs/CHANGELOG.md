@@ -393,6 +393,11 @@ All notable changes to ACE will be captured in this document. This project follo
   also `max_html_rows`, `max_html_value_length`, `against_origin` and
   `until`; `table_filter` for `schema-diff` and `repset-diff`; and
   `compare` for `schema-diff`.
+- **`recovery_mode` in the HTTP API.** A `table-repair` request can repair
+  the result of a diff with `against_origin`, as `--recovery-mode` does on
+  the command line.
+- **`run_timeout` for `table-rerun` in the HTTP API**, as `--run-timeout` on
+  the command line.
 - `table-diff` has the flag `--max-diff-rows`, and `schema-diff` and
   `repset-diff` have `--table-filter` (`-F`). Before, these options were
   only in jobs and, for the first one, in the HTTP API and `ace.yaml`.
@@ -724,6 +729,15 @@ All notable changes to ACE will be captured in this document. This project follo
   Now the `mtree` commands refuse a value above 262143, as the diff commands
   do. This applies to `--max-connections`, the HTTP API and
   `mtree.max_connections` in `ace.yaml`.
+- **`table-repair --recovery-mode` could fail late.** Without a source of truth
+  and with the result of an ordinary diff, the repair passed the check of its
+  options and failed later, before it changed a row. Now the check asks for the
+  source of truth: only the result of a diff with `--against-origin` lets ACE
+  choose it.
+- **The repair report did not have all options.** `supplied_args` in the
+  report of `table-repair` now has `fix_nulls` and `preserve_origin` too,
+  and the record of the task has the same options as the report. Before, the
+  record also lost its options when the repair ended.
 - **`repset-diff` did not use the list of nodes in its checks.** With
   `--nodes n1,n2` and a JSON cluster configuration, each run failed with
   `no nodes found in cluster config`. With a pg_service file, the run

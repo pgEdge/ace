@@ -156,11 +156,8 @@ func TestMtreeDiffRepairTypedColumns(t *testing.T) {
 	// SELECT that must apply the same ::TEXT cast policy, or typed columns
 	// fail the scan (timetz) or re-compare as spurious diffs. On the now
 	// converged nodes it must succeed and confirm every diff resolved.
-	rerunTask := diff.NewTableDiffTask()
-	rerunTask.Mode = "rerun"
+	rerunTask := diff.NewRerunTask(diff.RerunOptions{DBName: env.DBName, DiffFile: diffFile})
 	rerunTask.ClusterName = env.ClusterName
-	rerunTask.DBName = env.DBName
-	rerunTask.DiffFilePath = diffFile
 	rerunTask.Ctx = ctx
 	require.NoError(t, rerunTask.ExecuteTask(), "table-rerun must succeed on typed columns")
 	require.Empty(t, rerunTask.DiffFilePath, "rerun on converged nodes must not report persistent diffs")

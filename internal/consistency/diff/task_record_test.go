@@ -26,10 +26,8 @@ func TestRerunRecordHasItsType(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	task := NewTableDiffTask()
+	task := NewRerunTask(RerunOptions{DiffFile: filepath.Join(t.TempDir(), "missing")})
 	task.ClusterName = "c"
-	task.Mode = "rerun"
-	task.DiffFilePath = filepath.Join(t.TempDir(), "missing")
 	task.TaskStore = store
 	runErr := task.ExecuteTask()
 	require.Error(t, runErr)

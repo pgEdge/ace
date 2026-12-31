@@ -26,30 +26,14 @@ type tableDiffRequest struct {
 
 type tableRerunRequest struct {
 	target
-
-	DiffFile string `json:"diff_file"`
-	DBName   string `json:"dbname"`
-	Output   string `json:"output"`
-	Quiet    bool   `json:"quiet"`
+	diff.RerunOptions
 }
 
 type tableRepairRequest struct {
 	target
+	repair.RepairOptions
 
-	Table          string `json:"table"`
-	DBName         string `json:"dbname"`
-	DiffFile       string `json:"diff_file"`
-	RepairPlan     string `json:"repair_plan"`
-	SourceOfTruth  string `json:"source_of_truth"`
-	Quiet          bool   `json:"quiet"`
-	DryRun         bool   `json:"dry_run"`
-	InsertOnly     bool   `json:"insert_only"`
-	UpsertOnly     bool   `json:"upsert_only"`
-	FireTriggers   bool   `json:"fire_triggers"`
-	GenerateReport bool   `json:"generate_report"`
-	FixNulls       bool   `json:"fix_nulls"`
-	Bidirectional  bool   `json:"bidirectional"`
-	PreserveOrigin bool   `json:"preserve_origin"`
+	Table string `json:"table"`
 }
 
 type spockDiffRequest struct {
@@ -213,24 +197,18 @@ func prepareRepsetDiff(env taskEnv, req *repsetDiffRequest) (*apiTask, error) {
 // prepareTableRerun returns the task that compares the rows of an existing diff
 // again. The diff and the nodes are checked only when the task runs.
 func prepareTableRerun(env taskEnv, req *tableRerunRequest) (*apiTask, error) {
-	diffFile, err := required("diff_file", req.DiffFile)
-	if err != nil {
+	if _, err := required("diff_file", req.DiffFile); err != nil {
 		return nil, err
 	}
 
-	task := diff.NewTableDiffTask()
-	task.Mode = "rerun"
-	task.ClusterName = env.cluster
-	task.DiffFilePath = diffFile
-	task.Output = req.Output
-	task.DBName = strings.TrimSpace(req.DBName)
-	task.Nodes = env.nodes
-	task.QuietMode = req.Quiet
-	task.ClientRole = env.role
-	task.StoreOptions = env.store
+	task := diff.NewRerunTask(req.RerunOptions)
 	if err := task.CheckRerunOptions(config.Get()); err != nil {
 		return nil, err
 	}
+	task.ClusterName = env.cluster
+	task.Nodes = env.nodes
+	task.ClientRole = env.role
+	task.StoreOptions = env.store
 	return &apiTask{id: task.TaskID, run: func(ctx context.Context) error {
 		task.Ctx = ctx
 		return task.ExecuteTask()
@@ -243,28 +221,15 @@ func prepareTableRepair(env taskEnv, req *tableRepairRequest) (*apiTask, error) 
 	if err != nil {
 		return nil, err
 	}
-	diffFile, err := required("diff_file", req.DiffFile)
-	if err != nil {
+	if _, err := required("diff_file", req.DiffFilePath); err != nil {
 		return nil, err
 	}
 
 	task := repair.NewTableRepairTask()
 	task.ClusterName = env.cluster
 	task.QualifiedTableName = table
-	task.DBName = strings.TrimSpace(req.DBName)
 	task.Nodes = env.nodes
-	task.DiffFilePath = diffFile
-	task.RepairPlanPath = strings.TrimSpace(req.RepairPlan)
-	task.SourceOfTruth = strings.TrimSpace(req.SourceOfTruth)
-	task.QuietMode = req.Quiet
-	task.DryRun = req.DryRun
-	task.InsertOnly = req.InsertOnly
-	task.UpsertOnly = req.UpsertOnly
-	task.FireTriggers = req.FireTriggers
-	task.GenerateReport = req.GenerateReport
-	task.FixNulls = req.FixNulls
-	task.Bidirectional = req.Bidirectional
-	task.PreserveOrigin = req.PreserveOrigin
+	task.RepairOptions = req.RepairOptions
 	task.Ctx = env.ctx
 	task.ClientRole = env.role
 	task.InvokeMethod = "api"

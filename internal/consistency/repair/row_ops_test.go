@@ -249,7 +249,7 @@ func TestLimitOps(t *testing.T) {
 		for key, kind := range map[string]string{"1": opInsert, "2": opUpdate, "3": opDelete} {
 			list.add(&rowOp{node: "n1", kind: kind, key: key})
 		}
-		list.limit(&TableRepairTask{InsertOnly: insertOnly, UpsertOnly: upsertOnly, RepairPlan: plan})
+		list.limit(&TableRepairTask{RepairOptions: RepairOptions{InsertOnly: insertOnly, UpsertOnly: upsertOnly}, RepairPlan: plan})
 		return opNames(list)
 	}
 	plan := &planner.RepairPlanFile{}
@@ -410,7 +410,12 @@ func TestDryRunOutputAndReport(t *testing.T) {
 // TestSourceOfTruthIsNeeded checks which modes need a source of truth.
 func TestSourceOfTruthIsNeeded(t *testing.T) {
 	require.True(t, (&TableRepairTask{}).checkIfSourceOfTruthIsNeeded())
-	require.True(t, (&TableRepairTask{InsertOnly: true}).checkIfSourceOfTruthIsNeeded())
-	require.False(t, (&TableRepairTask{Bidirectional: true}).checkIfSourceOfTruthIsNeeded())
-	require.False(t, (&TableRepairTask{FixNulls: true}).checkIfSourceOfTruthIsNeeded())
+	require.True(t, (&TableRepairTask{RepairOptions: RepairOptions{InsertOnly: true}}).checkIfSourceOfTruthIsNeeded())
+	require.False(t, (&TableRepairTask{RepairOptions: RepairOptions{Bidirectional: true}}).checkIfSourceOfTruthIsNeeded())
+	require.False(t, (&TableRepairTask{RepairOptions: RepairOptions{FixNulls: true}}).checkIfSourceOfTruthIsNeeded())
+
+	recovery := &TableRepairTask{RepairOptions: RepairOptions{RecoveryMode: true}, diff: &diffInput{}}
+	require.True(t, recovery.checkIfSourceOfTruthIsNeeded(), "an ordinary diff does not name the failed node")
+	recovery.diff.summary.AgainstOrigin = "n3"
+	require.False(t, recovery.checkIfSourceOfTruthIsNeeded())
 }

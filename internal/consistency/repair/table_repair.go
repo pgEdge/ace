@@ -50,30 +50,16 @@ type RepairReport struct {
 	RunTimeSeconds          float64        `json:"run_time,omitempty"`
 }
 
+// TableRepairTask is one repair of a table from the result of a diff.
 type TableRepairTask struct {
 	types.Task
 	types.DerivedFields
+	RepairOptions
 
 	QualifiedTableName string
-	DBName             string
 	Nodes              string
 
-	DiffFilePath  string
-	SourceOfTruth string
-
-	RepairPlanPath string
-	RepairPlan     *planner.RepairPlanFile
-
-	QuietMode      bool
-	DryRun         bool
-	InsertOnly     bool
-	UpsertOnly     bool
-	FireTriggers   bool
-	GenerateReport bool
-	FixNulls       bool // TBD
-	Bidirectional  bool
-	RecoveryMode   bool
-	PreserveOrigin bool
+	RepairPlan *planner.RepairPlanFile
 
 	InvokeMethod string // TBD
 	ClientRole   string // TBD
@@ -121,6 +107,7 @@ type TableRepairTask struct {
 	Ctx context.Context
 }
 
+// NewTableRepairTask returns a repair with a new task ID and without options.
 func NewTableRepairTask() *TableRepairTask {
 	return &TableRepairTask{
 		Task: types.Task{
@@ -128,10 +115,9 @@ func NewTableRepairTask() *TableRepairTask {
 			TaskType:   taskstore.TaskTypeTableRepair,
 			TaskStatus: taskstore.StatusPending,
 		},
-		InvokeMethod:   "cli",
-		PreserveOrigin: false,
-		Pools:          make(map[string]*pgxpool.Pool),
-		Ctx:            context.Background(),
+		InvokeMethod: "cli",
+		Pools:        make(map[string]*pgxpool.Pool),
+		Ctx:          context.Background(),
 	}
 }
 
@@ -298,6 +284,8 @@ func (t *TableRepairTask) disableSpockRepairMode(tx pgx.Tx, nodeName string) err
 	return nil
 }
 
+// checkRepairOptionsCompatibility returns an error for two options that cannot
+// be used together.
 func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 	incompatibleOptions := []struct {
 		condition bool
@@ -308,8 +296,8 @@ func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 		{tr.FixNulls && tr.InsertOnly, "insert_only and fix_nulls cannot be used together"},
 		{tr.FixNulls && tr.UpsertOnly, "upsert_only and fix_nulls cannot be used together"},
 		{tr.InsertOnly && tr.UpsertOnly, "insert_only and upsert_only cannot be used together"},
-		{strings.TrimSpace(tr.RepairPlanPath) != "" && tr.FixNulls, "repair-plan and fix_nulls cannot be used together"},
-		{strings.TrimSpace(tr.RepairPlanPath) != "" && tr.Bidirectional, "repair-plan and bidirectional cannot be used together"},
+		{tr.RepairPlanPath != "" && tr.FixNulls, "repair-plan and fix_nulls cannot be used together"},
+		{tr.RepairPlanPath != "" && tr.Bidirectional, "repair-plan and bidirectional cannot be used together"},
 	}
 
 	for _, rule := range incompatibleOptions {
@@ -320,13 +308,16 @@ func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 	return nil
 }
 
+// checkIfSourceOfTruthIsNeeded reports whether the user must name the source of
+// truth. The diff result must be read before.
 func (tr *TableRepairTask) checkIfSourceOfTruthIsNeeded() bool {
 	// Advanced repair plans can encode SOT choices per rule, so skip mandatory SoT when a plan is supplied.
-	if strings.TrimSpace(tr.RepairPlanPath) != "" || tr.RepairPlan != nil {
+	if tr.RepairPlanPath != "" || tr.RepairPlan != nil {
 		return false
 	}
-	if tr.RecoveryMode {
-		// in recovery mode we'll auto-select if missing
+	// The choice in recovery mode needs the failed node, and only the result of
+	// a diff with --against-origin names it.
+	if tr.RecoveryMode && strings.TrimSpace(tr.diff.summary.AgainstOrigin) != "" {
 		return false
 	}
 	casesNotNeeded := []bool{
@@ -355,6 +346,7 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		}
 	}()
 
+	t.trim()
 	if t.ClusterName == "" {
 		return fmt.Errorf("cluster_name is required")
 	}
@@ -411,11 +403,12 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("diff file indicates an origin-scoped comparison (--against-origin); re-run table-repair with --recovery-mode (source_of_truth is then optional)")
 	}
 	if t.checkIfSourceOfTruthIsNeeded() && t.SourceOfTruth == "" {
-		return fmt.Errorf("source_of_truth is required unless --fix-nulls, --bidirectional or --repair-plan is specified")
+		return fmt.Errorf("source_of_truth is required unless --fix-nulls, --bidirectional or --repair-plan is specified; " +
+			"--recovery-mode chooses it only for the result of a diff with --against-origin")
 	}
 
-	if strings.TrimSpace(t.RepairPlanPath) != "" {
-		if err := t.loadRepairPlan(strings.TrimSpace(t.RepairPlanPath)); err != nil {
+	if t.RepairPlanPath != "" {
+		if err := t.loadRepairPlan(t.RepairPlanPath); err != nil {
 			return err
 		}
 	}
@@ -630,7 +623,7 @@ func (t *TableRepairTask) takeConn(nodeName string, nodeInfo types.Node) (*pgxpo
 // truth: it changes the other nodes from it, and no repair plan, fix-nulls or
 // bidirectional mode changes rows on it.
 func (t *TableRepairTask) readsOnlySourceOfTruth() bool {
-	return t.SourceOfTruth != "" && t.RepairPlan == nil && strings.TrimSpace(t.RepairPlanPath) == "" &&
+	return t.SourceOfTruth != "" && t.RepairPlan == nil && t.RepairPlanPath == "" &&
 		!t.FixNulls && !t.Bidirectional
 }
 
@@ -685,6 +678,8 @@ func (t *TableRepairTask) loadRepairPlan(planPath string) error {
 	return nil
 }
 
+// initialiseReport returns the report of the repair before the first change: the
+// options, and the source of truth if the repair chose it.
 func (t *TableRepairTask) initialiseReport() *RepairReport {
 	report := &RepairReport{
 		Changes: make(map[string]any),
@@ -700,22 +695,10 @@ func (t *TableRepairTask) initialiseReport() *RepairReport {
 	now := time.Now()
 	report.Timestamp = now.Format("2006-01-02 15:04:05") + fmt.Sprintf(".%03d", now.Nanosecond()/1e6)
 
-	report.SuppliedArgs = map[string]any{
-		"cluster_name":     t.ClusterName,
-		"diff_file_path":   t.DiffFilePath,
-		"repair_plan_path": t.RepairPlanPath,
-		"source_of_truth":  t.SourceOfTruth,
-		"table_name":       t.QualifiedTableName,
-		"dbname":           t.DBName,
-		"dry_run":          t.DryRun,
-		"quiet":            t.QuietMode,
-		"insert_only":      t.InsertOnly,
-		"upsert_only":      t.UpsertOnly,
-		"fire_triggers":    t.FireTriggers,
-		"generate_report":  t.GenerateReport,
-		"bidirectional":    t.Bidirectional,
-		"recovery_mode":    t.RecoveryMode,
-	}
+	report.SuppliedArgs = t.args()
+	report.SuppliedArgs["cluster_name"] = t.ClusterName
+	report.SuppliedArgs["table_name"] = t.QualifiedTableName
+	report.SuppliedArgs["diff_file_path"] = t.DiffFilePath
 
 	if t.autoSelectedSourceOfTruth != "" {
 		report.Changes["auto_source_of_truth"] = map[string]any{
@@ -782,23 +765,15 @@ func (t *TableRepairTask) Run(skipValidation bool) error {
 		SchemaName:   t.Schema,
 		TableName:    t.Table,
 		DiffFilePath: t.DiffFilePath,
-		TaskContext: map[string]any{
-			"qualified_table":  t.QualifiedTableName,
-			"diff_file":        t.DiffFilePath,
-			"repair_plan_path": t.RepairPlanPath,
-			"source_of_truth":  t.SourceOfTruth,
-			"dry_run":          t.DryRun,
-			"insert_only":      t.InsertOnly,
-			"upsert_only":      t.UpsertOnly,
-			"fire_triggers":    t.FireTriggers,
-			"bidirectional":    t.Bidirectional,
-			"generate_report":  t.GenerateReport,
-		},
+		TaskContext:  t.args(),
 	}
+	start.TaskContext["qualified_table"] = t.QualifiedTableName
+	start.TaskContext["diff_file"] = t.DiffFilePath
 	return taskstore.RunTask("table-repair", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
 		err := t.repair()
 
-		result := map[string]any{"dry_run": t.DryRun}
+		// This context replaces the one of the start, so it has the options too.
+		result := start.TaskContext
 		if t.report != nil {
 			result["repair_report"] = t.report
 		}

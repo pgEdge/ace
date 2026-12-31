@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/pgedge/ace/internal/api/http"
 	"github.com/pgedge/ace/internal/consistency/diff"
 	"github.com/pgedge/ace/internal/consistency/mtree"
@@ -737,6 +736,37 @@ func schemaDiffOptions(cmd *cli.Command) diff.SchemaDiffOptions {
 	}
 }
 
+// rerunOptions reads the options of table-rerun.
+func rerunOptions(cmd *cli.Command) diff.RerunOptions {
+	return diff.RerunOptions{
+		DBName:     cmd.String("dbname"),
+		DiffFile:   cmd.String("diff-file"),
+		RunTimeout: timeoutFlag(cmd, "run-timeout"),
+		Output:     cmd.String("output"),
+		QuietMode:  isQuiet(cmd),
+	}
+}
+
+// repairOptions reads the options of table-repair.
+func repairOptions(cmd *cli.Command) repair.RepairOptions {
+	return repair.RepairOptions{
+		DBName:         cmd.String("dbname"),
+		DiffFilePath:   cmd.String("diff-file"),
+		RepairPlanPath: cmd.String("repair-plan"),
+		SourceOfTruth:  cmd.String("source-of-truth"),
+		DryRun:         cmd.Bool("dry-run"),
+		GenerateReport: cmd.Bool("generate-report"),
+		QuietMode:      isQuiet(cmd),
+		InsertOnly:     cmd.Bool("insert-only"),
+		UpsertOnly:     cmd.Bool("upsert-only"),
+		FixNulls:       cmd.Bool("fix-nulls"),
+		Bidirectional:  cmd.Bool("bidirectional"),
+		RecoveryMode:   cmd.Bool("recovery-mode"),
+		PreserveOrigin: cmd.Bool("preserve-origin"),
+		FireTriggers:   cmd.Bool("fire-triggers"),
+	}
+}
+
 // diffTask is a command that compares rows and that can run on a schedule.
 type diffTask[T diff.Command] interface {
 	diff.Command
@@ -1072,7 +1102,7 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	task := diff.NewTableDiffTask()
+	task := diff.NewRerunTask(rerunOptions(cmd))
 	// The table comes from the diff file, so the summary gets it at the end.
 	facts := tableFacts(task)
 	run := startRun(commandName(cmd), "", func(s *utils.RunSummary, err error) {
@@ -1080,15 +1110,8 @@ func TableRerunCLI(cmd *cli.Command) (err error) {
 		facts(s, err)
 	}, func(time.Time) string { return task.ResultBase() })
 	defer run.finish(&err)
-	task.TaskID = uuid.NewString()
-	task.Mode = "rerun"
 	task.ClusterName = clusterName
-	task.DiffFilePath = cmd.String("diff-file")
-	task.Output = cmd.String("output")
-	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.QuietMode = isQuiet(cmd)
-	task.RunTimeout = timeoutFlag(cmd, "run-timeout")
 	if err := task.CheckRerunOptions(config.Get()); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
@@ -1168,23 +1191,9 @@ func TableRepairCLI(cmd *cli.Command) error {
 	task := repair.NewTableRepairTask()
 	task.ClusterName = clusterName
 	task.QualifiedTableName = target
-	task.DiffFilePath = cmd.String("diff-file")
-	task.RepairPlanPath = cmd.String("repair-plan")
-	task.DBName = cmd.String("dbname")
 	task.Nodes = cmd.String("nodes")
-	task.SourceOfTruth = cmd.String("source-of-truth")
-	task.QuietMode = isQuiet(cmd)
+	task.RepairOptions = repairOptions(cmd)
 	task.Ctx = context.Background()
-
-	task.DryRun = cmd.Bool("dry-run")
-	task.InsertOnly = cmd.Bool("insert-only")
-	task.UpsertOnly = cmd.Bool("upsert-only")
-	task.FireTriggers = cmd.Bool("fire-triggers")
-	task.FixNulls = cmd.Bool("fix-nulls")
-	task.Bidirectional = cmd.Bool("bidirectional")
-	task.GenerateReport = cmd.Bool("generate-report")
-	task.RecoveryMode = cmd.Bool("recovery-mode")
-	task.PreserveOrigin = cmd.Bool("preserve-origin")
 
 	if err := task.ValidateAndPrepare(); err != nil {
 		// Another repair works with the table: nothing is wrong with the
