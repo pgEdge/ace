@@ -736,7 +736,8 @@ All notable changes to ACE will be captured in this document. This project follo
   choose it.
 - **The repair report did not have all options.** `supplied_args` in the
   report of `table-repair` now has `fix_nulls` and `preserve_origin` too,
-  and the record of the task has the same options as the report.
+  and the record of the task has the same options as the report. Before, the
+  record also lost its options when the repair ended.
 - **`repset-diff` did not use the list of nodes in its checks.** With
   `--nodes n1,n2` and a JSON cluster configuration, each run failed with
   `no nodes found in cluster config`. With a pg_service file, the run

@@ -766,7 +766,8 @@ func (t *TableRepairTask) Run(skipValidation bool) error {
 	return taskstore.RunTask("table-repair", &t.Task, &t.StoreOptions, start, func() (taskstore.Record, error) {
 		err := t.repair()
 
-		result := map[string]any{"dry_run": t.DryRun}
+		// This context replaces the one of the start, so it has the options too.
+		result := start.TaskContext
 		if t.report != nil {
 			result["repair_report"] = t.report
 		}
