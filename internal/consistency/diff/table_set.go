@@ -63,6 +63,9 @@ func newTableSetCommand(taskType string) TableSetCommand {
 	return TableSetCommand{DiffCommand: newDiffCommand(taskType)}
 }
 
+// TableSet returns the common part of the command that embeds c.
+func (c *TableSetCommand) TableSet() *TableSetCommand { return c }
+
 // inherit takes the options of parent, for one run of a schedule. It leaves
 // UseBlockLists out: a scheduled run reads the whole tables.
 func (c *TableSetCommand) inherit(ctx context.Context, parent *TableSetCommand) {

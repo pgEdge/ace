@@ -23,21 +23,27 @@ import (
 	"github.com/pgedge/ace/pkg/types"
 )
 
-// Command is one run of a command. ExecuteTask needs what Validate and
-// RunChecks found, so the three run in this order.
-type Command interface {
+// Checks are the steps of a command before its work. RunChecks needs what
+// Validate found, so they run in this order.
+type Checks interface {
 	// Validate checks the options and fills the values that are not set.
 	Validate() error
 	// RunChecks connects to the nodes and checks that the command can run
 	// there. With skipValidation it does not call Validate first.
 	RunChecks(skipValidation bool) error
+}
+
+// Command is one run of a command. ExecuteTask needs what the checks found, so
+// it runs after them.
+type Command interface {
+	Checks
 	// ExecuteTask does the work and records the task in the task store.
 	ExecuteTask() error
 }
 
-// Prepare runs the steps of cmd before ExecuteTask. Its error names the step
+// Prepare runs the checks of a command. Its error names the step
 // that failed and wraps the error of that step.
-func Prepare(cmd Command) error {
+func Prepare(cmd Checks) error {
 	if err := cmd.Validate(); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
