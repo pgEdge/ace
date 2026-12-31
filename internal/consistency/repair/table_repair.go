@@ -304,13 +304,16 @@ func (tr *TableRepairTask) checkRepairOptionsCompatibility() error {
 	return nil
 }
 
+// checkIfSourceOfTruthIsNeeded reports whether the user must name the source of
+// truth. The diff result must be read before.
 func (tr *TableRepairTask) checkIfSourceOfTruthIsNeeded() bool {
 	// Advanced repair plans can encode SOT choices per rule, so skip mandatory SoT when a plan is supplied.
 	if tr.RepairPlanPath != "" || tr.RepairPlan != nil {
 		return false
 	}
-	if tr.RecoveryMode {
-		// in recovery mode we'll auto-select if missing
+	// The choice in recovery mode needs the failed node, and only the result of
+	// a diff with --against-origin names it.
+	if tr.RecoveryMode && strings.TrimSpace(tr.diff.summary.AgainstOrigin) != "" {
 		return false
 	}
 	casesNotNeeded := []bool{
@@ -396,7 +399,8 @@ func (t *TableRepairTask) ValidateAndPrepare() error {
 		return fmt.Errorf("diff file indicates an origin-scoped comparison (--against-origin); re-run table-repair with --recovery-mode (source_of_truth is then optional)")
 	}
 	if t.checkIfSourceOfTruthIsNeeded() && t.SourceOfTruth == "" {
-		return fmt.Errorf("source_of_truth is required unless --fix-nulls, --bidirectional or --repair-plan is specified")
+		return fmt.Errorf("source_of_truth is required unless --fix-nulls, --bidirectional or --repair-plan is specified; " +
+			"--recovery-mode chooses it only for the result of a diff with --against-origin")
 	}
 
 	if t.RepairPlanPath != "" {

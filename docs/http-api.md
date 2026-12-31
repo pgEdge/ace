@@ -172,7 +172,7 @@ Request body:
 | `nodes` | array[string] | no | Defaults to `"all"`. |
 | `diff_file` | string | yes | Path of the diff result directory, or of the JSON report next to it, on the server filesystem. |
 | `repair_plan` | string | no | Repair plan file path on the server. |
-| `source_of_truth` | string | no | Required, except with `fix_nulls`, `bidirectional`, `repair_plan` or `recovery_mode`. |
+| `source_of_truth` | string | no | Required, except with `fix_nulls`, `bidirectional` or `repair_plan`, or with `recovery_mode` for the result of a diff with `against_origin`. |
 | `quiet` | bool | no | Suppress output. |
 | `dry_run` | bool | no | Generate plan without applying changes. |
 | `insert_only` | bool | no | Only insert the rows that the target does not have; no updates, no deletes. |

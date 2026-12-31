@@ -255,15 +255,26 @@ func TestDiffRequestsPassAllOptions(t *testing.T) {
 // recovery_mode. The spaces around a text option have no meaning.
 func TestTableRepairOptions(t *testing.T) {
 	s := testServer(t)
-	paths, err := utils.StoreDiffOutput(context.Background(), types.DiffOutput{
-		FormatVersion: types.DiffFormatVersion,
-		NodeDiffs: map[string]types.DiffByNodePair{"n1/n2": {Rows: map[string][]types.OrderedMap{
-			"n1": {{{Key: "id", Value: "1"}}},
-		}}},
-		Summary: types.DiffSummary{Schema: "s", Table: "t", Nodes: []string{"n1", "n2"},
-			PrimaryKey: []string{"id"}, AgainstOrigin: "n3"},
-	}, filepath.Join(t.TempDir(), "s_t_diffs-20260101000000"), 0, utils.DiffReportOptions{})
-	require.NoError(t, err)
+	storeDiff := func(againstOrigin string) string {
+		paths, err := utils.StoreDiffOutput(context.Background(), types.DiffOutput{
+			FormatVersion: types.DiffFormatVersion,
+			NodeDiffs: map[string]types.DiffByNodePair{"n1/n2": {Rows: map[string][]types.OrderedMap{
+				"n1": {{{Key: "id", Value: "1"}}},
+			}}},
+			Summary: types.DiffSummary{Schema: "s", Table: "t", Nodes: []string{"n1", "n2"},
+				PrimaryKey: []string{"id"}, AgainstOrigin: againstOrigin},
+		}, filepath.Join(t.TempDir(), "s_t_diffs-20260101000000"), 0, utils.DiffReportOptions{})
+		require.NoError(t, err)
+		return paths.Dir
+	}
+	repair := func(dir, options, want string) {
+		t.Helper()
+		w := call(s, http.MethodPost, "/api/v1/table-repair", "app",
+			`{"table": "s.t", "diff_file": " `+dir+` ", `+options+`}`)
+		require.Equal(t, http.StatusBadRequest, w.Code, options)
+		require.Contains(t, errorOf(t, w), want, options)
+	}
+	ofOrigin := storeDiff("n3")
 
 	for options, want := range map[string]string{
 		`"source_of_truth": "n1"`:                              "origin-scoped",
@@ -272,11 +283,10 @@ func TestTableRepairOptions(t *testing.T) {
 		`"insert_only": true, "upsert_only": true`:             "insert_only and upsert_only cannot be used together",
 		`"repair_plan": "no-such-plan", "recovery_mode": true`: "no-such-plan",
 	} {
-		w := call(s, http.MethodPost, "/api/v1/table-repair", "app",
-			`{"table": "s.t", "diff_file": " `+paths.Dir+` ", `+options+`}`)
-		require.Equal(t, http.StatusBadRequest, w.Code, options)
-		require.Contains(t, errorOf(t, w), want, options)
+		repair(ofOrigin, options, want)
 	}
+	// Without an origin in the diff, ACE cannot choose the source of truth.
+	repair(storeDiff(""), `"recovery_mode": true`, "source_of_truth is required")
 }
 
 // A request takes the options that it does not give from the configuration

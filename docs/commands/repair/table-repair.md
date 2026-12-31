@@ -55,7 +55,7 @@ The diff result directory has the name that `table-diff` gives it (for example `
 ### Recovery-mode behavior
 
 - If the diff file indicates `against_origin`, `table-repair` refuses to run unless `--recovery-mode` is set.
-- In recovery-mode, if no `--source-of-truth` is provided, ACE probes surviving nodes for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and picks the highest. Ties or missing LSNs require you to provide `--source-of-truth`. ACE considers only the nodes where its role has the rights to read the origin LSN (see [The database role of ACE](../../configuration.md#the-database-role-of-ace)).
+- In recovery-mode, if the diff file indicates `against_origin` and no `--source-of-truth` is provided, ACE probes surviving nodes for the failed node’s Spock origin LSN (preferred) and slot LSN (fallback) and picks the highest. Ties or missing LSNs require you to provide `--source-of-truth`. ACE considers only the nodes where its role has the rights to read the origin LSN (see [The database role of ACE](../../configuration.md#the-database-role-of-ace)).
 - The chosen source (auto or explicit) is recorded in the repair report along with the LSN probes.
 - Recovery-mode still accepts `--repair-plan`; the plan is applied after the source of truth is determined. If no repair plan is provided, ACE performs a standard repair with the recovery-mode source selection.
 

@@ -413,4 +413,9 @@ func TestSourceOfTruthIsNeeded(t *testing.T) {
 	require.True(t, (&TableRepairTask{RepairOptions: RepairOptions{InsertOnly: true}}).checkIfSourceOfTruthIsNeeded())
 	require.False(t, (&TableRepairTask{RepairOptions: RepairOptions{Bidirectional: true}}).checkIfSourceOfTruthIsNeeded())
 	require.False(t, (&TableRepairTask{RepairOptions: RepairOptions{FixNulls: true}}).checkIfSourceOfTruthIsNeeded())
+
+	recovery := &TableRepairTask{RepairOptions: RepairOptions{RecoveryMode: true}, diff: &diffInput{}}
+	require.True(t, recovery.checkIfSourceOfTruthIsNeeded(), "an ordinary diff does not name the failed node")
+	recovery.diff.summary.AgainstOrigin = "n3"
+	require.False(t, recovery.checkIfSourceOfTruthIsNeeded())
 }

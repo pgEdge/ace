@@ -729,6 +729,11 @@ All notable changes to ACE will be captured in this document. This project follo
   Now the `mtree` commands refuse a value above 262143, as the diff commands
   do. This applies to `--max-connections`, the HTTP API and
   `mtree.max_connections` in `ace.yaml`.
+- **`table-repair --recovery-mode` could fail late.** Without a source of truth
+  and with the result of an ordinary diff, the repair passed the check of its
+  options and failed later, before it changed a row. Now the check asks for the
+  source of truth: only the result of a diff with `--against-origin` lets ACE
+  choose it.
 - **The repair report did not have all options.** `supplied_args` in the
   report of `table-repair` now has `fix_nulls` and `preserve_origin` too,
   and the record of the task has the same options as the report.

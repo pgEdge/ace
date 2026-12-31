@@ -601,7 +601,7 @@ components:
           description: Path to a repair plan file on the API server filesystem.
         source_of_truth:
           type: string
-          description: Required, except with fix_nulls, bidirectional, repair_plan or recovery_mode.
+          description: Required, except with fix_nulls, bidirectional or repair_plan, or with recovery_mode for the result of a diff with against_origin.
         quiet:
           type: boolean
         dry_run:
