@@ -13,6 +13,8 @@ package common
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -146,4 +148,13 @@ func StringifyOrderedMapKey(row types.OrderedMap, pkeyCols []string) (string, er
 		pkeyParts[i] = fmt.Sprintf("%v", val)
 	}
 	return RowKeyFromStrings(pkeyParts), nil
+}
+
+// ProgressOutput returns the output of the progress bars of a command. A quiet
+// command does not show them.
+func ProgressOutput(quiet bool) io.Writer {
+	if quiet {
+		return io.Discard
+	}
+	return os.Stderr
 }

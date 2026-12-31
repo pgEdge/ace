@@ -231,6 +231,9 @@ func (t *SpockDiffTask) compareNodes() error {
 
 	fmt.Println("\n===== Spock Diff =====")
 
+	// The file is written also when the nodes are equal. Its path matters to a
+	// quiet run only when they are not.
+	logPath := logger.Info
 	for i := 0; i < len(nodeNames); i++ {
 		for j := i + 1; j < len(nodeNames); j++ {
 			refNodeName := nodeNames[i]
@@ -250,6 +253,7 @@ func (t *SpockDiffTask) compareNodes() error {
 				fmt.Printf("%s No differences found.\n", utils.CheckMark)
 			} else {
 				diff.Message = fmt.Sprintf("Difference in Replication Rules between %s and %s", refNodeName, compareNodeName)
+				logPath = logger.Warn
 				fmt.Printf("%s Differences found:\n", utils.CrossMark)
 				printDiffDetails(diff.Details, refNodeName, compareNodeName)
 			}
@@ -284,7 +288,7 @@ func (t *SpockDiffTask) compareNodes() error {
 			logger.Info("ERROR writing diff output to file %s: %v", outputFileName, err)
 			return fmt.Errorf("failed to write diffs file: %w", err)
 		}
-		logger.Info("Diff report written to %s", outputFileName)
+		logPath("Diff report written to %s", outputFileName)
 		t.DiffFilePath = outputFileName
 		if t.RunSummary != nil {
 			t.RunSummary.Results = append(t.RunSummary.Results, outputFileName)

@@ -2,6 +2,8 @@ package common
 
 import (
 	"encoding/json"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/pgedge/ace/pkg/types"
@@ -101,5 +103,15 @@ func TestRowKeyFromStringsIsInjective(t *testing.T) {
 		} else {
 			seen[key] = []string{p1}
 		}
+	}
+}
+
+// A quiet command does not write its progress bars to the terminal.
+func TestProgressOutput(t *testing.T) {
+	if out := ProgressOutput(true); out != io.Discard {
+		t.Errorf("output of a quiet command = %v, want io.Discard", out)
+	}
+	if out := ProgressOutput(false); out != os.Stderr {
+		t.Errorf("output of a command = %v, want os.Stderr", out)
 	}
 }

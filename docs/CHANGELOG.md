@@ -513,6 +513,17 @@ All notable changes to ACE will be captured in this document. This project follo
   `mtree table-diff`.
 
 ### Changed
+- **`--quiet` works in the same way in every command.** The log has only
+  warnings and errors, and there are no progress bars. The path of a result
+  with differences is still in the log. What a command prints as its result,
+  such as the text of a `table-repair --dry-run`, does not change. Before,
+  only the `blockmap` commands and `diff-report` did this; most other commands
+  accepted the flag and ignored it. With `--debug`, `--quiet` has no effect.
+- `mtree build`, `mtree update` and `mtree table-diff` write the messages about
+  their progress to the log, as the other commands do. Before, they printed
+  them to the standard output.
+- An error about the arguments of `blockmap table-diff` and
+  `mtree table-diff` shows the full name of the command.
 - **The report of `table-repair` lists the deletes that it skipped.** With
   `--insert-only` or `--upsert-only`, the rows that exist only on a target
   stay there. The report of a repair now lists them for each node as

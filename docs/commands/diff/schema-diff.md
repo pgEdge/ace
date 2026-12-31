@@ -35,7 +35,7 @@ table instead of its data or its mere presence.
 | `--block-timeout <int>` |  | Time limit in seconds for one query on one block of a table. `0` means no limit. | `table_diff.block_timeout`, or `60` |
 | `--run-timeout <int>` |  | Time limit in seconds for the diff of each table, counted for each table on its own. `0` means no limit. | `table_diff.run_timeout`, or `0` |
 | `--ddl-only` | `-L` | Compare object sets only (no per-table diff) | `false` |
-| `--quiet` | `-q` | Suppress output | `false` |
+| `--quiet` | `-q` | Log only warnings and errors, and show no progress bar | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 | `--schedule` | `-S` | Run the schema diff repeatedly on a timer (requires `--every`). Not compatible with `--ddl-only` or `--compare=structure`. |
 | `--every <duration>` | `-e` | Go duration string (for example, `24h`). Used with `--schedule`. |

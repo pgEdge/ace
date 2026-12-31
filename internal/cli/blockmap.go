@@ -21,7 +21,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/charmbracelet/log"
 	"github.com/pgedge/ace/internal/consistency/blockmap"
 	"github.com/pgedge/ace/pkg/config"
 	"github.com/pgedge/ace/pkg/logger"
@@ -30,28 +29,30 @@ import (
 
 // blockmapCommand returns the blockmap command group. init, teardown, build
 // and teardown-table change every node of the cluster, so they take no
-// --nodes.
-func blockmapCommand(commonFlags []cli.Flag) *cli.Command {
+// --nodes. table-diff is the same command as the one outside the group: both
+// use the block list of the table if it has one.
+func blockmapCommand(commonFlags, tableDiffFlags []cli.Flag) *cli.Command {
 	allNodesFlags := withoutNodesFlag(commonFlags)
 	return &cli.Command{
 		Name:    "blockmap",
 		Aliases: []string{"bmap"},
 		Usage:   "Block map operations: block hashes of a table kept fresh by logical decoding",
 		Commands: []*cli.Command{
-			blockmapSubcommand("init", "Create the schema, the publication and the replication slot of blockmap on every node",
-				"[cluster]", allNodesFlags, BlockmapInitCLI),
-			blockmapSubcommand("teardown", "Remove the schema, the publication and the replication slot of blockmap from every node",
-				"[cluster]", blockmapTeardownFlags(allNodesFlags), BlockmapTeardownCLI),
-			blockmapSubcommand("build", "Cut a table into blocks and store the block hashes on every node",
-				"[cluster] <table>", blockmapBuildFlags(allNodesFlags), BlockmapBuildCLI),
-			blockmapSubcommand("listen", "Keep the block lists fresh from the replication slot until stopped",
-				"[cluster]", blockmapListenFlags(commonFlags), BlockmapListenCLI),
-			blockmapSubcommand("update", "Read the replication slot up to now and make all block lists fresh",
-				"[cluster]", commonFlags, BlockmapUpdateCLI),
-			blockmapSubcommand("teardown-table", "Remove the block list of a table from every node",
-				"[cluster] <table>", allNodesFlags, BlockmapTeardownTableCLI),
-			blockmapSubcommand("check", "Check the structure of the block lists of a table, or of all tables, on the nodes",
+			subcommand("init", "Create the schema, the publication and the replication slot of blockmap on every node",
+				clusterArgs, allNodesFlags, BlockmapInitCLI),
+			subcommand("teardown", "Remove the schema, the publication and the replication slot of blockmap from every node",
+				clusterArgs, blockmapTeardownFlags(allNodesFlags), BlockmapTeardownCLI),
+			subcommand("build", "Cut a table into blocks and store the block hashes on every node",
+				tableArgs, blockmapBuildFlags(allNodesFlags), BlockmapBuildCLI),
+			subcommand("listen", "Keep the block lists fresh from the replication slot until stopped",
+				clusterArgs, blockmapListenFlags(commonFlags), BlockmapListenCLI),
+			subcommand("update", "Read the replication slot up to now and make all block lists fresh",
+				clusterArgs, commonFlags, BlockmapUpdateCLI),
+			subcommand("teardown-table", "Remove the block list of a table from every node",
+				tableArgs, allNodesFlags, BlockmapTeardownTableCLI),
+			subcommand("check", "Check the structure of the block lists of a table, or of all tables, on the nodes",
 				"[cluster] [table]", commonFlags, BlockmapCheckCLI),
+			tableDiffCommand("Compare tables between PostgreSQL databases; with a block list, only the blocks that changed", tableDiffFlags),
 		},
 	}
 }
@@ -65,20 +66,6 @@ func withoutNodesFlag(flags []cli.Flag) []cli.Flag {
 		}
 	}
 	return out
-}
-
-// blockmapSubcommand returns one command of the blockmap group.
-func blockmapSubcommand(name, usage, argsUsage string, flags []cli.Flag, action func(*cli.Command) error) *cli.Command {
-	return &cli.Command{
-		Name:      name,
-		Usage:     usage,
-		ArgsUsage: argsUsage,
-		Flags:     flags,
-		Before:    blockmapLogLevel,
-		Action: func(_ context.Context, cmd *cli.Command) error {
-			return action(cmd)
-		},
-	}
 }
 
 // blockmapTeardownFlags returns the flags of blockmap teardown.
@@ -109,19 +96,6 @@ func blockmapListenFlags(commonFlags []cli.Flag) []cli.Flag {
 	}, commonFlags...)
 }
 
-// blockmapLogLevel sets the log level from the debug and quiet flags.
-func blockmapLogLevel(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-	switch {
-	case cmd.Bool("debug"):
-		logger.SetLevel(log.DebugLevel)
-	case cmd.Bool("quiet"):
-		logger.SetLevel(log.WarnLevel)
-	default:
-		logger.SetLevel(log.InfoLevel)
-	}
-	return ctx, nil
-}
-
 // setBlockmapFlags writes the common options of cmd to task. A command that
 // always works on every node has no --nodes.
 func setBlockmapFlags(task *blockmap.Task, cmd *cli.Command) {
@@ -129,26 +103,26 @@ func setBlockmapFlags(task *blockmap.Task, cmd *cli.Command) {
 	if cmd.IsSet("nodes") {
 		task.Nodes = cmd.String("nodes")
 	}
-	task.QuietMode = cmd.Bool("quiet")
+	task.QuietMode = isQuiet(cmd)
 }
 
-// newBlockmapTask returns a task with the common options of cmd.
-func newBlockmapTask(cmd *cli.Command, name string) (*blockmap.Task, error) {
-	clusterName, _, err := resolveClusterArg(name, "", "[cluster]", 0, cmd.Args().Slice())
+// newBlockmapTask returns a task with the arguments and the common options of
+// cmd.
+func newBlockmapTask(cmd *cli.Command) (*blockmap.Task, error) {
+	clusterName, table, err := clusterAndTarget(cmd)
 	if err != nil {
 		return nil, err
 	}
 	task := blockmap.NewTask()
 	task.ClusterName = clusterName
+	task.QualifiedTableName = table
 	setBlockmapFlags(task, cmd)
 	return task, nil
 }
 
+// BlockmapInitCLI prepares every node for block lists.
 func BlockmapInitCLI(cmd *cli.Command) error {
-	if cmd.Args().Len() > 1 {
-		return fmt.Errorf("unexpected arguments for blockmap init (usage: [cluster])")
-	}
-	task, err := newBlockmapTask(cmd, "blockmap init")
+	task, err := newBlockmapTask(cmd)
 	if err != nil {
 		return err
 	}
@@ -158,11 +132,9 @@ func BlockmapInitCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// BlockmapTeardownCLI removes everything that blockmap has on the nodes.
 func BlockmapTeardownCLI(cmd *cli.Command) error {
-	if cmd.Args().Len() > 1 {
-		return fmt.Errorf("unexpected arguments for blockmap teardown (usage: [cluster])")
-	}
-	task, err := newBlockmapTask(cmd, "blockmap teardown")
+	task, err := newBlockmapTask(cmd)
 	if err != nil {
 		return err
 	}
@@ -173,8 +145,9 @@ func BlockmapTeardownCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// BlockmapBuildCLI builds the block list of a table on every node.
 func BlockmapBuildCLI(cmd *cli.Command) error {
-	task, err := newBlockmapTableTask(cmd, "blockmap build")
+	task, err := newBlockmapTask(cmd)
 	if err != nil {
 		return err
 	}
@@ -187,8 +160,10 @@ func BlockmapBuildCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// BlockmapListenCLI keeps the block lists fresh until a signal or an error stops
+// it.
 func BlockmapListenCLI(cmd *cli.Command) error {
-	task, err := newBlockmapTask(cmd, "blockmap listen")
+	task, err := newBlockmapTask(cmd)
 	if err != nil {
 		return err
 	}
@@ -205,8 +180,9 @@ func BlockmapListenCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// BlockmapUpdateCLI makes all block lists fresh once.
 func BlockmapUpdateCLI(cmd *cli.Command) error {
-	task, err := newBlockmapTask(cmd, "blockmap update")
+	task, err := newBlockmapTask(cmd)
 	if err != nil {
 		return err
 	}
@@ -216,8 +192,9 @@ func BlockmapUpdateCLI(cmd *cli.Command) error {
 	return nil
 }
 
+// BlockmapTeardownTableCLI removes the block list of a table from every node.
 func BlockmapTeardownTableCLI(cmd *cli.Command) error {
-	task, err := newBlockmapTableTask(cmd, "blockmap teardown-table")
+	task, err := newBlockmapTask(cmd)
 	if err != nil {
 		return err
 	}
@@ -262,45 +239,4 @@ func blockmapCheckArgs(args []string) (string, string, error) {
 		return clusterName, "", nil
 	}
 	return clusterName, positional[0], nil
-}
-
-// newBlockmapTableTask returns a task on the table of cmd with the common
-// options of cmd.
-func newBlockmapTableTask(cmd *cli.Command, name string) (*blockmap.Task, error) {
-	clusterName, positional, err := resolveClusterArg(name, "<table>", "[cluster] <table>", 1, cmd.Args().Slice())
-	if err != nil {
-		return nil, err
-	}
-	task := blockmap.NewTask()
-	task.ClusterName = clusterName
-	task.QualifiedTableName = positional[0]
-	setBlockmapFlags(task, cmd)
-	return task, nil
-}
-
-// addBlockmapTableDiff adds "blockmap table-diff" to the blockmap group of
-// app. It is the same command as table-diff: both use the block lists when
-// the table has them.
-func addBlockmapTableDiff(app *cli.Command) {
-	var group, td *cli.Command
-	for _, c := range app.Commands {
-		switch c.Name {
-		case "blockmap":
-			group = c
-		case "table-diff":
-			td = c
-		}
-	}
-	if group == nil || td == nil {
-		return
-	}
-	group.Commands = append(group.Commands, &cli.Command{
-		Name:        "table-diff",
-		Usage:       td.Usage + "; with a block list, only the blocks that changed",
-		ArgsUsage:   td.ArgsUsage,
-		Description: td.Description,
-		Flags:       td.Flags,
-		Before:      td.Before,
-		Action:      td.Action,
-	})
 }

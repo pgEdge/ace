@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgedge/ace/internal/cli"
 	utils "github.com/pgedge/ace/pkg/common"
+	"github.com/pgedge/ace/pkg/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -172,6 +173,35 @@ func TestExitCodesTableDiff(t *testing.T) {
 	assert.Equal(t, utils.RunIdentical, s.Status)
 }
 
+// TestQuietTableDiff checks that --quiet leaves only warnings and errors in the
+// log, and that the path of the result of a diff is one of them.
+func TestQuietTableDiff(t *testing.T) {
+	old := logger.Log.GetLevel()
+	t.Cleanup(func() { logger.SetLevel(old) })
+	createExitSchema(t)
+	same := createExitTable(t, "quiet_same", true)
+	differ := createExitTable(t, "quiet_differ", true, 11)
+
+	run := func(table string, flags ...string) (log string, s utils.RunSummary) {
+		args := append([]string{"table-diff", pgCluster.ClusterName, table, "--nodes", twoNodes()}, flags...)
+		log = captureLog(t, func() { _, s, _ = runACE(t, args...) })
+		return log, s
+	}
+
+	log, _ := run(same)
+	assert.Contains(t, log, "TABLES MATCH")
+
+	log, s := run(same, "--quiet")
+	assert.Equal(t, utils.RunIdentical, s.Status)
+	assert.NotContains(t, log, "INFO")
+
+	log, s = run(differ, "--quiet")
+	assert.Equal(t, utils.RunDifferences, s.Status)
+	assert.NotContains(t, log, "INFO")
+	require.Len(t, s.Results, 1)
+	assert.Contains(t, log, "Diff written to "+s.Results[0])
+}
+
 // TestExitCodesSchemaDiff checks the exit code and the summary of
 // schema-diff: a table that cannot be compared makes the result partial,
 // differences come next, and without both the schemas are identical.
@@ -302,6 +332,35 @@ func TestExitCodesSpockDiff(t *testing.T) {
 	assert.Nil(t, s.RowsDifferent, "spock-diff compares no rows")
 }
 
+// TestQuietSpockDiff checks that spock-diff --quiet logs the path of its file
+// only when the nodes differ.
+func TestQuietSpockDiff(t *testing.T) {
+	ctx := context.Background()
+	old := logger.Log.GetLevel()
+	t.Cleanup(func() {
+		logger.SetLevel(old)
+		removeGlob(t, "spock_diffs-*")
+	})
+	createExitSchema(t)
+	table := createExitTable(t, "quiet_spock", true)
+	run := func() (log string, s utils.RunSummary) {
+		log = captureLog(t, func() {
+			_, s, _ = runACE(t, "spock-diff", pgCluster.ClusterName, "--nodes", twoNodes(), "--quiet")
+		})
+		return log, s
+	}
+
+	log, s := run()
+	assert.Equal(t, utils.RunIdentical, s.Status)
+	assert.NotContains(t, log, "written to")
+
+	execOK(t, ctx, pgCluster.Node1Pool, fmt.Sprintf("SELECT spock.repset_add_table('default', '%s')", table))
+	log, s = run()
+	assert.Equal(t, utils.RunDifferences, s.Status)
+	require.Len(t, s.Results, 1)
+	assert.Contains(t, log, "Diff report written to "+s.Results[0])
+}
+
 // TestExitCodesMtreeDiff checks the exit code and the summary of mtree
 // table-diff, also when the run does not read the changes of CDC and its
 // result is partial.
@@ -340,4 +399,47 @@ func TestExitCodesMtreeDiff(t *testing.T) {
 	assert.Equal(t, utils.RunCounts{Compared: 1, Different: 1}, s.Counts)
 	require.Len(t, s.Failures, 1)
 	assert.Equal(t, differ, s.Failures[0].Object)
+}
+
+// TestQuietMtree checks that --quiet leaves only warnings and errors in the
+// whole output of the mtree commands, and that their progress is in the log
+// without it.
+func TestQuietMtree(t *testing.T) {
+	ctx := context.Background()
+	old := logger.Log.GetLevel()
+	t.Cleanup(func() { logger.SetLevel(old) })
+	createExitSchema(t)
+	table := createExitTable(t, "quiet_mtree", true)
+
+	run := func(args ...string) string {
+		args = append(append([]string{"ace", "mtree"}, args...), "--nodes", twoNodes())
+		return captureOutput(t, func() {
+			require.NoError(t, cli.SetupCLI("test").Run(ctx, args))
+		})
+	}
+	requireQuiet := func(output string) {
+		t.Helper()
+		for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+			if line != "" {
+				require.Regexp(t, "WARN|ERRO", line)
+			}
+		}
+	}
+
+	t.Cleanup(func() { run("teardown", pgCluster.ClusterName, "--quiet") })
+	requireQuiet(run("init", pgCluster.ClusterName, "--quiet"))
+	requireQuiet(run("build", pgCluster.ClusterName, table, "--quiet"))
+
+	addRow := func(id int) {
+		for _, p := range []*pgxpool.Pool{pgCluster.Node1Pool, pgCluster.Node2Pool} {
+			execOK(t, ctx, p, fmt.Sprintf("INSERT INTO %s VALUES (%d, 'new')", table, id))
+		}
+	}
+	addRow(11)
+	requireQuiet(run("update", pgCluster.ClusterName, table, "--quiet"))
+	addRow(12)
+	require.Contains(t, run("update", pgCluster.ClusterName, table), "INFO Updating Merkle tree on node")
+
+	t.Cleanup(func() { removeGlob(t, "*quiet_mtree_diffs-*") })
+	requireQuiet(run("table-diff", pgCluster.ClusterName, table, "--quiet"))
 }

@@ -27,7 +27,7 @@ Initializes database objects needed for Merkle tree operations on all nodes (sch
 |------|-------|-------------|---------|
 | `--dbname` | `-d` | Database name |  |
 | `--nodes` | `-n` | Nodes to include (comma or `all`) | `all` |
-| `--quiet` | `-q` | Suppress output | `false` |
+| `--quiet` | `-q` | Log only warnings and errors | `false` |
 | `--debug` | `-v` | Debug logging | `false` |
 
 **Example**

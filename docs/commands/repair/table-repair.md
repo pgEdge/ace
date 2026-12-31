@@ -31,7 +31,7 @@ Performs repairs on tables of divergent nodes based on the diff report generated
 | `--fire-triggers` | `-t` | Execute triggers (otherwise runs with `session_replication_role='replica'`) | `false` |
 | `--recovery-mode` |  | Enable recovery-mode repair when the diff was generated with `--against-origin`; can auto-select a source of truth using Spock LSNs | `false` |
 | `--preserve-origin` |  | Write the repaired rows with the replication origin and commit timestamp of the source rows, where possible. See "Preserving replication origin" below. | `false` |
-| `--quiet` | `-q` | Suppress non-essential logging | `false` |
+| `--quiet` | `-q` | Log only warnings and errors | `false` |
 | `--debug` | `-v` | Enable verbose logging | `false` |
 
 ### Advanced repair plans

@@ -529,7 +529,7 @@ func (w *DiffResultWriter) Finish(ctx context.Context, m DiffResultManifest, o D
 	for _, p := range m.Pairs {
 		logger.Warn("Found %d differences between %s", p.Total(), p.Pair)
 	}
-	logger.Info("Diff written to %s", dir)
+	logger.Warn("Diff written to %s", dir)
 
 	paths := DiffReportPaths{Dir: dir}
 	r := &StoredDiff{Dir: dir, Manifest: m}

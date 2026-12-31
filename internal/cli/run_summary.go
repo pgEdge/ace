@@ -19,18 +19,7 @@ import (
 
 	utils "github.com/pgedge/ace/pkg/common"
 	"github.com/pgedge/ace/pkg/logger"
-	"github.com/urfave/cli/v3"
 )
-
-// commandName returns the name of cmd without the name of the program, such
-// as "mtree table-diff".
-func commandName(cmd *cli.Command) string {
-	path := cmd.Path()
-	if len(path) > 1 {
-		path = path[1:]
-	}
-	return strings.Join(path, " ")
-}
 
 // tableResultBase returns base, the base name of the result of a diff of the
 // table qualified. If base is "", it returns the base name of the result of
